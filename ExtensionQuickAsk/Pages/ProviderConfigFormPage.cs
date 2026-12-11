@@ -1,0 +1,298 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using System.Threading.Tasks;
+using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Services;
+using Microsoft.CommandPalette.Extensions;
+using Microsoft.CommandPalette.Extensions.Toolkit;
+using Windows.System;
+
+namespace ExtensionQuickAsk.Pages;
+
+internal sealed partial class ProviderConfigFormPage : ContentPage
+{
+    private readonly AppServices _services;
+    private readonly string _providerId;
+    private readonly Action? _onSaved;
+    private readonly MarkdownContent _statusBanner;
+    private ProviderConfigForm _form;
+
+    public ProviderConfigFormPage(AppServices services, string providerId, Action? onSaved = null)
+    {
+        _services = services;
+        _providerId = AiProviderMetadata.ParseProviderId(providerId).ToProviderId();
+        _onSaved = onSaved;
+
+        var cfg = _services.Repository.GetProviderConfig(_providerId);
+        Id = $"quickask.provider.config.{_providerId}";
+        Name = $"配置 {cfg.DisplayName}";
+        Title = $"配置 · {cfg.DisplayName}";
+        Icon = IconCatalog.GetProviderIcon(_providerId);
+
+        _statusBanner = new MarkdownContent(BuildStatusMarkdown(cfg, null));
+        _form = new ProviderConfigForm(_services, _providerId, OnStatusUpdated, RebuildForm);
+        Commands =
+        [
+            new CommandContextItem(new ProviderModelsPage(_services, _providerId, () => RebuildForm(null)))
+            {
+                Title = "管理模型列表（自动获取 / 能力标签 / 开关）",
+                Subtitle = "查看与管理上下文窗口、视觉能力、单模型测试与启用开关",
+                Icon = IconCatalog.ModelList,
+                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.M),
+            },
+        ];
+    }
+
+    public override IContent[] GetContent() => [_statusBanner, _form];
+
+    private void OnStatusUpdated(string markdownMessage, bool isLoading)
+    {
+        IsLoading = isLoading;
+        _statusBanner.Body = markdownMessage;
+    }
+
+    private void RebuildForm(string? feedbackMarkdown)
+    {
+        var cfg = _services.Repository.GetProviderConfig(_providerId);
+        _statusBanner.Body = BuildStatusMarkdown(cfg, feedbackMarkdown);
+        _form = new ProviderConfigForm(_services, _providerId, OnStatusUpdated, RebuildForm);
+        _onSaved?.Invoke();
+        RaiseItemsChanged();
+    }
+
+    private static string BuildStatusMarkdown(ProviderConfig cfg, string? feedback)
+    {
+        var keyInfo = cfg.HasApiKey
+            ? $"已通过 Windows DPAPI 安全加密保存（`{cfg.ApiKeyHint ?? "••••"}`）"
+            : "尚未保存 API Key（如使用本地 Ollama 可留空）";
+
+        var baseText = $"### {cfg.DisplayName}\n\n- **密钥状态**：{keyInfo}\n- **当前默认模型**：`{cfg.DefaultModel}` · 按 `Ctrl+M` 管理并自动拉取模型列表";
+        if (!string.IsNullOrWhiteSpace(feedback))
+        {
+            baseText += $"\n\n{feedback}";
+        }
+
+        return baseText;
+    }
+
+    private sealed partial class ProviderConfigForm : FormContent
+    {
+        private readonly AppServices _services;
+        private readonly string _providerId;
+        private readonly Action<string, bool> _onStatusUpdated;
+        private readonly Action<string?> _onRebuildForm;
+
+        public ProviderConfigForm(
+            AppServices services,
+            string providerId,
+            Action<string, bool> onStatusUpdated,
+            Action<string?> onRebuildForm)
+        {
+            _services = services;
+            _providerId = providerId;
+            _onStatusUpdated = onStatusUpdated;
+            _onRebuildForm = onRebuildForm;
+
+            var cfg = _services.Repository.GetProviderConfig(_providerId);
+            var keyPlaceholder = cfg.HasApiKey
+                ? $"已加密保存 ({cfg.ApiKeyHint ?? "••••"})，留空保持不变；输入新密钥将覆盖"
+                : "请输入 API Key（将使用 Windows DPAPI 加密存储，不会明文落盘）";
+
+            var presetsText = string.Join("\n", cfg.PresetModels);
+
+            TemplateJson = $$"""
+                {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "type": "AdaptiveCard",
+                    "version": "1.6",
+                    "body": [
+                        {
+                            "type": "Input.Toggle",
+                            "id": "enabled",
+                            "title": "启用此 AI 服务商",
+                            "valueOn": "true",
+                            "valueOff": "false",
+                            "value": "{{(cfg.Enabled ? "true" : "false")}}"
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "apiKey",
+                            "label": "API Key（DPAPI 加密保存，绝不明文回显）",
+                            "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(keyPlaceholder)}}",
+                            "style": "password"
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "baseUrl",
+                            "label": "Base URL（默认官方地址，可改为代理或中转地址）",
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.BaseUrl)}}",
+                            "isRequired": true,
+                            "errorMessage": "Base URL 不能为空"
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "defaultModel",
+                            "label": "默认模型名",
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.DefaultModel)}}",
+                            "isRequired": true,
+                            "errorMessage": "默认模型名不能为空"
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "presetModels",
+                            "label": "常用模型预设列表（每行一个或用英文逗号分隔）",
+                            "isMultiline": true,
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(presetsText)}}"
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "type": "Action.Submit",
+                            "title": "保存配置",
+                            "style": "positive",
+                            "data": { "action": "save" }
+                        },
+                        {
+                            "type": "Action.Submit",
+                            "title": "测试 API 连通性",
+                            "data": { "action": "test" }
+                        },
+                        {
+                            "type": "Action.Submit",
+                            "title": "清除已保存密钥",
+                            "style": "destructive",
+                            "data": { "action": "clearKey" }
+                        }
+                    ]
+                }
+                """;
+        }
+
+        public override ICommandResult SubmitForm(string inputs, string data)
+        {
+            var action = "save";
+            try
+            {
+                var dataObj = JsonNode.Parse(data)?.AsObject();
+                action = dataObj?["action"]?.ToString() ?? "save";
+            }
+            catch
+            {
+            }
+
+            var formObj = JsonNode.Parse(inputs)?.AsObject();
+            var existing = _services.Repository.GetProviderConfig(_providerId);
+
+            if (string.Equals(action, "clearKey", StringComparison.OrdinalIgnoreCase))
+            {
+                existing.EncryptedApiKey = null;
+                existing.ApiKeyHint = null;
+                _services.Repository.SaveProviderConfig(existing);
+                _onRebuildForm("> [已清除] 本地保存的加密 API Key 已移除。");
+                return CommandResult.ShowToast(new ToastArgs
+                {
+                    Message = $"已清除 {existing.DisplayName} 的 API Key",
+                    Result = CommandResult.KeepOpen(),
+                });
+            }
+
+            var updated = BuildUpdatedConfig(existing, formObj, out var enteredPlaintextKey);
+
+            if (string.Equals(action, "save", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.IsNullOrWhiteSpace(enteredPlaintextKey))
+                {
+                    updated.EncryptedApiKey = _services.SecretProtector.Protect(enteredPlaintextKey);
+                    updated.ApiKeyHint = _services.SecretProtector.CreateDisplayHint(enteredPlaintextKey);
+                }
+
+                _services.Repository.SaveProviderConfig(updated);
+                _onRebuildForm("> [已保存] 配置已安全保存（API Key 已通过 DPAPI 加密持久化）。");
+                return CommandResult.ShowToast(new ToastArgs
+                {
+                    Message = $"{updated.DisplayName} 配置已保存",
+                    Result = CommandResult.KeepOpen(),
+                });
+            }
+
+            if (string.Equals(action, "test", StringComparison.OrdinalIgnoreCase))
+            {
+                var keyToTest = !string.IsNullOrWhiteSpace(enteredPlaintextKey)
+                    ? enteredPlaintextKey!
+                    : _services.SecretProtector.Unprotect(existing.EncryptedApiKey ?? string.Empty);
+
+                _onStatusUpdated($"> 正在测试 **{updated.DisplayName}** (`{updated.DefaultModel}`) 连通性，请稍候…", true);
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        var provider = _services.ProviderFactory.GetProvider(_providerId);
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                        var result = await provider.TestConnectionAsync(
+                            updated,
+                            keyToTest,
+                            _services.SettingsManager.GetSnapshot(),
+                            cts.Token).ConfigureAwait(false);
+
+                        var feedback = result.Success
+                            ? $"> **[连通性测试通过]** {result.Message}"
+                            : $"> **[连通性测试失败]** {result.Message}";
+                        _onStatusUpdated($"### {updated.DisplayName}\n\n{feedback}", false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _onStatusUpdated($"### {updated.DisplayName}\n\n> **[连通性测试异常]** {ex.Message}", false);
+                    }
+                });
+
+                return CommandResult.KeepOpen();
+            }
+
+            return CommandResult.KeepOpen();
+        }
+
+        private static ProviderConfig BuildUpdatedConfig(ProviderConfig existing, JsonObject? formObj, out string? enteredPlaintextKey)
+        {
+            enteredPlaintextKey = formObj?["apiKey"]?.ToString()?.Trim();
+            var enabled = !string.Equals(formObj?["enabled"]?.ToString(), "false", StringComparison.OrdinalIgnoreCase);
+            var baseUrl = formObj?["baseUrl"]?.ToString()?.Trim();
+            var defaultModel = formObj?["defaultModel"]?.ToString()?.Trim();
+            var rawPresets = formObj?["presetModels"]?.ToString() ?? string.Empty;
+
+            var presets = rawPresets
+                .Split(['\r', '\n', ',', '，'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => s.Trim())
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var finalDefaultModel = string.IsNullOrWhiteSpace(defaultModel) ? existing.DefaultModel : defaultModel;
+            if (!presets.Contains(finalDefaultModel, StringComparer.OrdinalIgnoreCase))
+            {
+                presets.Insert(0, finalDefaultModel);
+            }
+
+            var existingById = existing.GetEffectiveModels()
+                .ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
+            var updatedModels = presets.Select(id =>
+                existingById.TryGetValue(id, out var found) ? found : AiModelInfo.InferMetadata(id)).ToList();
+
+            return new ProviderConfig
+            {
+                ProviderId = existing.ProviderId,
+                DisplayName = existing.DisplayName,
+                Enabled = enabled,
+                BaseUrl = string.IsNullOrWhiteSpace(baseUrl) ? existing.BaseUrl : baseUrl,
+                DefaultModel = finalDefaultModel,
+                PresetModels = presets,
+                Models = updatedModels,
+                EncryptedApiKey = existing.EncryptedApiKey,
+                ApiKeyHint = existing.ApiKeyHint,
+                UpdatedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+            };
+        }
+    }
+}

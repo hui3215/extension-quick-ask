@@ -1,0 +1,380 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json.Nodes;
+using System.Threading;
+using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Services;
+using Microsoft.CommandPalette.Extensions;
+using Microsoft.CommandPalette.Extensions.Toolkit;
+
+namespace ExtensionQuickAsk.Pages;
+
+internal sealed partial class NewSessionPage : ContentPage, IDisposable
+{
+    private static readonly Dictionary<string, (string Title, string Prompt)> SystemPromptPresets = new(StringComparer.Ordinal)
+    {
+        ["default"] = ("使用全局默认 System Prompt", string.Empty),
+        ["coder"] = ("资深软件工程师", "你是一名资深全栈与系统架构工程师。请提供准确、可直接运行的代码示例、清晰的边界条件说明与最佳实践，避免冗余废话。"),
+        ["translator"] = ("专业中英互译与润色", "你是一名专业技术与商务翻译专家。自动识别输入语言进行自然地道的中英互译，保留专业术语与原有 Markdown 结构。"),
+        ["summarizer"] = ("结构化总结与要点提炼", "请用清晰的分层要点、结论先行的方式总结用户输入的内容，必要时给出对比表格与行动建议。"),
+        ["analyst"] = ("严谨分析与方案评审", "请以批判性思维拆解问题，从架构、性能、安全、边界条件与可维护性多个维度给出具体可落地的评估。"),
+    };
+
+    private readonly AppServices _services;
+    private readonly MarkdownContent _markdownContent = new(string.Empty);
+    private readonly Lock _lock = new();
+    private NewSessionCardForm _createForm;
+    private InlineFollowUpForm _followUpForm;
+    private string? _activeSessionId;
+    private SessionRunStatus _lastCmdStatus = (SessionRunStatus)(-1);
+    private int _lastCmdTurns = -1;
+    private bool _disposed;
+
+    public NewSessionPage(AppServices services)
+    {
+        _services = services;
+        Id = "quickask.cmd.new";
+        Name = "新建会话";
+        Title = "新建 AI 会话";
+        Icon = IconCatalog.NewSession;
+
+        _createForm = new NewSessionCardForm(_services, OnSessionCreated);
+        _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+        _services.TaskManager.SessionUpdated += OnSessionUpdated;
+        _services.MermaidRenderer.DiagramRendered += OnDiagramRendered;
+    }
+
+    public override IContent[] GetContent()
+    {
+        lock (_lock)
+        {
+            if (_activeSessionId is null)
+            {
+                _services.TaskManager.MarkSessionDismissed();
+                _createForm = new NewSessionCardForm(_services, OnSessionCreated);
+                Title = "新建 AI 会话";
+                Icon = IconCatalog.NewSession;
+                IsLoading = false;
+                Commands =
+                [
+                    new CommandContextItem(new ProviderConfigListPage(_services))
+                    {
+                        Title = "模型与 API 配置",
+                        Icon = IconCatalog.ProviderConfig,
+                    },
+                ];
+                return [_createForm];
+            }
+
+            _services.TaskManager.MarkSessionViewing(_activeSessionId);
+            RefreshActiveSessionLocked(rebuildCommands: true);
+            return [_markdownContent, _followUpForm];
+        }
+    }
+
+    public void ResetToCreateForm()
+    {
+        lock (_lock)
+        {
+            _activeSessionId = null;
+            _lastCmdStatus = (SessionRunStatus)(-1);
+            _lastCmdTurns = -1;
+            _createForm = new NewSessionCardForm(_services, OnSessionCreated);
+            Title = "新建 AI 会话";
+            Icon = IconCatalog.NewSession;
+            IsLoading = false;
+        }
+
+        RaiseItemsChanged();
+    }
+
+    public void Dispose()
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _services.TaskManager.SessionUpdated -= OnSessionUpdated;
+            _services.MermaidRenderer.DiagramRendered -= OnDiagramRendered;
+        }
+    }
+
+    private void OnDiagramRendered()
+    {
+        lock (_lock)
+        {
+            if (!_disposed && _activeSessionId is not null)
+            {
+                RefreshActiveSessionLocked(rebuildCommands: false);
+            }
+        }
+    }
+
+    private void OnSessionCreated(string sessionId)
+    {
+        lock (_lock)
+        {
+            _activeSessionId = sessionId;
+            _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+            _services.TaskManager.MarkSessionViewing(sessionId);
+            RefreshActiveSessionLocked(rebuildCommands: true);
+        }
+
+        RaiseItemsChanged();
+    }
+
+    private void OnFollowUpSubmitted()
+    {
+        lock (_lock)
+        {
+            _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+            RefreshActiveSessionLocked(rebuildCommands: true);
+        }
+
+        RaiseItemsChanged();
+    }
+
+    private void OnSessionUpdated(SessionUpdateInfo info)
+    {
+        lock (_lock)
+        {
+            if (_disposed || _activeSessionId is null)
+            {
+                return;
+            }
+
+            if (!string.Equals(info.SessionId, _activeSessionId, StringComparison.Ordinal) &&
+                !string.IsNullOrEmpty(info.SessionId))
+            {
+                return;
+            }
+
+            RefreshActiveSessionLocked(rebuildCommands: !info.IsContentDelta);
+        }
+    }
+
+    private void RefreshActiveSessionLocked(bool rebuildCommands)
+    {
+        if (_activeSessionId is null)
+        {
+            return;
+        }
+
+        var session = _services.Repository.GetSession(_activeSessionId);
+        if (session is null)
+        {
+            _activeSessionId = null;
+            Title = "新建 AI 会话";
+            IsLoading = false;
+            return;
+        }
+
+        var global = _services.SettingsManager.GetSnapshot();
+        var live = _services.TaskManager.GetLiveSnapshot(_activeSessionId);
+        var effectiveStatus = live?.Status ?? session.Status;
+
+        var recentMessages = _services.Repository.GetRecentMessagesForDisplay(_activeSessionId, global.MaxRenderedTurns);
+        var contextMessages = _services.Repository.GetMessagesForContext(_activeSessionId, session.ContextBoundaryId, global.MaxContextTurns);
+        var stats = ContextWindowBuilder.ComputeStats(session, contextMessages, global);
+
+        Title = session.Title;
+        Icon = IconCatalog.GetStatusOrProviderIcon(effectiveStatus, session.ProviderId);
+        IsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+        _markdownContent.Body = MarkdownConversationFormatter.FormatConversation(
+            session,
+            recentMessages,
+            live,
+            stats,
+            global.MaxRenderedTurns,
+            code => _services.MermaidRenderer.GetOrQueueRender(code, global));
+
+        if (rebuildCommands || _lastCmdStatus != effectiveStatus || _lastCmdTurns != session.TurnCount)
+        {
+            _lastCmdStatus = effectiveStatus;
+            _lastCmdTurns = session.TurnCount;
+
+            var leading = new IContextItem[]
+            {
+                new CommandContextItem(new AnonymousCommand(ResetToCreateForm)
+                {
+                    Name = "再新建一个会话",
+                    Icon = IconCatalog.NewSession,
+                    Result = CommandResult.KeepOpen(),
+                })
+                {
+                    Title = "再新建一个会话",
+                    Subtitle = "返回新建会话表单",
+                },
+            };
+
+            Commands = SessionCommandBuilder.BuildSessionCommands(
+                _services,
+                session,
+                effectiveStatus,
+                () =>
+                {
+                    lock (_lock)
+                    {
+                        RefreshActiveSessionLocked(rebuildCommands: true);
+                    }
+                },
+                onDeleted: ResetToCreateForm,
+                leadingExtraCommands: leading);
+        }
+    }
+
+    private sealed partial class NewSessionCardForm : FormContent
+    {
+        private readonly AppServices _services;
+        private readonly Action<string> _onCreated;
+
+        public NewSessionCardForm(AppServices services, Action<string> onCreated)
+        {
+            _services = services;
+            _onCreated = onCreated;
+
+            var global = _services.SettingsManager.GetSnapshot();
+            var configs = _services.Repository.GetAllProviderConfigs().Where(c => c.Enabled).ToList();
+            var modelChoices = new List<string>();
+            var defaultVal = string.Empty;
+
+            foreach (var cfg in configs)
+            {
+                foreach (var m in cfg.GetAllSelectableModels())
+                {
+                    var val = $"{cfg.ProviderId}||{m}";
+                    if (string.IsNullOrEmpty(defaultVal) &&
+                        string.Equals(cfg.ProviderId, global.DefaultProviderId, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(m, cfg.DefaultModel, StringComparison.OrdinalIgnoreCase))
+                    {
+                        defaultVal = val;
+                    }
+
+                    var label = $"{AiProviderMetadata.GetShortTagName(cfg.ProviderId)} · {m}";
+                    modelChoices.Add($$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(label)}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString(val)}}" }""");
+                }
+            }
+
+            if (string.IsNullOrEmpty(defaultVal) && configs.Count > 0)
+            {
+                defaultVal = $"{configs[0].ProviderId}||{configs[0].DefaultModel}";
+            }
+
+            var presetChoices = SystemPromptPresets
+                .Select(kv => $$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(kv.Value.Title)}}", "value": "{{kv.Key}}" }""");
+
+            TemplateJson = $$"""
+                {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "type": "AdaptiveCard",
+                    "version": "1.6",
+                    "body": [
+                        {
+                            "type": "TextBlock",
+                            "text": "创建新的 AI 对话会话",
+                            "weight": "Bolder",
+                            "size": "Medium"
+                        },
+                        {
+                            "type": "Input.ChoiceSet",
+                            "id": "providerModel",
+                            "label": "选择 AI 服务商与模型",
+                            "style": "compact",
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(defaultVal)}}",
+                            "choices": [
+                                {{string.Join(",\n", modelChoices)}}
+                            ]
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "title",
+                            "label": "会话标题（可选）",
+                            "placeholder": "留空将在首轮提问后自动摘取前 20 字生成"
+                        },
+                        {
+                            "type": "Input.ChoiceSet",
+                            "id": "promptPreset",
+                            "label": "System Prompt 预设角色",
+                            "style": "compact",
+                            "value": "default",
+                            "choices": [
+                                {{string.Join(",\n", presetChoices)}}
+                            ]
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "customSystemPrompt",
+                            "label": "自定义 System Prompt（可选，填写后覆盖上方预设）",
+                            "placeholder": "例如：请始终用中文简明回答，代码使用 C# 13…",
+                            "isMultiline": true
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "firstPrompt",
+                            "label": "首轮问题（可选，填写后创建并立即开始流式回答）",
+                            "placeholder": "可直接输入第一个问题，或留空先进入会话…",
+                            "isMultiline": true
+                        }
+                    ],
+                    "actions": [
+                        {
+                            "type": "Action.Submit",
+                            "title": "创建并进入会话",
+                            "style": "positive"
+                        }
+                    ]
+                }
+                """;
+        }
+
+        public override ICommandResult SubmitForm(string inputs, string data)
+        {
+            var obj = JsonNode.Parse(inputs)?.AsObject();
+            var selected = obj?["providerModel"]?.ToString() ?? string.Empty;
+            var title = obj?["title"]?.ToString()?.Trim();
+            var presetKey = obj?["promptPreset"]?.ToString() ?? "default";
+            var customPrompt = obj?["customSystemPrompt"]?.ToString()?.Trim();
+            var firstPrompt = obj?["firstPrompt"]?.ToString()?.Trim();
+
+            string? providerId = null;
+            string? model = null;
+            var parts = selected.Split("||", StringSplitOptions.None);
+            if (parts.Length == 2)
+            {
+                providerId = parts[0];
+                model = parts[1];
+            }
+
+            string? resolvedSystemPrompt = null;
+            if (!string.IsNullOrWhiteSpace(customPrompt))
+            {
+                resolvedSystemPrompt = customPrompt;
+            }
+            else if (SystemPromptPresets.TryGetValue(presetKey, out var preset) && !string.IsNullOrWhiteSpace(preset.Prompt))
+            {
+                resolvedSystemPrompt = preset.Prompt;
+            }
+
+            var session = _services.TaskManager.CreateSession(
+                providerId: providerId,
+                model: model,
+                title: title,
+                systemPrompt: resolvedSystemPrompt,
+                isTemporary: false);
+
+            if (!string.IsNullOrWhiteSpace(firstPrompt))
+            {
+                _services.TaskManager.StartPrompt(session.Id, firstPrompt);
+            }
+
+            _onCreated(session.Id);
+            return CommandResult.KeepOpen();
+        }
+    }
+}

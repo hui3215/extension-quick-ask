@@ -1,0 +1,688 @@
+using System.Net.Http.Headers;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Utilities;
+
+namespace ExtensionQuickAsk.Core.Providers;
+
+public class OpenAiCompatibleProvider : AiProviderBase
+{
+    public OpenAiCompatibleProvider(Func<GlobalChatSettings, HttpClient>? httpClientFactory = null)
+        : base(httpClientFactory)
+    {
+    }
+
+    public override AiProviderType ProviderType => AiProviderType.OpenAI;
+
+    protected virtual bool SupportsTemperature(string model)
+    {
+        var lower = model.Trim().ToLowerInvariant();
+        return !(lower.StartsWith("o1", StringComparison.Ordinal) ||
+                 lower.StartsWith("o3", StringComparison.Ordinal) ||
+                 lower.StartsWith("o4", StringComparison.Ordinal) ||
+                 lower.Contains("reasoner", StringComparison.Ordinal));
+    }
+
+    protected virtual string ResolveEndpoint(string baseUrl, out bool isResponsesApi)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (trimmed.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
+        {
+            isResponsesApi = true;
+            return trimmed;
+        }
+
+        isResponsesApi = false;
+        if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        return $"{trimmed}/chat/completions";
+    }
+
+    protected static bool IsAnthropicCompatibleEndpoint(string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        var path = uri.AbsolutePath.TrimEnd('/');
+        return path.Contains("/anthropic", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith("/v1/messages", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith("/messages", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public override async IAsyncEnumerable<AiStreamChunk> StreamChatAsync(
+        AiChatRequest request,
+        ProviderConfig config,
+        string apiKey,
+        GlobalChatSettings globalSettings,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        ValidateConfigBeforeRequest(config, apiKey);
+
+        // Seamlessly support Anthropic-compatible gateways (e.g. Z.AI https://api.z.ai/api/anthropic, DeepSeek /anthropic)
+        if (IsAnthropicCompatibleEndpoint(config.BaseUrl))
+        {
+            var anthropicDelegate = new AnthropicProvider(HttpClientFactory);
+            await foreach (var chunk in anthropicDelegate.StreamChatAsync(request, config, apiKey, globalSettings, cancellationToken).ConfigureAwait(false))
+            {
+                yield return chunk;
+            }
+
+            yield break;
+        }
+
+        var endpoint = ResolveEndpoint(config.BaseUrl, out var isResponsesApi);
+        var jsonPayload = isResponsesApi
+            ? BuildResponsesPayload(request)
+            : BuildChatCompletionsPayload(request);
+
+        var client = CreateHttpClient(globalSettings, out var shouldDispose);
+        try
+        {
+            using var timeoutCts = CreateTimeoutTokenSource(globalSettings, cancellationToken);
+            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = CreateJsonContent(jsonPayload),
+            };
+            httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+            }
+
+            HttpResponseMessage response;
+            try
+            {
+                response = await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new AiProviderException(FormatNetworkError(ex, globalSettings.TimeoutSeconds), innerException: ex);
+            }
+
+            using (response)
+            {
+                await EnsureSuccessStatusCodeAsync(response, config.DisplayName, request.Model, timeoutCts.Token).ConfigureAwait(false);
+
+                var mediaType = response.Content.Headers.ContentType?.MediaType;
+                if (!string.IsNullOrWhiteSpace(mediaType) &&
+                    mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
+                    !mediaType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+                {
+                    var jsonBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                    foreach (var chunk in ParseNonStreamingJsonBody(jsonBody))
+                    {
+                        yield return chunk;
+                    }
+
+                    yield break;
+                }
+
+                await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
+                await foreach (var sse in SseStreamReader.ReadEventsAsync(stream, timeoutCts.Token).ConfigureAwait(false))
+                {
+                    var data = sse.Data.Trim();
+                    if (string.IsNullOrEmpty(data))
+                    {
+                        continue;
+                    }
+
+                    if (string.Equals(data, "[DONE]", StringComparison.Ordinal))
+                    {
+                        yield break;
+                    }
+
+                    if (isResponsesApi)
+                    {
+                        foreach (var chunk in ParseResponsesEvent(sse.EventType, data))
+                        {
+                            yield return chunk;
+                        }
+                    }
+                    else
+                    {
+                        foreach (var chunk in ParseChatCompletionsEvent(data))
+                        {
+                            yield return chunk;
+                        }
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (shouldDispose)
+            {
+                client.Dispose();
+            }
+        }
+    }
+
+    public override async Task<ModelFetchResult> FetchModelsAsync(
+        ProviderConfig config,
+        string apiKey,
+        GlobalChatSettings globalSettings,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            ValidateConfigBeforeRequest(config, apiKey);
+
+            if (IsAnthropicCompatibleEndpoint(config.BaseUrl))
+            {
+                var anthropic = new AnthropicProvider(HttpClientFactory);
+                var anthropicResult = await anthropic.FetchModelsAsync(config, apiKey, globalSettings, cancellationToken).ConfigureAwait(false);
+                if (anthropicResult.Success && anthropicResult.Models.Count > 0)
+                {
+                    return anthropicResult;
+                }
+
+                // Fallback for Z.AI / BigModel when /api/anthropic/v1/models isn't exposed: try OpenAI-compatible /api/paas/v4/models
+                if (Uri.TryCreate(config.BaseUrl.Trim(), UriKind.Absolute, out var uri) &&
+                    (uri.Host.Contains("z.ai", StringComparison.OrdinalIgnoreCase) ||
+                     uri.Host.Contains("bigmodel.cn", StringComparison.OrdinalIgnoreCase)))
+                {
+                    var paasUrl = $"{uri.Scheme}://{uri.Authority}/api/paas/v4/models";
+                    var fallbackResult = await FetchOpenAiModelsFromUrlAsync(paasUrl, config.DisplayName, apiKey, globalSettings, cancellationToken).ConfigureAwait(false);
+                    if (fallbackResult.Success && fallbackResult.Models.Count > 0)
+                    {
+                        return fallbackResult;
+                    }
+                }
+
+                return anthropicResult;
+            }
+
+            var modelsUrl = ResolveModelsEndpoint(config.BaseUrl);
+            return await FetchOpenAiModelsFromUrlAsync(modelsUrl, config.DisplayName, apiKey, globalSettings, cancellationToken).ConfigureAwait(false);
+        }
+        catch (AiProviderException ex)
+        {
+            return new ModelFetchResult(false, [], ex.Message);
+        }
+        catch (Exception ex)
+        {
+            return new ModelFetchResult(false, [], FormatNetworkError(ex, globalSettings.TimeoutSeconds));
+        }
+    }
+
+    private async Task<ModelFetchResult> FetchOpenAiModelsFromUrlAsync(
+        string modelsUrl,
+        string providerName,
+        string apiKey,
+        GlobalChatSettings globalSettings,
+        CancellationToken cancellationToken)
+    {
+        var client = CreateHttpClient(globalSettings, out var shouldDispose);
+        try
+        {
+            using var timeoutCts = CreateTimeoutTokenSource(globalSettings with { TimeoutSeconds = Math.Clamp(globalSettings.TimeoutSeconds, 10, 30) }, cancellationToken);
+            using var req = new HttpRequestMessage(HttpMethod.Get, modelsUrl);
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+            }
+
+            using var resp = await client.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
+            await EnsureSuccessStatusCodeAsync(resp, providerName, "models", timeoutCts.Token).ConfigureAwait(false);
+
+            var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            var models = ParseOpenAiModelList(body);
+            return models.Count > 0
+                ? new ModelFetchResult(true, models, $"已自动获取 {models.Count} 个模型")
+                : new ModelFetchResult(false, [], $"[{providerName}] 接口未返回任何可用模型列表。");
+        }
+        finally
+        {
+            if (shouldDispose)
+            {
+                client.Dispose();
+            }
+        }
+    }
+
+    private static string ResolveModelsEndpoint(string baseUrl)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^"/chat/completions".Length];
+        }
+        else if (trimmed.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^"/responses".Length];
+        }
+
+        if (trimmed.EndsWith("/models", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        return $"{trimmed}/models";
+    }
+
+    internal static IReadOnlyList<AiModelInfo> ParseOpenAiModelList(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return [];
+        }
+
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        JsonElement array = default;
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            array = root;
+        }
+        else if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("data", out var dataProp) && dataProp.ValueKind == JsonValueKind.Array)
+            {
+                array = dataProp;
+            }
+            else if (root.TryGetProperty("models", out var modelsProp) && modelsProp.ValueKind == JsonValueKind.Array)
+            {
+                array = modelsProp;
+            }
+        }
+
+        if (array.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var list = new List<AiModelInfo>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in array.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                continue;
+            }
+
+            string? id = null;
+            if (TryGetNonEmptyString(item, "id", out var idStr))
+            {
+                id = idStr;
+            }
+            else if (TryGetNonEmptyString(item, "name", out var nameStr))
+            {
+                id = nameStr;
+            }
+
+            if (string.IsNullOrWhiteSpace(id) || !seen.Add(id))
+            {
+                continue;
+            }
+
+            int? ctx = TryGetPositiveInt(item, "context_length")
+                ?? TryGetPositiveInt(item, "context_window")
+                ?? TryGetPositiveInt(item, "max_model_len")
+                ?? TryGetPositiveInt(item, "input_token_limit");
+
+            bool? vision = null;
+            if (item.TryGetProperty("architecture", out var arch) &&
+                arch.ValueKind == JsonValueKind.Object &&
+                TryGetNonEmptyString(arch, "modality", out var modality) &&
+                modality.Contains("image", StringComparison.OrdinalIgnoreCase))
+            {
+                vision = true;
+            }
+
+            list.Add(AiModelInfo.InferMetadata(id, ctx, vision));
+        }
+
+        return list.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static int? TryGetPositiveInt(JsonElement element, string propName)
+    {
+        if (element.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var val) && val > 0)
+        {
+            return val;
+        }
+
+        return null;
+    }
+
+    private string BuildChatCompletionsPayload(AiChatRequest request)
+    {
+        var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
+        if (!hasImages)
+        {
+            var messages = new List<OpenAiMessageDto>();
+            if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
+            {
+                messages.Add(new OpenAiMessageDto { Role = "system", Content = request.SystemPrompt.Trim() });
+            }
+
+            foreach (var msg in request.Messages)
+            {
+                messages.Add(new OpenAiMessageDto { Role = msg.Role, Content = msg.Content });
+            }
+
+            var dto = new OpenAiChatRequestDto
+            {
+                Model = request.Model,
+                Messages = messages,
+                Stream = true,
+                Temperature = SupportsTemperature(request.Model) ? Math.Clamp(request.Temperature, 0.0, 2.0) : null,
+            };
+
+            return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.OpenAiChatRequestDto);
+        }
+
+        var root = new JsonObject
+        {
+            ["model"] = request.Model,
+            ["stream"] = true,
+        };
+        if (SupportsTemperature(request.Model))
+        {
+            root["temperature"] = Math.Clamp(request.Temperature, 0.0, 2.0);
+        }
+
+        var msgArray = new JsonArray();
+        if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
+        {
+            msgArray.Add((JsonNode)new JsonObject
+            {
+                ["role"] = "system",
+                ["content"] = request.SystemPrompt.Trim(),
+            });
+        }
+
+        foreach (var msg in request.Messages)
+        {
+            var imageAttachments = msg.Attachments?.Where(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)).ToList();
+            if (imageAttachments is { Count: > 0 })
+            {
+                var parts = new JsonArray();
+                parts.Add((JsonNode)new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = msg.Content,
+                });
+                foreach (var img in imageAttachments)
+                {
+                    parts.Add((JsonNode)new JsonObject
+                    {
+                        ["type"] = "image_url",
+                        ["image_url"] = new JsonObject
+                        {
+                            ["url"] = $"data:{img.MimeType};base64,{img.Base64Data}",
+                        },
+                    });
+                }
+
+                msgArray.Add((JsonNode)new JsonObject
+                {
+                    ["role"] = msg.Role,
+                    ["content"] = parts,
+                });
+            }
+            else
+            {
+                msgArray.Add((JsonNode)new JsonObject
+                {
+                    ["role"] = msg.Role,
+                    ["content"] = msg.Content,
+                });
+            }
+        }
+
+        root["messages"] = msgArray;
+        return root.ToJsonString();
+    }
+
+    private string BuildResponsesPayload(AiChatRequest request)
+    {
+        var input = request.Messages
+            .Select(m => new OpenAiMessageDto { Role = m.Role, Content = m.Content })
+            .ToList();
+
+        var dto = new OpenAiResponsesRequestDto
+        {
+            Model = request.Model,
+            Instructions = string.IsNullOrWhiteSpace(request.SystemPrompt) ? null : request.SystemPrompt.Trim(),
+            Input = input,
+            Stream = true,
+            Temperature = SupportsTemperature(request.Model) ? Math.Clamp(request.Temperature, 0.0, 2.0) : null,
+        };
+
+        return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.OpenAiResponsesRequestDto);
+    }
+
+    private static IEnumerable<AiStreamChunk> ParseChatCompletionsEvent(string json)
+    {
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            yield break;
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.TryGetProperty("error", out var errObj) && errObj.ValueKind == JsonValueKind.Object)
+            {
+                var errMsg = errObj.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+                    ? m.GetString()
+                    : "流式响应返回错误";
+                throw new AiProviderException($"接口返回错误：{SanitizeErrorText(errMsg ?? string.Empty)}");
+            }
+
+            if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+            {
+                yield break;
+            }
+
+            var first = choices[0];
+            JsonElement container;
+            if (first.TryGetProperty("delta", out var delta) && delta.ValueKind == JsonValueKind.Object)
+            {
+                container = delta;
+            }
+            else if (first.TryGetProperty("message", out var message) && message.ValueKind == JsonValueKind.Object)
+            {
+                container = message;
+            }
+            else
+            {
+                yield break;
+            }
+
+            if (TryGetNonEmptyString(container, "reasoning_content", out var reasoningContent) ||
+                TryGetNonEmptyString(container, "reasoning", out reasoningContent) ||
+                TryGetNonEmptyString(container, "thinking", out reasoningContent))
+            {
+                yield return new AiStreamChunk(AiChunkKind.Reasoning, reasoningContent);
+            }
+
+            foreach (var contentText in ExtractContentTexts(container))
+            {
+                yield return new AiStreamChunk(AiChunkKind.Content, contentText);
+            }
+        }
+    }
+
+    private static IEnumerable<AiStreamChunk> ParseNonStreamingJsonBody(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            yield break;
+        }
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            yield break;
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                yield break;
+            }
+
+            if (root.TryGetProperty("error", out var errObj) && errObj.ValueKind != JsonValueKind.Null)
+            {
+                var detail = ExtractServerErrorMessage(json);
+                throw new AiProviderException($"接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+            }
+
+            // OpenAI standard Chat Completions non-streaming JSON
+            if (root.TryGetProperty("choices", out var choices) && choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() > 0)
+            {
+                var first = choices[0];
+                if (first.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.Object)
+                {
+                    if (TryGetNonEmptyString(msg, "reasoning_content", out var reasoning) ||
+                        TryGetNonEmptyString(msg, "reasoning", out reasoning))
+                    {
+                        yield return new AiStreamChunk(AiChunkKind.Reasoning, reasoning);
+                    }
+
+                    foreach (var text in ExtractContentTexts(msg))
+                    {
+                        yield return new AiStreamChunk(AiChunkKind.Content, text);
+                    }
+                }
+            }
+
+            // OpenAI Responses API non-streaming JSON
+            if (TryGetNonEmptyString(root, "output_text", out var outputText))
+            {
+                yield return new AiStreamChunk(AiChunkKind.Content, outputText);
+            }
+
+            // Anthropic-style non-streaming JSON fallback
+            if (root.TryGetProperty("content", out var contentArr) && contentArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var block in contentArr.EnumerateArray())
+                {
+                    if (block.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    if (TryGetNonEmptyString(block, "thinking", out var thinkingText))
+                    {
+                        yield return new AiStreamChunk(AiChunkKind.Reasoning, thinkingText);
+                    }
+                    else if (TryGetNonEmptyString(block, "text", out var blockText))
+                    {
+                        yield return new AiStreamChunk(AiChunkKind.Content, blockText);
+                    }
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<string> ExtractContentTexts(JsonElement container)
+    {
+        if (!container.TryGetProperty("content", out var contentProp))
+        {
+            yield break;
+        }
+
+        if (contentProp.ValueKind == JsonValueKind.String)
+        {
+            var s = contentProp.GetString();
+            if (!string.IsNullOrEmpty(s))
+            {
+                yield return s;
+            }
+        }
+        else if (contentProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var part in contentProp.EnumerateArray())
+            {
+                if (part.ValueKind == JsonValueKind.Object && TryGetNonEmptyString(part, "text", out var partText))
+                {
+                    yield return partText;
+                }
+            }
+        }
+    }
+
+    private static IEnumerable<AiStreamChunk> ParseResponsesEvent(string? eventType, string json)
+    {
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            yield break;
+        }
+
+        using (doc)
+        {
+            var root = doc.RootElement;
+            var type = eventType;
+            if (string.IsNullOrEmpty(type) && root.TryGetProperty("type", out var tProp) && tProp.ValueKind == JsonValueKind.String)
+            {
+                type = tProp.GetString();
+            }
+
+            if (string.Equals(type, "response.output_text.delta", StringComparison.Ordinal) &&
+                TryGetNonEmptyString(root, "delta", out var textDelta))
+            {
+                yield return new AiStreamChunk(AiChunkKind.Content, textDelta);
+            }
+            else if ((string.Equals(type, "response.reasoning_summary_text.delta", StringComparison.Ordinal) ||
+                      string.Equals(type, "response.reasoning.delta", StringComparison.Ordinal)) &&
+                     TryGetNonEmptyString(root, "delta", out var reasoningDelta))
+            {
+                yield return new AiStreamChunk(AiChunkKind.Reasoning, reasoningDelta);
+            }
+            else if (string.Equals(type, "error", StringComparison.Ordinal) ||
+                     string.Equals(type, "response.failed", StringComparison.Ordinal))
+            {
+                var msg = ExtractServerErrorMessage(json);
+                throw new AiProviderException($"Responses API 返回错误：{(string.IsNullOrWhiteSpace(msg) ? "未知错误" : msg)}");
+            }
+        }
+    }
+
+    private static bool TryGetNonEmptyString(JsonElement element, string propertyName, out string value)
+    {
+        if (element.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
+        {
+            var s = prop.GetString();
+            if (!string.IsNullOrEmpty(s))
+            {
+                value = s;
+                return true;
+            }
+        }
+
+        value = string.Empty;
+        return false;
+    }
+}

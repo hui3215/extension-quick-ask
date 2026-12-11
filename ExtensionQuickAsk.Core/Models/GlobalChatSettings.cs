@@ -1,0 +1,24 @@
+namespace ExtensionQuickAsk.Core.Models;
+
+public sealed record GlobalChatSettings
+{
+    public string DefaultProviderId { get; init; } = AiProviderMetadata.OpenAiId;
+
+    public string DefaultSystemPrompt { get; init; } = "你是一个高效、准确、表达简洁的 AI 助手。请优先使用清晰的 Markdown 结构化回复。";
+
+    public double Temperature { get; init; } = 0.7;
+
+    public int TimeoutSeconds { get; init; } = 120;
+
+    public string HttpProxy { get; init; } = string.Empty;
+
+    public int MaxContextTurns { get; init; } = 10;
+
+    public int MaxRenderedTurns { get; init; } = 8;
+
+    public int StreamThrottleMs { get; init; } = 100;
+
+    public bool EnableDesktopNotifications { get; init; } = true;
+
+    public static GlobalChatSettings Default { get; } = new();
+}

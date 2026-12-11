@@ -1,0 +1,45 @@
+namespace ExtensionQuickAsk.Core.Models;
+
+public enum MessageStatus
+{
+    Complete = 0,
+    Streaming = 1,
+    Paused = 2,
+    Error = 3,
+}
+
+public static class ChatMessageRole
+{
+    public const string User = "user";
+    public const string Assistant = "assistant";
+    public const string SystemDivider = "system_divider";
+}
+
+public sealed class ChatMessage
+{
+    public long Id { get; set; }
+
+    public string SessionId { get; set; } = string.Empty;
+
+    public int TurnIndex { get; set; }
+
+    public string Role { get; set; } = ChatMessageRole.User;
+
+    public string Content { get; set; } = string.Empty;
+
+    public string? ReasoningContent { get; set; }
+
+    public string? ProviderId { get; set; }
+
+    public string? Model { get; set; }
+
+    public MessageStatus Status { get; set; } = MessageStatus.Complete;
+
+    public string? ErrorMessage { get; set; }
+
+    public long ElapsedMs { get; set; }
+
+    public long CreatedAtUtc { get; set; }
+
+    public long UpdatedAtUtc { get; set; }
+}

@@ -1,0 +1,11 @@
+{
+  "profiles": {
+    "ExtensionQuickAsk (Package)": {
+      "commandName": "MsixPackage",
+      "doNotLaunchApp": true
+    },
+    "ExtensionQuickAsk (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

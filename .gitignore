@@ -1,0 +1,46 @@
+## .NET / Visual Studio / PowerToys Command Palette Extension .gitignore
+## Note: Properties/launchSettings.json and *.pubxml are intentionally tracked
+## because they are required for MSIX packaging and deployment.
+
+# Build outputs
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+AppPackages/
+BundleArtifacts/
+TestResults/
+*.msix
+*.msixbundle
+*.appx
+*.appxbundle
+*.appxsym
+*.cer
+*.pfx
+
+# Visual Studio / IDE caches
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.rsuser
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+*.tmp
+*.bak
+
+# Local runtime databases & caches
+*.db
+*.db-wal
+*.db-shm
+MermaidCache/
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

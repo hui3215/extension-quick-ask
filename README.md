@@ -10,6 +10,8 @@
 
 **为 Windows PowerToys Command Palette 打造的键盘优先、多模型流式 AI 对话扩展**
 
+[![CI](https://img.shields.io/github/actions/workflow/status/hui3215/extension-quick-ask/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/hui3215/extension-quick-ask/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hui3215/extension-quick-ask?style=flat-square&logo=github&label=Release)](https://github.com/hui3215/extension-quick-ask/releases)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white)](#quick-start)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white)](#build)
 [![PowerToys CmdPal](https://img.shields.io/badge/PowerToys-Command%20Palette-0067C0?style=flat-square)](#quick-start)
@@ -246,7 +248,10 @@ flowchart TB
 
 ```text
 ExtensionQuickAsk/
-├── ExtensionQuickAsk/                 # Command Palette 宿主扩展（MSIX + WinRT COM Server）
+├── .github/workflows/                 # CI 构建校验、Release 自动打包与 WinGet 清单更新工作流
+├── docs/
+│   └── winget-release.md              # WinGet 发版与维护完整手册
+├── ExtensionQuickAsk/                 # Command Palette 宿主扩展（MSIX / 非打包双模式 + WinRT COM Server）
 │   ├── Assets/
 │   │   ├── Icons/                     # 深浅主题自适应 SVG 图标集
 │   │   └── Mermaid/                   # 本地离线 mermaid.min.js 与渲染页面
@@ -256,7 +261,9 @@ ExtensionQuickAsk/
 │   ├── Services/                      # WebView2 Mermaid、剪贴板监听、文件选择器、快捷键、桌面通知
 │   ├── Settings/                      # 扩展全局设置（JsonSettingsManager）
 │   ├── AppServices.cs                 # 依赖组装与生命周期管理
-│   └── Package.appxmanifest           # MSIX 与 CmdPal 扩展清单
+│   ├── Package.appxmanifest           # MSIX 与 CmdPal 扩展清单
+│   ├── build-exe.ps1                  # 双架构非打包发布与 Inno Setup 安装包构建脚本
+│   └── setup-template.iss             # Inno Setup 安装程序模板
 ├── ExtensionQuickAsk.Core/            # 核心业务逻辑库（无 UI 依赖，可独立测试）
 │   ├── Models/                        # 会话、消息、服务商、模型元数据与提示词模板模型
 │   ├── Providers/                     # 5 大内置平台 + OpenAI/Anthropic/Gemini 协议适配与 SSE 流式解析
@@ -264,7 +271,8 @@ ExtensionQuickAsk/
 │   ├── Services/                      # 任务调度、上下文构建、网页抓取、语法高亮引擎、Mermaid 缓存、导出
 │   ├── Storage/                       # SQLite WAL + FTS5 Schema 初始化与仓储实现
 │   └── Utilities/                     # SSE 流读取器
-└── ExtensionQuickAsk.Tests/           # xUnit 单元测试套件（覆盖调度、高亮、DPAPI、SQLite 性能、SSE、网页抓取等）
+├── ExtensionQuickAsk.Tests/           # xUnit 单元测试套件（覆盖调度、高亮、DPAPI、SQLite 性能、SSE、网页抓取等）
+└── LICENSE                            # MIT 开源许可证
 ```
 
 ---

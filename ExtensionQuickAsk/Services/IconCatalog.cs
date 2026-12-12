@@ -8,6 +8,7 @@ namespace ExtensionQuickAsk.Services;
 
 internal static class IconCatalog
 {
+    // Dual-theme brand SVG icons (app brand + 5 AI providers)
     public static IconInfo AppBrand { get; } =
         IconHelpers.FromRelativePaths(@"Assets\Icons\ai-chat-light.svg", @"Assets\Icons\ai-chat-dark.svg");
 
@@ -26,23 +27,12 @@ internal static class IconCatalog
     public static IconInfo ZhipuBrand { get; } =
         IconHelpers.FromRelativePaths(@"Assets\Icons\zhipu-light.svg", @"Assets\Icons\zhipu-dark.svg");
 
-    // Custom dual-theme Fluent SVG icons (zero emojis)
-    public static IconInfo QuickAsk { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\quickask-light.svg", @"Assets\Icons\quickask-dark.svg");
-
-    public static IconInfo TestConnection { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\plug-light.svg", @"Assets\Icons\plug-dark.svg");
-
-    public static IconInfo VisionCapability { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\vision-light.svg", @"Assets\Icons\vision-dark.svg");
-
-    public static IconInfo AttachFile { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\attach-light.svg", @"Assets\Icons\attach-dark.svg");
-
-    public static IconInfo AttachImage { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\image-light.svg", @"Assets\Icons\image-dark.svg");
-
-    // Functional action icons (Segoe Fluent Icons)
+    // Functional icons aligned to native Windows 11 Segoe Fluent Icons
+    public static IconInfo QuickAsk { get; } = new("\uE945");        // LightningBolt
+    public static IconInfo TestConnection { get; } = new("\uE839");  // NetworkTower
+    public static IconInfo VisionCapability { get; } = new("\uE7B3"); // View / Eye
+    public static IconInfo AttachFile { get; } = new("\uE723");      // Attach
+    public static IconInfo AttachImage { get; } = new("\uE91B");     // Photo2
     public static IconInfo NewSession { get; } = new("\uE710");      // Add
     public static IconInfo Sessions { get; } = new("\uE8F2");        // ChatBubbles
     public static IconInfo ActiveTasks { get; } = new("\uE9D9");     // Diagnostic / Activity
@@ -70,20 +60,36 @@ internal static class IconCatalog
     public static IconInfo FollowUp { get; } = new("\uE724");        // Send
     public static IconInfo CheckMark { get; } = new("\uE73E");       // CheckMark
     public static IconInfo ReasoningCapability { get; } = new("\uEA80"); // Lightbulb / Reasoning
+    public static IconInfo TemplateSlash { get; } = new("\uE756");   // CommandPrompt / Slash
 
-    // Unified status icons (Segoe Fluent Icons — consistent across SessionsList, ChatSessionPage, ActiveTasksPage, Dock)
+    // Unified status icons (Segoe Fluent Icons)
     public static IconInfo StatusStreaming { get; } = new("\uE895"); // Sync / Generating
     public static IconInfo StatusUnread { get; } = new("\uE734");    // Star / Unread highlight
     public static IconInfo StatusPaused { get; } = new("\uE769");    // Pause
     public static IconInfo StatusError { get; } = new("\uE7BA");     // Warning
 
-    // Unified status colors
-    public static OptionalColor StreamingColor { get; } = ColorHelpers.FromRgb(14, 165, 233);
-    public static OptionalColor UnreadColor { get; } = ColorHelpers.FromRgb(34, 197, 94);
-    public static OptionalColor PausedColor { get; } = ColorHelpers.FromRgb(245, 158, 11);
-    public static OptionalColor ErrorColor { get; } = ColorHelpers.FromRgb(239, 68, 68);
-    public static OptionalColor PinnedColor { get; } = ColorHelpers.FromRgb(168, 85, 247);
-    public static OptionalColor MutedColor { get; } = ColorHelpers.FromRgb(148, 163, 184);
+    // Fluent 2 calibrated semantic foreground colors (balanced readability on both Light & Dark Mica)
+    public static OptionalColor StreamingColor { get; } = ColorHelpers.FromRgb(0, 120, 212);
+    public static OptionalColor UnreadColor { get; } = ColorHelpers.FromRgb(16, 137, 62);
+    public static OptionalColor PausedColor { get; } = ColorHelpers.FromRgb(193, 122, 0);
+    public static OptionalColor ErrorColor { get; } = ColorHelpers.FromRgb(209, 52, 56);
+    public static OptionalColor PinnedColor { get; } = ColorHelpers.FromRgb(135, 100, 184);
+    public static OptionalColor MutedColor { get; } = ColorHelpers.FromRgb(120, 132, 146);
+
+    // Fluent 2 soft translucent pill backgrounds (adapt naturally across Light & Dark themes)
+    public static OptionalColor StreamingBackground { get; } = ColorHelpers.FromArgb(34, 0, 120, 212);
+    public static OptionalColor UnreadBackground { get; } = ColorHelpers.FromArgb(34, 16, 137, 62);
+    public static OptionalColor PausedBackground { get; } = ColorHelpers.FromArgb(36, 193, 122, 0);
+    public static OptionalColor ErrorBackground { get; } = ColorHelpers.FromArgb(36, 209, 52, 56);
+    public static OptionalColor PinnedBackground { get; } = ColorHelpers.FromArgb(34, 135, 100, 184);
+    public static OptionalColor MutedBackground { get; } = ColorHelpers.FromArgb(26, 120, 132, 146);
+
+    // Subtle provider page accents
+    public static OptionalColor OpenAiAccent { get; } = ColorHelpers.FromRgb(16, 137, 105);
+    public static OptionalColor AnthropicAccent { get; } = ColorHelpers.FromRgb(196, 114, 72);
+    public static OptionalColor DeepSeekAccent { get; } = ColorHelpers.FromRgb(58, 114, 224);
+    public static OptionalColor GeminiAccent { get; } = ColorHelpers.FromRgb(66, 133, 244);
+    public static OptionalColor ZhipuAccent { get; } = ColorHelpers.FromRgb(94, 106, 210);
 
     public static IconInfo GetProviderIcon(string? providerId) => AiProviderMetadata.ParseProviderId(providerId) switch
     {
@@ -93,6 +99,25 @@ internal static class IconCatalog
         AiProviderType.Gemini => GeminiBrand,
         AiProviderType.Zhipu => ZhipuBrand,
         _ => AppBrand,
+    };
+
+    public static OptionalColor GetProviderAccentColor(string? providerId) => AiProviderMetadata.ParseProviderId(providerId) switch
+    {
+        AiProviderType.OpenAI => OpenAiAccent,
+        AiProviderType.Anthropic => AnthropicAccent,
+        AiProviderType.DeepSeek => DeepSeekAccent,
+        AiProviderType.Gemini => GeminiAccent,
+        AiProviderType.Zhipu => ZhipuAccent,
+        _ => StreamingColor,
+    };
+
+    public static OptionalColor GetPageAccentColor(SessionRunStatus status, string? providerId) => status switch
+    {
+        SessionRunStatus.Pending or SessionRunStatus.Streaming => StreamingColor,
+        SessionRunStatus.Error => ErrorColor,
+        SessionRunStatus.Paused => PausedColor,
+        SessionRunStatus.CompletedUnread => UnreadColor,
+        _ => GetProviderAccentColor(providerId),
     };
 
     public static IconInfo GetStatusOrProviderIcon(SessionRunStatus status, string? providerId) => status switch
@@ -110,6 +135,7 @@ internal static class IconCatalog
         {
             Icon = StatusStreaming,
             Foreground = StreamingColor,
+            Background = StreamingBackground,
         },
         SessionRunStatus.Streaming => new Tag(live is not null
             ? $"生成中 · {live.TotalGeneratedChars}字"
@@ -117,23 +143,46 @@ internal static class IconCatalog
         {
             Icon = StatusStreaming,
             Foreground = StreamingColor,
+            Background = StreamingBackground,
         },
         SessionRunStatus.CompletedUnread => new Tag("新回复")
         {
             Icon = StatusUnread,
             Foreground = UnreadColor,
+            Background = UnreadBackground,
         },
         SessionRunStatus.Paused => new Tag("已暂停")
         {
             Icon = StatusPaused,
             Foreground = PausedColor,
+            Background = PausedBackground,
         },
         SessionRunStatus.Error => new Tag("异常")
         {
             Icon = StatusError,
             Foreground = ErrorColor,
+            Background = ErrorBackground,
         },
         _ => null,
+    };
+
+    public static Tag CreatePinnedTag() => new("置顶")
+    {
+        Icon = Pin,
+        Foreground = PinnedColor,
+        Background = PinnedBackground,
+    };
+
+    public static Tag CreateDefaultTag() => new("默认")
+    {
+        Foreground = PinnedColor,
+        Background = PinnedBackground,
+    };
+
+    public static Tag CreateDisabledTag() => new("已停用")
+    {
+        Foreground = MutedColor,
+        Background = MutedBackground,
     };
 
     public static Tag CreateModelTag(string? providerId, string? model)

@@ -6,7 +6,6 @@ using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
-using Windows.System;
 
 namespace ExtensionQuickAsk.Pages;
 
@@ -17,21 +16,29 @@ internal sealed partial class FollowUpFormPage : ContentPage
     private readonly Action? _onSubmitted;
     private readonly List<ChatAttachment> _attachments = [];
     private FollowUpCardForm _form;
-    private string _draftPrompt = string.Empty;
-    private bool _multiLineMode;
+    private string _draftPrompt;
+    private bool _multiLineMode = true;
     private bool _attachClipboardDefault;
 
-    public FollowUpFormPage(AppServices services, string sessionId, Action? onSubmitted = null)
+    public FollowUpFormPage(
+        AppServices services,
+        string sessionId,
+        Action? onSubmitted = null,
+        string? initialDraftPrompt = null)
     {
         _services = services;
         _sessionId = sessionId;
         _onSubmitted = onSubmitted;
+        _draftPrompt = initialDraftPrompt?.Trim() ?? string.Empty;
 
         var session = services.Repository.GetSession(sessionId);
         Id = $"quickask.followup.{sessionId}";
-        Name = "继续追问";
-        Title = $"继续追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
-        Icon = IconCatalog.FollowUp;
+        Name = "多行 / 附件追问";
+        Title = $"多行追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
+        Icon = IconCatalog.AttachFile;
+        AccentColor = session is not null
+            ? IconCatalog.GetProviderAccentColor(session.ProviderId)
+            : IconCatalog.StreamingColor;
 
         _form = BuildForm();
         Commands = BuildCommands();
@@ -47,69 +54,65 @@ internal sealed partial class FollowUpFormPage : ContentPage
     private FollowUpCardForm BuildForm() =>
         new(_draftPrompt, _multiLineMode, _attachClipboardDefault, [.. _attachments], OnCardAction);
 
-    private IContextItem[] BuildCommands() =>
-    [
-        new CommandContextItem(new AnonymousCommand(() => _ = PickFiles(imagesOnly: false))
+    private IContextItem[] BuildCommands()
+    {
+        var list = new List<IContextItem>
         {
-            Name = "上传文件",
-            Icon = IconCatalog.AttachFile,
-            Result = CommandResult.KeepOpen(),
-        })
-        {
-            Title = "上传文件",
-            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.O),
-        },
-        new CommandContextItem(new AnonymousCommand(() => _ = PickFiles(imagesOnly: true))
-        {
-            Name = "选择图片",
-            Icon = IconCatalog.AttachImage,
-            Result = CommandResult.KeepOpen(),
-        })
-        {
-            Title = "选择图片",
-            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.I),
-        },
-        new CommandContextItem(new AnonymousCommand(ToggleMultiLine)
-        {
-            Name = _multiLineMode ? "切换为回车直发单行模式" : "切换为多行输入模式",
-            Icon = IconCatalog.Edit,
-            Result = CommandResult.KeepOpen(),
-        })
-        {
-            Title = _multiLineMode ? "切换为回车直发单行模式" : "切换为多行输入模式",
-            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.L),
-        },
-    ];
+            new CommandContextItem(new AnonymousCommand(() => _ = PickFiles(imagesOnly: false))
+            {
+                Name = "上传文件",
+                Icon = IconCatalog.AttachFile,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "上传文件",
+                Subtitle = "附加本地代码、文档、CSV 或图片",
+                RequestedShortcut = KeyboardShortcuts.AttachFile,
+            },
+            new CommandContextItem(new AnonymousCommand(() => _ = PickFiles(imagesOnly: true))
+            {
+                Name = "选择图片",
+                Icon = IconCatalog.AttachImage,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "选择图片",
+                Subtitle = "附加多模态图片输入（PNG / JPG / WebP）",
+                RequestedShortcut = KeyboardShortcuts.AttachImage,
+            },
+            new CommandContextItem(new AnonymousCommand(ToggleMultiLine)
+            {
+                Name = _multiLineMode ? "切换为单行输入" : "切换为多行输入",
+                Icon = IconCatalog.Edit,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = _multiLineMode ? "切换为单行输入" : "切换为多行输入",
+                RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+            },
+        };
 
-    private ICommandResult OnCardAction(string action, string prompt, bool attachClipboard)
+        if (_attachments.Count > 0)
+        {
+            list.Add(new CommandContextItem(new AnonymousCommand(ClearAttachments)
+            {
+                Name = "清空附件",
+                Icon = IconCatalog.Delete,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = $"清空已选附件 ({_attachments.Count})",
+                IsCritical = true,
+            });
+        }
+
+        return [.. list];
+    }
+
+    private CommandResult OnCardAction(string prompt, bool attachClipboard)
     {
         _draftPrompt = prompt;
         _attachClipboardDefault = attachClipboard;
-
-        if (string.Equals(action, "pickFile", StringComparison.OrdinalIgnoreCase))
-        {
-            return PickFiles(imagesOnly: false);
-        }
-
-        if (string.Equals(action, "pickImage", StringComparison.OrdinalIgnoreCase))
-        {
-            return PickFiles(imagesOnly: true);
-        }
-
-        if (string.Equals(action, "toggleMode", StringComparison.OrdinalIgnoreCase))
-        {
-            ToggleMultiLine();
-            return CommandResult.KeepOpen();
-        }
-
-        if (string.Equals(action, "clearAttachments", StringComparison.OrdinalIgnoreCase))
-        {
-            _attachments.Clear();
-            _form = BuildForm();
-            RaiseItemsChanged();
-            return CommandResult.KeepOpen();
-        }
-
         return ExecuteSend(prompt, attachClipboard);
     }
 
@@ -138,7 +141,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
         {
             return CommandResult.ShowToast(new ToastArgs
             {
-                Message = "请输入追问内容或添加附件",
+                Message = "请输入追问内容、添加附件或勾选剪贴板后再发送",
                 Result = CommandResult.KeepOpen(),
             });
         }
@@ -161,12 +164,21 @@ internal sealed partial class FollowUpFormPage : ContentPage
 
         _attachments.AddRange(picked);
         _form = BuildForm();
+        Commands = BuildCommands();
         RaiseItemsChanged();
         return CommandResult.ShowToast(new ToastArgs
         {
             Message = $"已添加 {picked.Count} 个附件",
             Result = CommandResult.KeepOpen(),
         });
+    }
+
+    private void ClearAttachments()
+    {
+        _attachments.Clear();
+        _form = BuildForm();
+        Commands = BuildCommands();
+        RaiseItemsChanged();
     }
 
     private void ToggleMultiLine()
@@ -179,46 +191,35 @@ internal sealed partial class FollowUpFormPage : ContentPage
 
     private sealed partial class FollowUpCardForm : FormContent
     {
-        private readonly Func<string, string, bool, ICommandResult> _onAction;
+        private readonly Func<string, bool, ICommandResult> _onSubmit;
 
         public FollowUpCardForm(
             string draftPrompt,
             bool multiLineMode,
             bool attachClipboardDefault,
             IReadOnlyList<ChatAttachment> attachments,
-            Func<string, string, bool, ICommandResult> onAction)
+            Func<string, bool, ICommandResult> onSubmit)
         {
-            _onAction = onAction;
-            var clip = ClipboardInspectionService.Inspect(loadImageBytes: false);
+            _onSubmit = onSubmit;
+            var clip = ClipboardInspectionService.InspectCachedMetadata();
             var placeholder = multiLineMode
-                ? "输入追问内容（支持多行粘贴代码；按 Ctrl+L 切回 Enter 回车直发）…"
-                : "输入追问内容后直接按 Enter 发送并返回对话（按 Ctrl+L 切换多行模式）…";
+                ? "输入多行追问或粘贴代码片段…"
+                : "输入追问内容…";
 
             var attachFacts = string.Empty;
             if (attachments.Count > 0)
             {
                 var lines = attachments.Select(a =>
-                    $$"""{ "title": "[{{(a.IsImage ? "图片" : "文件")}}]", "value": "{{AdaptiveCardHelpers.EscapeJsonString(a.FileName)}}" }""");
+                    $$"""{ "title": "{{(a.IsImage ? "图片" : "文件")}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString(a.FileName)}}" }""");
                 attachFacts = $$"""
                     ,
                     {
                         "type": "FactSet",
+                        "spacing": "Small",
                         "facts": [{{string.Join(",", lines)}}]
                     }
                     """;
             }
-
-            var clearAction = attachments.Count > 0
-                ? """
-                  ,
-                  {
-                      "type": "Action.Submit",
-                      "title": "清空附件",
-                      "style": "destructive",
-                      "data": { "action": "clearAttachments" }
-                  }
-                  """
-                : string.Empty;
 
             TemplateJson = $$"""
                 {
@@ -229,7 +230,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
                         {
                             "type": "Input.Text",
                             "id": "prompt",
-                            "label": "继续追问{{(multiLineMode ? "（多行模式）" : "（按 Enter 立即发送）")}}",
+                            "label": "追问内容",
                             "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(placeholder)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(draftPrompt)}}",
                             "isMultiline": {{(multiLineMode ? "true" : "false")}}
@@ -237,34 +238,19 @@ internal sealed partial class FollowUpFormPage : ContentPage
                         {
                             "type": "Input.Toggle",
                             "id": "attachClipboard",
-                            "title": "{{AdaptiveCardHelpers.EscapeJsonString($"附带当前剪贴板内容（{clip.FormatSummary()}）")}}",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString($"附带剪贴板（{clip.FormatSummary()}）")}}",
                             "valueOn": "true",
                             "valueOff": "false",
-                            "value": "{{(attachClipboardDefault ? "true" : "false")}}"
+                            "value": "{{(attachClipboardDefault ? "true" : "false")}}",
+                            "spacing": "Small"
                         }
                     ],
                     "actions": [
                         {
                             "type": "Action.Submit",
                             "title": "发送追问",
-                            "style": "positive",
-                            "data": { "action": "send" }
-                        },
-                        {
-                            "type": "Action.Submit",
-                            "title": "上传文件",
-                            "data": { "action": "pickFile" }
-                        },
-                        {
-                            "type": "Action.Submit",
-                            "title": "添加图片",
-                            "data": { "action": "pickImage" }
-                        },
-                        {
-                            "type": "Action.Submit",
-                            "title": "{{(multiLineMode ? "单行直发 (Ctrl+L)" : "多行输入 (Ctrl+L)")}}",
-                            "data": { "action": "toggleMode" }
-                        }{{clearAction}}
+                            "style": "positive"
+                        }
                     ]
                 }
                 """;
@@ -272,19 +258,10 @@ internal sealed partial class FollowUpFormPage : ContentPage
 
         public override ICommandResult SubmitForm(string inputs, string data)
         {
-            var action = "send";
-            try
-            {
-                action = JsonNode.Parse(data)?.AsObject()?["action"]?.ToString() ?? "send";
-            }
-            catch
-            {
-            }
-
             var obj = JsonNode.Parse(inputs)?.AsObject();
             var prompt = obj?["prompt"]?.ToString() ?? string.Empty;
             var attachClipboard = string.Equals(obj?["attachClipboard"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
-            return _onAction(action, prompt, attachClipboard);
+            return _onSubmit(prompt, attachClipboard);
         }
     }
 }

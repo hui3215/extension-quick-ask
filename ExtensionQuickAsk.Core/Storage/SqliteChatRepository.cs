@@ -1062,6 +1062,80 @@ public sealed class SqliteChatRepository : IChatRepository
         return new ChatTurn(turnIndex, userMsg, assistantMsg, userMsg?.CreatedAtUtc ?? assistantMsg!.CreatedAtUtc);
     }
 
+    public IReadOnlyDictionary<string, ChatTurn> GetLatestTurnsBySessionIds(IReadOnlyList<string> sessionIds)
+    {
+        var result = new Dictionary<string, ChatTurn>(StringComparer.Ordinal);
+        if (sessionIds is null || sessionIds.Count == 0)
+        {
+            return result;
+        }
+
+        EnsureInitialized();
+        var uniqueIds = sessionIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (uniqueIds.Count == 0)
+        {
+            return result;
+        }
+
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        var placeholders = new string[uniqueIds.Count];
+        for (var i = 0; i < uniqueIds.Count; i++)
+        {
+            var paramName = $"$s{i}";
+            placeholders[i] = paramName;
+            cmd.Parameters.AddWithValue(paramName, uniqueIds[i]);
+        }
+
+        cmd.CommandText = $"""
+            WITH MaxTurns AS (
+                SELECT SessionId, MAX(TurnIndex) AS MaxTurn
+                FROM Messages
+                WHERE SessionId IN ({string.Join(",", placeholders)})
+                  AND Role IN ('user', 'assistant')
+                GROUP BY SessionId
+            )
+            SELECT m.Id, m.SessionId, m.TurnIndex, m.Role, m.Content, m.ReasoningContent, m.ProviderId, m.Model, m.Status, m.ErrorMessage, m.ElapsedMs, m.CreatedAtUtc, m.UpdatedAtUtc
+            FROM Messages m
+            INNER JOIN MaxTurns mt ON m.SessionId = mt.SessionId AND m.TurnIndex = mt.MaxTurn
+            WHERE m.Role IN ('user', 'assistant')
+            ORDER BY m.SessionId ASC, m.Id ASC;
+            """;
+
+        var grouped = new Dictionary<string, (int TurnIndex, ChatMessage? User, ChatMessage? Assistant)>(StringComparer.Ordinal);
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            var msg = ReadMessage(reader);
+            if (!grouped.TryGetValue(msg.SessionId, out var slot))
+            {
+                slot = (msg.TurnIndex, null, null);
+            }
+
+            if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.Ordinal))
+            {
+                slot.User ??= msg;
+            }
+            else if (string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.Ordinal))
+            {
+                slot.Assistant = msg;
+            }
+
+            grouped[msg.SessionId] = slot;
+        }
+
+        foreach (var (sid, slot) in grouped)
+        {
+            var createdAt = slot.User?.CreatedAtUtc ?? slot.Assistant?.CreatedAtUtc ?? 0;
+            result[sid] = new ChatTurn(slot.TurnIndex, slot.User, slot.Assistant, createdAt);
+        }
+
+        return result;
+    }
+
     public void Dispose()
     {
         using var conn = new SqliteConnection(_connectionString);

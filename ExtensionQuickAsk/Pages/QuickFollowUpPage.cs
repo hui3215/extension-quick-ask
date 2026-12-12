@@ -1,0 +1,282 @@
+using System;
+using System.Collections.Generic;
+using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Services;
+using Microsoft.CommandPalette.Extensions;
+using Microsoft.CommandPalette.Extensions.Toolkit;
+
+namespace ExtensionQuickAsk.Pages;
+
+internal sealed partial class QuickFollowUpPage : DynamicListPage
+{
+    private static readonly (string Title, string Subtitle, string Prompt)[] QuickFollowUpPresets =
+    [
+        ("精简为关键要点", "结论先行，压缩为高密度要点列表", "请将上述回答精简为最核心的关键要点，结论先行。"),
+        ("给出完整可运行代码", "补充完整实现与边界处理，便于直接复制使用", "请基于上述内容给出完整、可直接运行的代码实现，并注明关键注意事项。"),
+        ("举一个具体示例", "用直观的真实场景或输入输出示例加以说明", "请结合一个具体、贴近实战的示例进一步说明上述内容。"),
+        ("翻译为更自然的中文 / 英文", "自动检测语言并输出地道专业的双语对照或译文", "请将上述内容翻译为更自然地道的中文（若当前为中文则译为专业英文），保留专业术语与格式。"),
+    ];
+
+    private readonly AppServices _services;
+    private readonly string _sessionId;
+    private readonly Action? _onSubmitted;
+
+    public QuickFollowUpPage(AppServices services, string sessionId, Action? onSubmitted = null)
+    {
+        _services = services;
+        _sessionId = sessionId;
+        _onSubmitted = onSubmitted;
+
+        var session = services.Repository.GetSession(sessionId);
+        Id = $"quickask.quickfollowup.{sessionId}";
+        Name = "继续追问";
+        Title = $"追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
+        Icon = IconCatalog.FollowUp;
+        PlaceholderText = "输入追问回车即发 · Ctrl+Enter 附带剪贴板 · Ctrl+L 多行/附件…";
+        ShowDetails = true;
+        AccentColor = session is not null
+            ? IconCatalog.GetProviderAccentColor(session.ProviderId)
+            : IconCatalog.StreamingColor;
+    }
+
+    public override void UpdateSearchText(string oldSearch, string newSearch) => RaiseItemsChanged();
+
+    public override IListItem[] GetItems()
+    {
+        var session = _services.Repository.GetSession(_sessionId);
+        if (session is null)
+        {
+            return
+            [
+                new ListItem(new AnonymousCommand(null)
+                {
+                    Name = "返回",
+                    Result = CommandResult.GoBack(),
+                })
+                {
+                    Title = "该会话已不存在",
+                    Subtitle = "按 Enter 返回上一页",
+                    Icon = IconCatalog.StatusError,
+                },
+            ];
+        }
+
+        var live = _services.TaskManager.GetLiveSnapshot(_sessionId);
+        var latestTurns = _services.Repository.GetLatestTurnsBySessionIds([_sessionId]);
+        latestTurns.TryGetValue(_sessionId, out var latestTurn);
+
+        var clip = ClipboardInspectionService.InspectCachedMetadata();
+        var contextDetails = BuildContextDetails(session, latestTurn, live, extraClipboardPreview: null);
+        var query = SearchText?.Trim() ?? string.Empty;
+        var items = new List<IListItem>();
+
+        var multilineFormPage = new FollowUpFormPage(_services, _sessionId, _onSubmitted, initialDraftPrompt: query);
+
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            var sendDirectCmd = CreateSendCommand(query, attachClipboard: false);
+            var sendWithClipCmd = CreateSendCommand(query, attachClipboard: true);
+
+            var primaryMore = new List<IContextItem>();
+            if (clip.HasAny)
+            {
+                primaryMore.Add(new CommandContextItem(sendWithClipCmd)
+                {
+                    Title = $"附带剪贴板发送（{clip.FormatSummary()}）",
+                    Icon = IconCatalog.Clipboard,
+                    RequestedShortcut = KeyboardShortcuts.SecondaryAction,
+                });
+            }
+
+            primaryMore.Add(new CommandContextItem(multilineFormPage)
+            {
+                Title = "转入多行 / 附件追问表单",
+                Subtitle = "保留当前已输入内容并补充换行、文件或图片",
+                Icon = IconCatalog.AttachFile,
+                RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+            });
+
+            items.Add(new ListItem(sendDirectCmd)
+            {
+                Section = "发送追问",
+                Title = $"发送追问：{IconCatalog.FormatShortTitle(query, 34)}",
+                Subtitle = $"{AiProviderMetadata.GetShortTagName(session.ProviderId)} · {session.Model}",
+                Icon = IconCatalog.FollowUp,
+                Tags = [IconCatalog.CreateModelTag(session.ProviderId, session.Model)],
+                Details = contextDetails,
+                MoreCommands = [.. primaryMore],
+            });
+
+            if (clip.HasAny)
+            {
+                items.Add(new ListItem(sendWithClipCmd)
+                {
+                    Section = "发送追问",
+                    Title = $"附带剪贴板发送：{IconCatalog.FormatShortTitle(query, 28)}",
+                    Subtitle = $"将附带 {clip.FormatSummary()}",
+                    Icon = IconCatalog.Clipboard,
+                    Details = BuildContextDetails(session, latestTurn, live, extraClipboardPreview: clip.FormatPreviewMarkdown(220)),
+                    MoreCommands =
+                    [
+                        new CommandContextItem(multilineFormPage)
+                        {
+                            Title = "转入多行 / 附件追问表单",
+                            Icon = IconCatalog.AttachFile,
+                            RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+                        },
+                    ],
+                });
+            }
+
+            items.Add(new ListItem(multilineFormPage)
+            {
+                Section = "更多输入方式",
+                Title = "在多行 / 附件表单中继续编辑",
+                Subtitle = "带入当前草稿并支持换行、上传文件或图片",
+                Icon = IconCatalog.AttachFile,
+                Details = contextDetails,
+            });
+
+            return [.. items];
+        }
+
+        // Empty search: quick follow-up intents + clipboard + multiline form
+        if (clip.HasAny)
+        {
+            items.Add(new ListItem(CreateSendCommand(string.Empty, attachClipboard: true))
+            {
+                Section = "剪贴板",
+                Title = $"结合剪贴板继续追问（{clip.FormatSummary()}）",
+                Subtitle = "直接将当前剪贴板文本或截图发给本会话继续分析",
+                Icon = IconCatalog.Clipboard,
+                Details = BuildContextDetails(session, latestTurn, live, extraClipboardPreview: clip.FormatPreviewMarkdown(280)),
+                MoreCommands =
+                [
+                    new CommandContextItem(multilineFormPage)
+                    {
+                        Title = "转入多行 / 附件追问表单",
+                        Icon = IconCatalog.AttachFile,
+                        RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+                    },
+                ],
+            });
+        }
+
+        foreach (var preset in QuickFollowUpPresets)
+        {
+            var presetCmd = CreateSendCommand(preset.Prompt, attachClipboard: false);
+            items.Add(new ListItem(presetCmd)
+            {
+                Section = "快捷追问",
+                Title = preset.Title,
+                Subtitle = preset.Subtitle,
+                Icon = IconCatalog.FollowUp,
+                TextToSuggest = preset.Prompt,
+                Details = contextDetails,
+                MoreCommands =
+                [
+                    new CommandContextItem(multilineFormPage)
+                    {
+                        Title = "打开多行 / 附件追问表单",
+                        Icon = IconCatalog.AttachFile,
+                        RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+                    },
+                ],
+            });
+        }
+
+        items.Add(new ListItem(multilineFormPage)
+        {
+            Section = "更多输入方式",
+            Title = "多行输入与文件 / 图片附件追问",
+            Subtitle = "适合粘贴多段代码或上传本地文档与截图",
+            Icon = IconCatalog.AttachFile,
+            Details = contextDetails,
+        });
+
+        return [.. items];
+    }
+
+    private AnonymousCommand CreateSendCommand(string prompt, bool attachClipboard) =>
+        new(() => SendAndReturn(prompt, attachClipboard))
+        {
+            Name = attachClipboard ? "附带剪贴板发送追问" : "发送追问",
+            Icon = attachClipboard ? IconCatalog.Clipboard : IconCatalog.FollowUp,
+            Result = CommandResult.GoBack(),
+        };
+
+    private void SendAndReturn(string prompt, bool attachClipboard)
+    {
+        var finalPrompt = prompt?.Trim() ?? string.Empty;
+        var attachments = new List<ChatAttachment>();
+
+        if (attachClipboard)
+        {
+            var clip = ClipboardInspectionService.Inspect(loadImageBytes: true);
+            if (clip.ImageAttachment is not null)
+            {
+                attachments.Add(clip.ImageAttachment);
+            }
+
+            if (!string.IsNullOrWhiteSpace(clip.Text))
+            {
+                finalPrompt = string.IsNullOrWhiteSpace(finalPrompt)
+                    ? $"请结合当前上下文分析以下剪贴板内容：\n\n```\n{clip.Text}\n```"
+                    : $"{finalPrompt}\n\n---\n剪贴板文本：\n```\n{clip.Text}\n```";
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(finalPrompt) && attachments.Count == 0)
+        {
+            return;
+        }
+
+        SetSearchNoUpdate(string.Empty);
+        _services.TaskManager.MarkSessionViewing(_sessionId);
+        _services.TaskManager.StartPrompt(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null);
+        _onSubmitted?.Invoke();
+    }
+
+    private static Details BuildContextDetails(
+        ChatSession session,
+        ChatTurn? latestTurn,
+        ChatRuntimeSnapshot? live,
+        string? extraClipboardPreview)
+    {
+        var body = MarkdownConversationFormatter.FormatFollowUpContextPreview(session, latestTurn, live);
+        if (!string.IsNullOrWhiteSpace(extraClipboardPreview))
+        {
+            body = $"{extraClipboardPreview}\n\n---\n\n{body}";
+        }
+
+        var tags = new List<ITag>
+        {
+            IconCatalog.CreateModelTag(session.ProviderId, session.Model),
+            new Tag($"第 {session.TurnCount + 1} 轮"),
+        };
+
+        var effStatus = live?.Status ?? session.Status;
+        var statusTag = IconCatalog.CreateStatusTag(effStatus, live);
+        if (statusTag is not null)
+        {
+            tags.Insert(0, statusTag);
+        }
+
+        return new Details
+        {
+            Title = session.Title,
+            HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+            Body = body,
+            Size = ContentSize.Medium,
+            Metadata =
+            [
+                new DetailsElement
+                {
+                    Key = "当前会话",
+                    Data = new DetailsTags { Tags = [.. tags] },
+                },
+            ],
+        };
+    }
+}

@@ -20,5 +20,9 @@ public sealed record GlobalChatSettings
 
     public bool EnableDesktopNotifications { get; init; } = true;
 
+    public bool HideAfterCopy { get; init; } = true;
+
+    public bool CollapseReasoningWhenDone { get; init; } = true;
+
     public static GlobalChatSettings Default { get; } = new();
 }

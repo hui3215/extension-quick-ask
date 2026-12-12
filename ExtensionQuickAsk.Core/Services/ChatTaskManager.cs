@@ -45,6 +45,8 @@ public sealed class ChatTaskManager : IDisposable
 
     public int RunningTaskCount => _activeTasks.Count;
 
+    public string? CurrentlyViewingSessionId => _currentlyViewingSessionId;
+
     public ChatSession CreateSession(
         string? providerId = null,
         string? model = null,

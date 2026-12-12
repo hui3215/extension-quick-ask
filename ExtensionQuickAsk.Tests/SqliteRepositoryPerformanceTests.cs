@@ -114,6 +114,54 @@ public sealed class SqliteRepositoryPerformanceTests : IDisposable
         Assert.Equal(session.Id, matchedSessions[0].Id);
     }
 
+    [Fact]
+    public void GetLatestTurnsBySessionIds_BatchQuery_ReturnsAccurateLatestTurnQuickly()
+    {
+        var sessionIds = new List<string>(40);
+        for (var i = 0; i < 40; i++)
+        {
+            var s = _repo.CreateSession(new ChatSession
+            {
+                Title = $"批量会话 {i}",
+                ProviderId = AiProviderMetadata.OpenAiId,
+                Model = "gpt-4.1-mini",
+            });
+            sessionIds.Add(s.Id);
+
+            for (var turn = 1; turn <= 3; turn++)
+            {
+                _repo.AddMessage(new ChatMessage
+                {
+                    SessionId = s.Id,
+                    TurnIndex = turn,
+                    Role = ChatMessageRole.User,
+                    Content = $"会话 {i} 第 {turn} 轮提问",
+                });
+                _repo.AddMessage(new ChatMessage
+                {
+                    SessionId = s.Id,
+                    TurnIndex = turn,
+                    Role = ChatMessageRole.Assistant,
+                    Content = $"会话 {i} 第 {turn} 轮回答",
+                });
+            }
+        }
+
+        var sw = Stopwatch.StartNew();
+        var latestMap = _repo.GetLatestTurnsBySessionIds(sessionIds);
+        sw.Stop();
+
+        Assert.Equal(40, latestMap.Count);
+        Assert.True(sw.ElapsedMilliseconds < 200, $"Batch query took too long: {sw.ElapsedMilliseconds}ms");
+        for (var i = 0; i < 40; i++)
+        {
+            var turn = latestMap[sessionIds[i]];
+            Assert.Equal(3, turn.TurnIndex);
+            Assert.Equal($"会话 {i} 第 3 轮提问", turn.UserMessage?.Content);
+            Assert.Equal($"会话 {i} 第 3 轮回答", turn.AssistantMessage?.Content);
+        }
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

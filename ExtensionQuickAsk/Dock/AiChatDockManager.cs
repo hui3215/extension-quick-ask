@@ -14,7 +14,8 @@ internal sealed partial class AiChatDockManager : IDisposable
     public const string DockBandId = "com.quickask.aichat.dock.statusband";
 
     private readonly AppServices _services;
-    private readonly QuickAskPage _quickAskPage;
+    private readonly QuickAskLauncherPage _quickAskLauncherPage;
+    private readonly QuickAskPage _quickAskFormPage;
     private readonly SessionsListPage _sessionsListPage;
     private readonly ActiveTasksPage _activeTasksPage;
     private readonly ProviderConfigListPage _providerConfigPage;
@@ -26,25 +27,27 @@ internal sealed partial class AiChatDockManager : IDisposable
 
     public AiChatDockManager(
         AppServices services,
-        QuickAskPage quickAskPage,
+        QuickAskLauncherPage quickAskLauncherPage,
+        QuickAskPage quickAskFormPage,
         SessionsListPage sessionsListPage,
         ActiveTasksPage activeTasksPage,
         ProviderConfigListPage providerConfigPage)
     {
         _services = services;
-        _quickAskPage = quickAskPage;
+        _quickAskLauncherPage = quickAskLauncherPage;
+        _quickAskFormPage = quickAskFormPage;
         _sessionsListPage = sessionsListPage;
         _activeTasksPage = activeTasksPage;
         _providerConfigPage = providerConfigPage;
 
-        _primaryStatusItem = new ListItem(_quickAskPage)
+        _primaryStatusItem = new ListItem(_quickAskLauncherPage)
         {
             Title = "AI 对话",
-            Subtitle = "点击快速提问",
+            Subtitle = "快速提问",
             Icon = IconCatalog.AppBrand,
         };
 
-        _quickAskIconButton = new ListItem(_quickAskPage)
+        _quickAskIconButton = new ListItem(_quickAskLauncherPage)
         {
             Title = string.Empty,
             Subtitle = "发起新的快速提问",
@@ -81,8 +84,8 @@ internal sealed partial class AiChatDockManager : IDisposable
             {
                 _primaryStatusItem.Icon = IconCatalog.AppBrand;
                 _primaryStatusItem.Title = "AI 对话";
-                _primaryStatusItem.Subtitle = "全部空闲 · 点击快速提问";
-                _primaryStatusItem.Command = _quickAskPage;
+                _primaryStatusItem.Subtitle = "空闲 · 快速提问";
+                _primaryStatusItem.Command = _quickAskLauncherPage;
             }
             else if (multiTasks)
             {
@@ -108,7 +111,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                         ? IconCatalog.StatusError
                         : IconCatalog.StatusUnread;
                 _primaryStatusItem.Title = string.Join(" · ", parts);
-                _primaryStatusItem.Subtitle = "点击切换后台活动会话";
+                _primaryStatusItem.Subtitle = "查看后台活动会话";
                 _primaryStatusItem.Command = _activeTasksPage;
             }
             else if (summary.StreamingCount == 1 && summary.PrimaryFocusSession is not null)
@@ -127,7 +130,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                 var focus = summary.PrimaryFocusSession;
                 _primaryStatusItem.Icon = IconCatalog.StatusUnread;
                 _primaryStatusItem.Title = $"新回复 · {IconCatalog.FormatShortTitle(focus.Title, 10)}";
-                _primaryStatusItem.Subtitle = "后台回复已完成 · 点击查看并标已读";
+                _primaryStatusItem.Subtitle = "后台回复已完成 · 打开查看";
                 _primaryStatusItem.Command = _services.PageRegistry.GetOrCreate(focus.Id);
             }
             else if (summary.ErrorCount == 1 && summary.PrimaryFocusSession is not null)
@@ -135,7 +138,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                 var focus = summary.PrimaryFocusSession;
                 _primaryStatusItem.Icon = IconCatalog.StatusError;
                 _primaryStatusItem.Title = "AI 异常";
-                _primaryStatusItem.Subtitle = $"{IconCatalog.FormatShortTitle(focus.Title, 12)} · 点击查看错误并重试";
+                _primaryStatusItem.Subtitle = $"{IconCatalog.FormatShortTitle(focus.Title, 12)} · 查看错误并重试";
                 _primaryStatusItem.Command = _services.PageRegistry.GetOrCreate(focus.Id);
             }
             else if (summary.PausedCount > 0 && summary.PrimaryFocusSession is not null)
@@ -143,7 +146,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                 var focus = summary.PrimaryFocusSession;
                 _primaryStatusItem.Icon = IconCatalog.StatusPaused;
                 _primaryStatusItem.Title = $"已暂停 ({summary.PausedCount})";
-                _primaryStatusItem.Subtitle = $"{IconCatalog.FormatShortTitle(focus.Title, 12)} · 点击继续生成";
+                _primaryStatusItem.Subtitle = $"{IconCatalog.FormatShortTitle(focus.Title, 12)} · 继续生成";
                 _primaryStatusItem.Command = summary.PausedCount == 1
                     ? _services.PageRegistry.GetOrCreate(focus.Id)
                     : _activeTasksPage;
@@ -171,10 +174,15 @@ internal sealed partial class AiChatDockManager : IDisposable
     {
         var items = new List<IContextItem>
         {
-            new CommandContextItem(_quickAskPage)
+            new CommandContextItem(_quickAskLauncherPage)
             {
                 Title = "新建快速提问",
                 Icon = IconCatalog.QuickAsk,
+            },
+            new CommandContextItem(_quickAskFormPage)
+            {
+                Title = "多行与附件提问",
+                Icon = IconCatalog.AttachFile,
             },
         };
 

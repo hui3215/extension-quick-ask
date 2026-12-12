@@ -86,4 +86,6 @@ public interface IChatRepository : IDisposable
         string? searchQuery = null);
 
     ChatTurn? GetTurn(string sessionId, int turnIndex);
+
+    IReadOnlyDictionary<string, ChatTurn> GetLatestTurnsBySessionIds(IReadOnlyList<string> sessionIds);
 }

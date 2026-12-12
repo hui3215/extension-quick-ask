@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
@@ -16,32 +15,109 @@ internal sealed record ClipboardSnapshot(
     int TextCharCount,
     ChatAttachment? ImageAttachment)
 {
+    public static ClipboardSnapshot Empty { get; } = new(false, null, 0, null);
+
     public bool HasAny => HasImage || TextCharCount > 0;
 
     public string FormatSummary()
     {
         if (HasImage && TextCharCount > 0)
         {
-            return $"已检测到 1 张图片 与 {TextCharCount} 字符";
+            return $"1 张图片 + {TextCharCount} 字文本";
         }
 
         if (HasImage)
         {
-            return "已检测到 1 张剪贴板图片";
+            return "1 张剪贴板图片";
         }
 
         if (TextCharCount > 0)
         {
-            return $"已检测到 {TextCharCount} 字符文本";
+            return $"{TextCharCount} 字文本";
         }
 
         return "当前剪贴板为空";
+    }
+
+    public string FormatPreviewMarkdown(int maxTextChars = 260)
+    {
+        if (!HasAny)
+        {
+            return "*当前剪贴板为空。*";
+        }
+
+        var parts = string.Empty;
+        if (HasImage)
+        {
+            parts += "> **剪贴板图片**：已就绪，提交时自动编码为 PNG 附带给视觉模型。\n\n";
+        }
+
+        if (!string.IsNullOrWhiteSpace(Text))
+        {
+            var trimmed = Text.Trim();
+            var snippet = trimmed.Length <= maxTextChars ? trimmed : trimmed[..maxTextChars] + "…";
+            parts += $"**剪贴板文本**（{TextCharCount} 字符）：\n\n```\n{snippet}\n```";
+        }
+
+        return parts.Trim();
     }
 }
 
 internal static class ClipboardInspectionService
 {
+    private const long MetadataCacheTtlMs = 500;
+    private static readonly Lock CacheLock = new();
+    private static ClipboardSnapshot? _cachedMetadata;
+    private static long _cachedMetadataAtMs;
+
+    public static ClipboardSnapshot InspectCachedMetadata()
+    {
+        var now = Environment.TickCount64;
+        lock (CacheLock)
+        {
+            if (_cachedMetadata is not null && now - _cachedMetadataAtMs <= MetadataCacheTtlMs)
+            {
+                return _cachedMetadata;
+            }
+        }
+
+        var fresh = InspectInternal(loadImageBytes: false, timeoutMs: 350);
+        lock (CacheLock)
+        {
+            _cachedMetadata = fresh;
+            _cachedMetadataAtMs = Environment.TickCount64;
+        }
+
+        return fresh;
+    }
+
     public static ClipboardSnapshot Inspect(bool loadImageBytes)
+    {
+        if (!loadImageBytes)
+        {
+            return InspectCachedMetadata();
+        }
+
+        var snap = InspectInternal(loadImageBytes: true, timeoutMs: 3000);
+        lock (CacheLock)
+        {
+            _cachedMetadata = new ClipboardSnapshot(snap.HasImage, snap.Text, snap.TextCharCount, null);
+            _cachedMetadataAtMs = Environment.TickCount64;
+        }
+
+        return snap;
+    }
+
+    public static void InvalidateCache()
+    {
+        lock (CacheLock)
+        {
+            _cachedMetadata = null;
+            _cachedMetadataAtMs = 0;
+        }
+    }
+
+    private static ClipboardSnapshot InspectInternal(bool loadImageBytes, int timeoutMs)
     {
         ClipboardSnapshot? result = null;
         var thread = new Thread(() =>
@@ -58,9 +134,12 @@ internal static class ClipboardInspectionService
         thread.SetApartmentState(ApartmentState.STA);
         thread.IsBackground = true;
         thread.Start();
-        thread.Join(TimeSpan.FromSeconds(3));
+        if (!thread.Join(TimeSpan.FromMilliseconds(timeoutMs)))
+        {
+            return _cachedMetadata ?? ClipboardSnapshot.Empty;
+        }
 
-        return result ?? FallbackTextOnly();
+        return result ?? ClipboardSnapshot.Empty;
     }
 
     private static ClipboardSnapshot InspectOnStaThread(bool loadImageBytes)
@@ -142,7 +221,7 @@ internal static class ClipboardInspectionService
         }
         catch
         {
-            return new ClipboardSnapshot(false, null, 0, null);
+            return ClipboardSnapshot.Empty;
         }
     }
 }

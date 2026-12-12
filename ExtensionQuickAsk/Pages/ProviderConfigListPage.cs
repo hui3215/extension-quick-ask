@@ -8,7 +8,6 @@ using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
-using Windows.System;
 
 namespace ExtensionQuickAsk.Pages;
 
@@ -37,24 +36,24 @@ internal sealed partial class ProviderConfigListPage : ListPage
         foreach (var cfg in configs)
         {
             var isDefault = string.Equals(cfg.ProviderId, global.DefaultProviderId, StringComparison.OrdinalIgnoreCase);
-            var tags = new List<ITag>();
+            var tags = new List<ITag>(3);
 
             if (isDefault)
             {
-                tags.Add(new Tag("默认") { Foreground = IconCatalog.PinnedColor });
+                tags.Add(IconCatalog.CreateDefaultTag());
             }
 
             if (!cfg.Enabled)
             {
-                tags.Add(new Tag("已停用") { Foreground = IconCatalog.PausedColor });
+                tags.Add(IconCatalog.CreateDisabledTag());
             }
-            else if (cfg.HasApiKey)
+            else if (!cfg.HasApiKey)
             {
-                tags.Add(new Tag("已配密钥") { Foreground = IconCatalog.UnreadColor });
-            }
-            else
-            {
-                tags.Add(new Tag("未配密钥") { Foreground = IconCatalog.ErrorColor });
+                tags.Add(new Tag("未配密钥")
+                {
+                    Foreground = IconCatalog.PausedColor,
+                    Background = IconCatalog.PausedBackground,
+                });
             }
 
             tags.Add(IconCatalog.CreateModelTag(cfg.ProviderId, cfg.DefaultModel));
@@ -93,10 +92,10 @@ internal sealed partial class ProviderConfigListPage : ListPage
             {
                 new CommandContextItem(modelsPage)
                 {
-                    Title = $"管理模型列表（自动获取 / {enabledModelsCount}/{effectiveModels.Count} 已启用）",
-                    Subtitle = "自动拉取远程模型、查看上下文长度与视觉能力、单模型测试与开关",
+                    Title = $"管理模型列表（{enabledModelsCount}/{effectiveModels.Count} 已启用）",
+                    Subtitle = "拉取远程模型、编辑上下文长度与视觉/推理能力",
                     Icon = IconCatalog.ModelList,
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.M),
+                    RequestedShortcut = KeyboardShortcuts.SwitchModel,
                 },
                 new CommandContextItem(new AnonymousCommand(() => RunFetchProviderModels(cfg.ProviderId))
                 {
@@ -106,8 +105,8 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 })
                 {
                     Title = "自动获取远程模型列表",
-                    Subtitle = "从接口拉取该平台可用模型并自动识别上下文与能力",
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.R),
+                    Subtitle = "从接口拉取该平台可用模型并识别上下文与能力",
+                    RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
                 },
                 new CommandContextItem(new AnonymousCommand(() => RunQuickConnectivityTest(cfg.ProviderId))
                 {
@@ -118,7 +117,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 {
                     Title = "测试 API 连通性",
                     Subtitle = "发送轻量探测请求并诊断 401/404/429/超时",
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.T),
+                    RequestedShortcut = KeyboardShortcuts.TestConnection,
                 },
                 new CommandContextItem(new AnonymousCommand(() =>
                 {
@@ -142,6 +141,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
             items.Add(new ListItem(formPage)
             {
+                Section = "AI 服务商",
                 Title = cfg.DisplayName,
                 Subtitle = $"{cfg.DefaultModel} · {cfg.BaseUrl}",
                 Icon = IconCatalog.GetProviderIcon(cfg.ProviderId),
@@ -152,6 +152,14 @@ internal sealed partial class ProviderConfigListPage : ListPage
                     Body = detailsBody.ToString(),
                     HeroImage = IconCatalog.GetProviderIcon(cfg.ProviderId),
                     Size = ContentSize.Medium,
+                    Metadata =
+                    [
+                        new DetailsElement
+                        {
+                            Key = "平台状态",
+                            Data = new DetailsTags { Tags = [.. tags] },
+                        },
+                    ],
                 },
                 MoreCommands = [.. moreCommands],
             });
@@ -159,6 +167,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
         items.Add(new ListItem(new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () => RaiseItemsChanged()))
         {
+            Section = "全局偏好",
             Title = "快速切换默认模型",
             Subtitle = "在所有已启用平台的预设模型间一键切换全局主力模型",
             Icon = IconCatalog.SwitchModel,
@@ -166,8 +175,9 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
         items.Add(new ListItem(_services.SettingsManager.Settings.SettingsPage)
         {
+            Section = "全局偏好",
             Title = "打开全局扩展设置",
-            Subtitle = "配置 System Prompt、Temperature、超时、HTTP 代理、上下文轮数与通知",
+            Subtitle = "System Prompt、Temperature、代理、复制自动隐藏与思考链折叠",
             Icon = IconCatalog.Settings,
         });
 

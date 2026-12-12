@@ -1,0 +1,69 @@
+using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Services;
+using Xunit;
+
+namespace ExtensionQuickAsk.Tests;
+
+public sealed class QuickPromptParserTests
+{
+    [Theory]
+    [InlineData("ai 什么是 Span<T>", "什么是 Span<T>")]
+    [InlineData("ask Explain async/await", "Explain async/await")]
+    [InlineData("Fix this NullReferenceException", "Fix this NullReferenceException")]
+    [InlineData("? 如何优化 SQLite 索引", "如何优化 SQLite 索引")]
+    [InlineData("?直接提问无需空格", "直接提问无需空格")]
+    [InlineData("？中文问号前缀", "中文问号前缀")]
+    public void PassThroughPrefixes_AreStrippedCleanly(string input, string expectedPrompt)
+    {
+        var parsed = QuickPromptParser.Parse(input);
+        Assert.Equal(expectedPrompt, parsed.CleanPrompt);
+        Assert.Null(parsed.ProviderIdOverride);
+        Assert.Null(parsed.SystemPromptOverride);
+        Assert.False(parsed.ForceAttachClipboard);
+        Assert.False(parsed.IsIncompleteTrigger);
+    }
+
+    [Fact]
+    public void SlashTemplate_AndProviderMention_CombineInAnyOrder()
+    {
+        var p1 = QuickPromptParser.Parse("@ds /fix NullReferenceException in ViewModel");
+        Assert.Equal(AiProviderMetadata.DeepSeekId, p1.ProviderIdOverride);
+        Assert.Equal("/fix", p1.PresetKey);
+        Assert.NotNull(p1.SystemPromptOverride);
+        Assert.Equal("NullReferenceException in ViewModel", p1.CleanPrompt);
+        Assert.False(p1.IsIncompleteTrigger);
+
+        var p2 = QuickPromptParser.Parse("/tr @claude Hello Fluent Design");
+        Assert.Equal(AiProviderMetadata.AnthropicId, p2.ProviderIdOverride);
+        Assert.Equal("/tr", p2.PresetKey);
+        Assert.NotNull(p2.SystemPromptOverride);
+        Assert.Equal("Hello Fluent Design", p2.CleanPrompt);
+    }
+
+    [Fact]
+    public void ClipboardDirective_SetsForceAttachClipboard()
+    {
+        var p1 = QuickPromptParser.Parse("clip 帮我总结这段日志");
+        Assert.True(p1.ForceAttachClipboard);
+        Assert.Equal("帮我总结这段日志", p1.CleanPrompt);
+        Assert.False(p1.IsIncompleteTrigger);
+
+        var p2 = QuickPromptParser.Parse("/clip");
+        Assert.True(p2.ForceAttachClipboard);
+        Assert.Equal(string.Empty, p2.CleanPrompt);
+        Assert.False(p2.IsIncompleteTrigger);
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/t")]
+    [InlineData("@")]
+    [InlineData("@d")]
+    [InlineData("/tr")]
+    [InlineData("@claude")]
+    public void IncompleteTriggers_AreDetectedForAutocomplete(string input)
+    {
+        var parsed = QuickPromptParser.Parse(input);
+        Assert.True(parsed.IsIncompleteTrigger);
+    }
+}

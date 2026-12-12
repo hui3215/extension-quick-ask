@@ -7,7 +7,6 @@ using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
-using Windows.System;
 
 namespace ExtensionQuickAsk.Pages;
 
@@ -28,7 +27,8 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
         Name = $"管理 {cfg.DisplayName} 模型列表";
         Title = $"模型列表 · {cfg.DisplayName}";
         Icon = IconCatalog.GetProviderIcon(_providerId);
-        PlaceholderText = "搜索模型名称或能力（如 视觉 / 推理 / 已启用），按 Ctrl+R 自动获取远程列表…";
+        AccentColor = IconCatalog.GetProviderAccentColor(_providerId);
+        PlaceholderText = "搜索模型名称或能力（视觉 / 推理 / 已停用）…";
         ShowDetails = true;
     }
 
@@ -55,28 +55,40 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
 
         if (string.IsNullOrWhiteSpace(query))
         {
-            items.Add(new ListItem(new AnonymousCommand(RunFetchModelsAsync)
+            var fetchCmd = new AnonymousCommand(RunFetchModelsAsync)
             {
                 Name = "自动获取模型列表",
                 Icon = IconCatalog.SyncModels,
                 Result = CommandResult.KeepOpen(),
-            })
+            };
+
+            items.Add(new ListItem(fetchCmd)
             {
+                Section = "模型管理",
                 Title = "自动获取远程模型列表",
-                Subtitle = $"从 {cfg.BaseUrl} 自动拉取可用模型（当前共 {models.Count} 个，已启用 {enabledCount} 个）",
+                Subtitle = $"{cfg.BaseUrl} · 已启用 {enabledCount}/{models.Count}",
                 Icon = IconCatalog.SyncModels,
-                Tags = [new Tag("Ctrl+R")],
+                MoreCommands =
+                [
+                    new CommandContextItem(fetchCmd)
+                    {
+                        Title = "立即拉取远程模型列表",
+                        Icon = IconCatalog.SyncModels,
+                        RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+                    },
+                ],
             });
 
             items.Add(new ListItem(new EditModelFormPage(_services, _providerId, originalModelId: null, onSaved: NotifyChanged))
             {
+                Section = "模型管理",
                 Title = "手动添加模型",
-                Subtitle = "自定义模型名称、上下文窗口（如 500K）与视觉/推理能力标记",
+                Subtitle = "自定义模型名称、上下文窗口与视觉/推理能力标记",
                 Icon = IconCatalog.NewSession,
             });
         }
 
-        foreach (var model in filtered)
+        foreach (var model in filtered.OrderByDescending(m => m.Enabled).ThenByDescending(m => string.Equals(cfg.DefaultModel, m.Id, StringComparison.OrdinalIgnoreCase)))
         {
             items.Add(BuildModelListItem(cfg, model));
         }
@@ -89,48 +101,80 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
         var isDefault = string.Equals(cfg.DefaultModel, model.Id, StringComparison.OrdinalIgnoreCase);
         var ctxBadge = model.FormatContextBadge();
 
-        var tags = new List<ITag>();
+        // Quiet by default: omit redundant "已启用" badge, keep row tags <= 3
+        var rowTags = new List<ITag>(3);
+        if (!model.Enabled)
+        {
+            rowTags.Add(IconCatalog.CreateDisabledTag());
+        }
+        else if (isDefault)
+        {
+            rowTags.Add(IconCatalog.CreateDefaultTag());
+        }
+
         if (!string.IsNullOrWhiteSpace(ctxBadge))
         {
-            tags.Add(new Tag(ctxBadge)
+            rowTags.Add(new Tag(ctxBadge)
             {
                 ToolTip = $"上下文窗口约 {model.ContextWindowTokens:N0} tokens",
             });
         }
 
-        if (model.SupportsVision)
+        if (rowTags.Count < 3 && model.SupportsReasoning)
         {
-            tags.Add(new Tag("视觉")
+            rowTags.Add(new Tag("推理")
+            {
+                Icon = IconCatalog.ReasoningCapability,
+                Foreground = IconCatalog.PinnedColor,
+                Background = IconCatalog.PinnedBackground,
+            });
+        }
+        else if (rowTags.Count < 3 && model.SupportsVision)
+        {
+            rowTags.Add(new Tag("视觉")
             {
                 Icon = IconCatalog.VisionCapability,
                 Foreground = IconCatalog.StreamingColor,
-                ToolTip = "支持图片与多模态理解",
+                Background = IconCatalog.StreamingBackground,
+            });
+        }
+
+        // Full capability tags in Details metadata
+        var detailTags = new List<ITag>();
+        if (isDefault)
+        {
+            detailTags.Add(IconCatalog.CreateDefaultTag());
+        }
+
+        if (!model.Enabled)
+        {
+            detailTags.Add(IconCatalog.CreateDisabledTag());
+        }
+
+        if (!string.IsNullOrWhiteSpace(ctxBadge))
+        {
+            detailTags.Add(new Tag(ctxBadge));
+        }
+
+        if (model.SupportsVision)
+        {
+            detailTags.Add(new Tag("视觉")
+            {
+                Icon = IconCatalog.VisionCapability,
+                Foreground = IconCatalog.StreamingColor,
+                Background = IconCatalog.StreamingBackground,
             });
         }
 
         if (model.SupportsReasoning)
         {
-            tags.Add(new Tag("推理")
+            detailTags.Add(new Tag("推理")
             {
                 Icon = IconCatalog.ReasoningCapability,
                 Foreground = IconCatalog.PinnedColor,
-                ToolTip = "支持深度思考 / 推理链输出",
+                Background = IconCatalog.PinnedBackground,
             });
         }
-
-        if (isDefault)
-        {
-            tags.Add(new Tag("默认")
-            {
-                Foreground = IconCatalog.PinnedColor,
-            });
-        }
-
-        tags.Add(new Tag(model.Enabled ? "已启用" : "已停用")
-        {
-            Icon = IconCatalog.ToggleEnabled,
-            Foreground = model.Enabled ? IconCatalog.UnreadColor : IconCatalog.MutedColor,
-        });
 
         var capturedModelId = model.Id;
         var toggleCmd = new AnonymousCommand(() => ToggleModelEnabled(capturedModelId))
@@ -186,37 +230,48 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
         };
 
         var capDesc = new List<string>();
+        if (isDefault)
+        {
+            capDesc.Add("平台默认");
+        }
+
         if (!string.IsNullOrWhiteSpace(ctxBadge))
         {
-            capDesc.Add($"上下文 {ctxBadge}");
+            capDesc.Add($"{ctxBadge} 上下文");
         }
 
         if (model.SupportsVision)
         {
-            capDesc.Add("视觉");
+            capDesc.Add("视觉理解");
         }
 
         if (model.SupportsReasoning)
         {
-            capDesc.Add("推理");
+            capDesc.Add("深度推理");
         }
 
-        var subtitle = $"回车：{(model.Enabled ? "停用" : "启用")} · Ctrl+T 测试连通 · Ctrl+E 编辑 · Ctrl+Enter 设为默认";
+        var subtitle = capDesc.Count > 0 ? string.Join(" · ", capDesc) : "标准文本对话";
 
         return new ListItem(toggleCmd)
         {
+            Section = model.Enabled ? "已启用模型" : "已停用模型",
             Title = model.Id,
             Subtitle = subtitle,
             Icon = IconCatalog.GetProviderIcon(_providerId),
-            Tags = [.. tags],
+            Tags = [.. rowTags],
             Details = new Details
             {
                 Title = model.Id,
                 HeroImage = IconCatalog.GetProviderIcon(_providerId),
-                Body = $"**平台**：{cfg.DisplayName}\n\n**状态**：{(model.Enabled ? "已启用" : "已停用")}{(isDefault ? "（平台默认）" : string.Empty)}\n\n**能力概览**：{(capDesc.Count > 0 ? string.Join(" · ", capDesc) : "标准文本对话")}",
+                Body = $"**平台**：{cfg.DisplayName}\n\n**状态**：{(model.Enabled ? "已启用" : "已停用")}{(isDefault ? "（平台默认）" : string.Empty)}",
                 Size = ContentSize.Small,
                 Metadata =
                 [
+                    new DetailsElement
+                    {
+                        Key = "能力标签",
+                        Data = new DetailsTags { Tags = [.. detailTags] },
+                    },
                     new DetailsElement
                     {
                         Key = "上下文窗口",
@@ -231,30 +286,30 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
             },
             MoreCommands =
             [
+                new CommandContextItem(setDefaultCmd)
+                {
+                    Title = "设为该平台默认模型",
+                    Icon = IconCatalog.CheckMark,
+                    RequestedShortcut = KeyboardShortcuts.SecondaryAction,
+                },
                 new CommandContextItem(testCmd)
                 {
                     Title = "测试此模型连通性",
                     Subtitle = $"向 {capturedModelId} 发送轻量探测请求",
                     Icon = IconCatalog.TestConnection,
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.T),
+                    RequestedShortcut = KeyboardShortcuts.TestConnection,
                 },
                 new CommandContextItem(editPage)
                 {
                     Title = "编辑模型参数（上下文 / 视觉 / 推理）",
                     Icon = IconCatalog.Edit,
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.E),
+                    RequestedShortcut = KeyboardShortcuts.EditItem,
                 },
                 new CommandContextItem(toggleCmd)
                 {
                     Title = model.Enabled ? "停用此模型" : "启用此模型",
                     Icon = IconCatalog.ToggleEnabled,
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.D),
-                },
-                new CommandContextItem(setDefaultCmd)
-                {
-                    Title = "设为该平台默认模型",
-                    Icon = IconCatalog.CheckMark,
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.Enter),
+                    RequestedShortcut = KeyboardShortcuts.ToggleEnable,
                 },
                 new CommandContextItem(new AnonymousCommand(RunFetchModelsAsync)
                 {
@@ -265,7 +320,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
                 {
                     Title = "自动获取远程模型列表",
                     Icon = IconCatalog.SyncModels,
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.R),
+                    RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
                 },
                 new Separator(),
                 new CommandContextItem(deleteCmd)
@@ -273,6 +328,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
                     Title = "从列表移除此模型",
                     Icon = IconCatalog.Delete,
                     IsCritical = true,
+                    RequestedShortcut = KeyboardShortcuts.DeleteSession,
                 },
             ],
         };

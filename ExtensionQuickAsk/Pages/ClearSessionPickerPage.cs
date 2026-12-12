@@ -1,11 +1,10 @@
 using System;
 using System.Collections.Generic;
-using ExtensionQuickAsk.Core.Models;
+using System.Linq;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
-using Windows.System;
 
 namespace ExtensionQuickAsk.Pages;
 
@@ -20,7 +19,7 @@ internal sealed partial class ClearSessionPickerPage : DynamicListPage
         Name = "清除指定会话信息";
         Title = "清除指定会话信息";
         Icon = IconCatalog.ClearMessages;
-        PlaceholderText = "搜索要清理的会话（回车：清空消息保留配置 · Ctrl+K / Delete：彻底删除会话）…";
+        PlaceholderText = "搜索要清理的会话（Enter 清空消息保留配置 · Ctrl+Delete 彻底删除）…";
 
         EmptyContent = new CommandItem(new NoOpCommand())
         {
@@ -41,31 +40,43 @@ internal sealed partial class ClearSessionPickerPage : DynamicListPage
             return [];
         }
 
-        var items = new IListItem[sessions.Count];
-        for (var i = 0; i < sessions.Count; i++)
-        {
-            var session = sessions[i];
-            var isRunning = _services.TaskManager.IsSessionRunning(session.Id);
-            var tags = new List<ITag>
-            {
-                IconCatalog.CreateModelTag(session.ProviderId, session.Model),
-                new Tag($"{session.TurnCount} 轮"),
-            };
+        var ordered = sessions
+            .OrderByDescending(s => _services.TaskManager.IsSessionRunning(s.Id))
+            .ThenByDescending(s => s.UpdatedAtUtc)
+            .ToList();
 
+        var items = new IListItem[ordered.Count];
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var session = ordered[i];
+            var isRunning = _services.TaskManager.IsSessionRunning(session.Id);
+            var tags = new List<ITag>(3);
             if (isRunning)
             {
-                tags.Insert(0, new Tag("后台运行中") { Icon = IconCatalog.StatusStreaming, Foreground = IconCatalog.StreamingColor });
+                tags.Add(new Tag("运行中")
+                {
+                    Icon = IconCatalog.StatusStreaming,
+                    Foreground = IconCatalog.StreamingColor,
+                    Background = IconCatalog.StreamingBackground,
+                });
             }
+
+            tags.Add(IconCatalog.CreateModelTag(session.ProviderId, session.Model));
+            tags.Add(new Tag($"{session.TurnCount} 轮"));
 
             var clearCmd = SessionCommandBuilder.CreateClearMessagesCommand(_services, session, () => RaiseItemsChanged());
             var deleteCmd = SessionCommandBuilder.CreateDeleteSessionCommand(_services, session, () => RaiseItemsChanged(), goBackAfterDelete: false);
 
-            var runningNotice = isRunning ? "[运行中，清理前自动中止] · " : string.Empty;
+            var rel = MarkdownConversationFormatter.FormatRelativeTime(session.UpdatedAtUtc);
+            var subtitle = isRunning
+                ? $"正在后台运行（清理前将自动中止）· {rel}"
+                : $"{session.TurnCount} 轮对话 · 更新于 {rel}";
 
             items[i] = new ListItem(clearCmd)
             {
-                Title = IconCatalog.FormatShortTitle(session.Title, 20),
-                Subtitle = $"{runningNotice}回车：清空消息保留配置 · Delete / Ctrl+K：彻底删除会话",
+                Section = isRunning ? "后台运行中" : "历史会话",
+                Title = IconCatalog.FormatShortTitle(session.Title, 22),
+                Subtitle = subtitle,
                 Icon = isRunning ? IconCatalog.StatusStreaming : IconCatalog.GetProviderIcon(session.ProviderId),
                 Tags = [.. tags],
                 MoreCommands =
@@ -82,7 +93,7 @@ internal sealed partial class ClearSessionPickerPage : DynamicListPage
                         Subtitle = "永久删除该会话及所有消息",
                         Icon = IconCatalog.Delete,
                         IsCritical = true,
-                        RequestedShortcut = KeyChordHelpers.FromModifiers(vkey: VirtualKey.Delete),
+                        RequestedShortcut = KeyboardShortcuts.DeleteSession,
                     },
                 ],
             };

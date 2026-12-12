@@ -63,34 +63,48 @@ internal sealed partial class SwitchModelPage : ListPage
                     : string.Equals(global.DefaultProviderId, cfg.ProviderId, StringComparison.OrdinalIgnoreCase) &&
                       string.Equals(cfg.DefaultModel, model, StringComparison.OrdinalIgnoreCase);
 
-                var tags = new List<ITag>
+                // Restrained row tags (<= 3) with Fluent 2 soft pill backgrounds
+                var tags = new List<ITag>(3);
+                if (isCurrent)
                 {
-                    new Tag(AiProviderMetadata.GetShortTagName(cfg.ProviderId)),
-                };
+                    tags.Add(new Tag("当前使用")
+                    {
+                        Foreground = IconCatalog.UnreadColor,
+                        Background = IconCatalog.UnreadBackground,
+                    });
+                }
+                else if (!cfg.HasApiKey)
+                {
+                    tags.Add(new Tag("未配密钥")
+                    {
+                        Foreground = IconCatalog.PausedColor,
+                        Background = IconCatalog.PausedBackground,
+                    });
+                }
+
                 var ctxBadge = modelInfo.FormatContextBadge();
                 if (!string.IsNullOrWhiteSpace(ctxBadge))
                 {
                     tags.Add(new Tag(ctxBadge));
                 }
 
-                if (modelInfo.SupportsVision)
+                if (tags.Count < 3 && modelInfo.SupportsReasoning)
                 {
-                    tags.Add(new Tag("视觉") { Icon = IconCatalog.VisionCapability, Foreground = IconCatalog.StreamingColor });
+                    tags.Add(new Tag("推理")
+                    {
+                        Icon = IconCatalog.ReasoningCapability,
+                        Foreground = IconCatalog.PinnedColor,
+                        Background = IconCatalog.PinnedBackground,
+                    });
                 }
-
-                if (modelInfo.SupportsReasoning)
+                else if (tags.Count < 3 && modelInfo.SupportsVision)
                 {
-                    tags.Add(new Tag("推理") { Icon = IconCatalog.ReasoningCapability, Foreground = IconCatalog.PinnedColor });
-                }
-
-                if (isCurrent)
-                {
-                    tags.Add(new Tag("当前使用") { Foreground = IconCatalog.UnreadColor });
-                }
-
-                if (!cfg.HasApiKey)
-                {
-                    tags.Add(new Tag("未配密钥") { Foreground = IconCatalog.PausedColor });
+                    tags.Add(new Tag("视觉")
+                    {
+                        Icon = IconCatalog.VisionCapability,
+                        Foreground = IconCatalog.StreamingColor,
+                        Background = IconCatalog.StreamingBackground,
+                    });
                 }
 
                 var capturedProviderId = cfg.ProviderId;
@@ -125,8 +139,9 @@ internal sealed partial class SwitchModelPage : ListPage
                     }),
                 })
                 {
+                    Section = cfg.DisplayName,
                     Title = model,
-                    Subtitle = $"{cfg.DisplayName} · {cfg.BaseUrl}",
+                    Subtitle = $"{cfg.BaseUrl}{(modelInfo.SupportsVision ? " · 视觉" : string.Empty)}{(modelInfo.SupportsReasoning ? " · 推理" : string.Empty)}",
                     Icon = IconCatalog.GetProviderIcon(cfg.ProviderId),
                     Tags = [.. tags],
                 });

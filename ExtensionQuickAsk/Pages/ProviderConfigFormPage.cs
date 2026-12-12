@@ -8,7 +8,6 @@ using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
-using Windows.System;
 
 namespace ExtensionQuickAsk.Pages;
 
@@ -41,7 +40,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 Title = "管理模型列表（自动获取 / 能力标签 / 开关）",
                 Subtitle = "查看与管理上下文窗口、视觉能力、单模型测试与启用开关",
                 Icon = IconCatalog.ModelList,
-                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.M),
+                RequestedShortcut = KeyboardShortcuts.SwitchModel,
             },
         ];
     }

@@ -19,6 +19,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly TextSetting _maxRenderedTurns;
     private readonly TextSetting _streamThrottleMs;
     private readonly ToggleSetting _enableDesktopNotifications;
+    private readonly ToggleSetting _hideAfterCopy;
+    private readonly ToggleSetting _collapseReasoningWhenDone;
 
     public GlobalSettingsManager()
     {
@@ -109,6 +111,18 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             "关闭命令面板后，后台生成完成或出错时弹出 Windows 桌面通知提醒",
             true);
 
+        _hideAfterCopy = new ToggleSetting(
+            Namespaced("hideAfterCopy"),
+            "复制回复/代码块后自动隐藏面板",
+            "按 Ctrl+Shift+C / Ctrl+Shift+K 复制后自动隐藏面板回到原窗口，同时保留当前会话现场",
+            true);
+
+        _collapseReasoningWhenDone = new ToggleSetting(
+            Namespaced("collapseReasoningWhenDone"),
+            "推理模型回复完成后自动折叠思考链",
+            "正文开始输出或完成后自动将思考过程折叠为单行摘要，按 Ctrl+Shift+T 可随时展开/收起",
+            true);
+
         Settings.Add(_defaultProvider);
         Settings.Add(_defaultSystemPrompt);
         Settings.Add(_temperature);
@@ -118,6 +132,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_maxRenderedTurns);
         Settings.Add(_streamThrottleMs);
         Settings.Add(_enableDesktopNotifications);
+        Settings.Add(_hideAfterCopy);
+        Settings.Add(_collapseReasoningWhenDone);
 
         LoadSettings();
         Settings.SettingsChanged += (_, _) =>
@@ -174,6 +190,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             MaxRenderedTurns = maxRenderedTurns,
             StreamThrottleMs = throttleMs,
             EnableDesktopNotifications = _enableDesktopNotifications.Value,
+            HideAfterCopy = _hideAfterCopy.Value,
+            CollapseReasoningWhenDone = _collapseReasoningWhenDone.Value,
         };
     }
 

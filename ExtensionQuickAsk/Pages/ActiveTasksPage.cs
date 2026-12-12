@@ -21,12 +21,14 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
         Name = "后台活动会话";
         Title = "后台与活动会话";
         Icon = IconCatalog.ActiveTasks;
-        PlaceholderText = "快速定位正在生成、未读、已暂停或异常的会话…";
+        PlaceholderText = "定位正在生成、未读新回复、已暂停或异常的会话…";
+        ShowDetails = true;
+        AccentColor = IconCatalog.StreamingColor;
 
-        EmptyContent = new CommandItem(new QuickAskPage(_services))
+        EmptyContent = new CommandItem(new QuickAskLauncherPage(_services))
         {
             Title = "当前没有后台或待处理会话",
-            Subtitle = "所有 AI 任务均已空闲，回车发起新的快速提问",
+            Subtitle = "所有 AI 任务均已空闲，按 Enter 发起新的快速提问",
             Icon = IconCatalog.QuickAsk,
         };
 
@@ -37,21 +39,28 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
     {
         _services.TaskManager.MarkSessionDismissed();
         var allSessions = _services.Repository.QuerySessions(limit: 200);
-        var active = allSessions.Where(s =>
-        {
-            var eff = _services.TaskManager.GetLiveSnapshot(s.Id)?.Status ?? s.Status;
-            return eff is SessionRunStatus.Pending
+        var active = allSessions
+            .Select(s =>
+            {
+                var live = _services.TaskManager.GetLiveSnapshot(s.Id);
+                var eff = live?.Status ?? s.Status;
+                return (Session: s, Live: live, Status: eff);
+            })
+            .Where(x => x.Status is SessionRunStatus.Pending
                 or SessionRunStatus.Streaming
                 or SessionRunStatus.Paused
                 or SessionRunStatus.CompletedUnread
-                or SessionRunStatus.Error;
-        }).ToList();
+                or SessionRunStatus.Error)
+            .OrderBy(x => GetSectionRank(x.Status))
+            .ThenByDescending(x => x.Session.UpdatedAtUtc)
+            .ToList();
 
         if (active.Count == 0)
         {
             return [];
         }
 
+        var latestTurns = _services.Repository.GetLatestTurnsBySessionIds([.. active.Select(x => x.Session.Id)]);
         var items = new List<IListItem>(active.Count + 1);
         var runningCount = _services.TaskManager.RunningTaskCount;
 
@@ -59,9 +68,8 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
         {
             items.Add(new ListItem(new AnonymousCommand(() =>
             {
-                var stopped = _services.TaskManager.StopAllTasks();
+                _ = _services.TaskManager.StopAllTasks();
                 RaiseItemsChanged();
-                _ = stopped;
             })
             {
                 Name = "停止全部后台任务",
@@ -73,20 +81,36 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
                 }),
             })
             {
+                Section = "全局控制",
                 Title = $"停止全部后台任务（{runningCount} 个正在生成）",
                 Subtitle = "安全中止全部并发流式生成并完整保留已输出片段",
                 Icon = IconCatalog.Stop,
-                Tags = [new Tag("全局控制") { Foreground = IconCatalog.ErrorColor }],
+                Tags =
+                [
+                    new Tag("全局控制")
+                    {
+                        Foreground = IconCatalog.ErrorColor,
+                        Background = IconCatalog.ErrorBackground,
+                    },
+                ],
+                Details = new Details
+                {
+                    Title = "并发任务控制",
+                    Body = $"当前共有 **{runningCount}** 个 AI 生成任务正在后台运行。停止后所有已生成片段均会安全持久化，随时可继续生成。",
+                    Size = ContentSize.Small,
+                },
             });
         }
 
-        foreach (var session in active)
+        foreach (var entry in active)
         {
-            var live = _services.TaskManager.GetLiveSnapshot(session.Id);
-            var eff = live?.Status ?? session.Status;
+            var session = entry.Session;
+            var live = entry.Live;
+            var eff = entry.Status;
             var page = _services.PageRegistry.GetOrCreate(session.Id);
+            latestTurns.TryGetValue(session.Id, out var latestTurn);
 
-            var tags = new List<ITag>();
+            var tags = new List<ITag>(2);
             var statusTag = IconCatalog.CreateStatusTag(eff, live);
             if (statusTag is not null)
             {
@@ -110,6 +134,7 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
                 })
                 {
                     Title = "停止当前生成",
+                    RequestedShortcut = KeyboardShortcuts.StopGeneration,
                 });
             }
             else if (eff == SessionRunStatus.Paused)
@@ -126,6 +151,7 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
                 })
                 {
                     Title = "继续生成",
+                    RequestedShortcut = KeyboardShortcuts.ContinueGeneration,
                 });
             }
             else if (eff == SessionRunStatus.Error)
@@ -142,8 +168,30 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
                 })
                 {
                     Title = "立即重试",
+                    RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
                 });
             }
+
+            more.Add(new CommandContextItem(new QuickFollowUpPage(_services, session.Id, () => RaiseItemsChanged()))
+            {
+                Title = "继续追问",
+                Icon = IconCatalog.FollowUp,
+                RequestedShortcut = KeyboardShortcuts.SecondaryAction,
+            });
+
+            more.Add(new CommandContextItem(SessionCommandBuilder.CreateCopyLatestReplyCommand(_services, session.Id, codeBlockOnly: false))
+            {
+                Title = "复制最新完整回复",
+                Icon = IconCatalog.Copy,
+                RequestedShortcut = KeyboardShortcuts.CopyFullReply,
+            });
+
+            more.Add(new CommandContextItem(SessionCommandBuilder.CreateCopyLatestReplyCommand(_services, session.Id, codeBlockOnly: true))
+            {
+                Title = "复制最新代码块",
+                Icon = IconCatalog.CodeBlock,
+                RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
+            });
 
             if (eff is not (SessionRunStatus.Pending or SessionRunStatus.Streaming))
             {
@@ -153,7 +201,7 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
                     RaiseItemsChanged();
                 })
                 {
-                    Name = "忽略/关闭提醒",
+                    Name = "忽略提醒",
                     Icon = IconCatalog.CheckMark,
                     Result = CommandResult.KeepOpen(),
                 })
@@ -166,22 +214,43 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
             {
                 SessionRunStatus.Pending => "排队等待首字返回…",
                 SessionRunStatus.Streaming when live is not null =>
-                    $"生成中 · 已输出 {live.TotalGeneratedChars} 字 · 耗时 {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)} · 回车查看实时流",
+                    $"已输出 {live.TotalGeneratedChars} 字 · {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)}",
                 SessionRunStatus.CompletedUnread =>
-                    $"后台已完成 · {IconCatalog.FormatShortTitle(session.LastMessagePreview, 36)} · 回车查看并标已读",
+                    $"{IconCatalog.FormatShortTitle(session.LastMessagePreview, 40)} · {MarkdownConversationFormatter.FormatRelativeTime(session.UpdatedAtUtc)}",
                 SessionRunStatus.Paused =>
-                    $"已中止并保留片段 · {MarkdownConversationFormatter.FormatRelativeTime(session.UpdatedAtUtc)}",
+                    $"已暂停并保留片段 · {MarkdownConversationFormatter.FormatRelativeTime(session.UpdatedAtUtc)}",
                 SessionRunStatus.Error =>
-                    $"异常：{IconCatalog.FormatShortTitle(session.LastError, 46)}",
+                    IconCatalog.FormatShortTitle(session.LastError, 48),
                 _ => session.LastMessagePreview,
             };
 
             items.Add(new ListItem(page)
             {
-                Title = IconCatalog.FormatShortTitle(session.Title, 20),
+                Section = GetSectionTitle(eff),
+                Title = IconCatalog.FormatShortTitle(session.Title, 22),
                 Subtitle = subtitle,
                 Icon = IconCatalog.GetStatusOrProviderIcon(eff, session.ProviderId),
                 Tags = [.. tags],
+                Details = new Details
+                {
+                    Title = session.Title,
+                    HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+                    Body = MarkdownConversationFormatter.FormatSessionPreviewMarkdown(session, latestTurn, live),
+                    Size = ContentSize.Medium,
+                    Metadata =
+                    [
+                        new DetailsElement
+                        {
+                            Key = "任务状态",
+                            Data = new DetailsTags { Tags = [.. tags] },
+                        },
+                        new DetailsElement
+                        {
+                            Key = "最近更新",
+                            Data = new DetailsLink { Text = MarkdownConversationFormatter.FormatAbsoluteTime(session.UpdatedAtUtc) },
+                        },
+                    ],
+                },
                 MoreCommands = [.. more],
             });
         }
@@ -199,6 +268,20 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
         _disposed = true;
         _services.TaskManager.SessionUpdated -= OnSessionUpdated;
     }
+
+    private static int GetSectionRank(SessionRunStatus status) => status switch
+    {
+        SessionRunStatus.Pending or SessionRunStatus.Streaming => 0,
+        SessionRunStatus.CompletedUnread => 1,
+        _ => 2,
+    };
+
+    private static string GetSectionTitle(SessionRunStatus status) => status switch
+    {
+        SessionRunStatus.Pending or SessionRunStatus.Streaming => "正在生成",
+        SessionRunStatus.CompletedUnread => "待查看新回复",
+        _ => "已暂停与异常",
+    };
 
     private void OnSessionUpdated(SessionUpdateInfo info)
     {

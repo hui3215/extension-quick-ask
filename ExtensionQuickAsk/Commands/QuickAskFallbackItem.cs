@@ -1,6 +1,10 @@
+using System;
+using System.Collections.Generic;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Pages;
 using ExtensionQuickAsk.Services;
+using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 
 namespace ExtensionQuickAsk.Commands;
@@ -26,32 +30,70 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
             Title = string.Empty;
             Subtitle = string.Empty;
             Command = new NoOpCommand();
+            MoreCommands = [];
             return;
         }
 
-        // Strip common quick trigger prefixes like "ai " or "? " for cleaner prompts
-        var actualPrompt = trimmed;
-        if (actualPrompt.StartsWith("ai ", System.StringComparison.OrdinalIgnoreCase))
-        {
-            actualPrompt = actualPrompt[3..].Trim();
-        }
-        else if (actualPrompt.StartsWith("ask ", System.StringComparison.OrdinalIgnoreCase))
-        {
-            actualPrompt = actualPrompt[4..].Trim();
-        }
-
-        if (string.IsNullOrWhiteSpace(actualPrompt))
-        {
-            actualPrompt = trimmed;
-        }
+        var parsed = QuickPromptParser.Parse(trimmed);
+        var actualPrompt = string.IsNullOrWhiteSpace(parsed.CleanPrompt) && !parsed.ForceAttachClipboard
+            ? trimmed
+            : parsed.CleanPrompt;
 
         var global = _services.SettingsManager.GetSnapshot();
-        var cfg = _services.Repository.GetProviderConfig(global.DefaultProviderId);
+        var providerId = parsed.ProviderIdOverride ?? global.DefaultProviderId;
+        var cfg = _services.Repository.GetProviderConfig(providerId);
         var providerShort = AiProviderMetadata.GetShortTagName(cfg.ProviderId);
 
-        Title = $"向 AI 提问：{IconCatalog.FormatShortTitle(actualPrompt, 32)}";
-        Subtitle = $"使用 {providerShort} · {cfg.DefaultModel} 立即流式回答（回车进入对话，支持后台生成）";
+        var titlePrefix = !string.IsNullOrWhiteSpace(parsed.PresetTitle)
+            ? $"[{parsed.PresetTitle}] "
+            : parsed.ForceAttachClipboard
+                ? "[剪贴板] "
+                : string.Empty;
+        var displayPrompt = string.IsNullOrWhiteSpace(actualPrompt) ? "分析当前剪贴板内容" : actualPrompt;
+
+        Title = $"向 AI 提问：{titlePrefix}{IconCatalog.FormatShortTitle(displayPrompt, 30)}";
+        Subtitle = $"{providerShort} · {cfg.DefaultModel} · Enter 立即回答 · Ctrl+Enter 附带剪贴板";
         Icon = IconCatalog.GetProviderIcon(cfg.ProviderId);
-        Command = ChatSessionPage.CreateForFallbackPrompt(_services, actualPrompt);
+
+        // CreateForDeferredPrompt subscribes to ZERO events until actually opened (GetContent),
+        // eliminating per-keystroke event leaks and registering into PageRegistry upon launch.
+        Command = ChatSessionPage.CreateForDeferredPrompt(
+            _services,
+            new DeferredPromptRequest(
+                Prompt: actualPrompt,
+                ProviderId: cfg.ProviderId,
+                Model: cfg.DefaultModel,
+                SystemPrompt: parsed.SystemPromptOverride,
+                AttachClipboard: parsed.ForceAttachClipboard));
+
+        var more = new List<IContextItem>();
+        if (!parsed.ForceAttachClipboard)
+        {
+            var clipPage = ChatSessionPage.CreateForDeferredPrompt(
+                _services,
+                new DeferredPromptRequest(
+                    Prompt: actualPrompt,
+                    ProviderId: cfg.ProviderId,
+                    Model: cfg.DefaultModel,
+                    SystemPrompt: parsed.SystemPromptOverride,
+                    AttachClipboard: true));
+
+            more.Add(new CommandContextItem(clipPage)
+            {
+                Title = "结合剪贴板内容提问",
+                Subtitle = "自动附带当前剪贴板文本或截图一起发送",
+                Icon = IconCatalog.Clipboard,
+                RequestedShortcut = KeyboardShortcuts.SecondaryAction,
+            });
+        }
+
+        more.Add(new CommandContextItem(new SwitchModelPage(_services, sessionId: null))
+        {
+            Title = "快速切换默认 AI 模型",
+            Icon = IconCatalog.SwitchModel,
+            RequestedShortcut = KeyboardShortcuts.SwitchModel,
+        });
+
+        MoreCommands = [.. more];
     }
 }

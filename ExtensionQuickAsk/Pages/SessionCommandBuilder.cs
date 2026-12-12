@@ -5,7 +5,6 @@ using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
-using Windows.System;
 
 namespace ExtensionQuickAsk.Pages;
 
@@ -17,19 +16,20 @@ internal static partial class SessionCommandBuilder
         SessionRunStatus effectiveStatus,
         Action refreshPage,
         Action? onDeleted = null,
-        IContextItem[]? leadingExtraCommands = null)
+        ICommand? newQuickAskCommand = null,
+        bool hasReasoningContent = false,
+        bool isReasoningCollapsed = true,
+        Action? onToggleReasoning = null)
     {
         var list = new List<IContextItem>();
-
-        if (leadingExtraCommands is { Length: > 0 })
-        {
-            list.AddRange(leadingExtraCommands);
-        }
-
         var isRunning = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+        var quickFollowUpPage = new QuickFollowUpPage(services, session.Id, refreshPage);
+        var copyFullReplyCmd = new CopyLatestReplyCommand(services, session.Id, codeBlockOnly: false);
+        var copyLastCodeCmd = new CopyLatestReplyCommand(services, session.Id, codeBlockOnly: true);
 
         if (isRunning)
         {
+            // Primary (Enter): Stop generation
             list.Add(new CommandContextItem(new AnonymousCommand(() =>
             {
                 services.TaskManager.StopSession(session.Id);
@@ -46,107 +46,164 @@ internal static partial class SessionCommandBuilder
             })
             {
                 Title = "停止生成",
-                Subtitle = "立即中止当前流式请求并完整保留已生成内容",
-                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.S),
+                Subtitle = "立即中止当前流式请求并保留已生成内容",
+                RequestedShortcut = KeyboardShortcuts.StopGeneration,
+            });
+
+            // Secondary (Ctrl+Enter): Interrupt & follow up directly
+            list.Add(new CommandContextItem(quickFollowUpPage)
+            {
+                Title = "打断并继续追问",
+                Subtitle = "直接输入新追问，发送时自动停止当前流式回复",
+                Icon = IconCatalog.FollowUp,
+            });
+        }
+        else if (effectiveStatus == SessionRunStatus.Paused)
+        {
+            // Primary (Enter): Continue generation
+            list.Add(new CommandContextItem(new AnonymousCommand(() =>
+            {
+                services.TaskManager.MarkSessionViewing(session.Id);
+                services.TaskManager.ContinueGeneration(session.Id);
+                refreshPage();
+            })
+            {
+                Name = "继续生成",
+                Icon = IconCatalog.ContinuePlay,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "继续生成",
+                Subtitle = "从已暂停处自动衔接上下文继续输出",
+                RequestedShortcut = KeyboardShortcuts.ContinueGeneration,
+            });
+
+            // Secondary (Ctrl+Enter): Quick follow-up
+            list.Add(new CommandContextItem(quickFollowUpPage)
+            {
+                Title = "继续追问",
+                Subtitle = "打开极速追问台（右侧同步对照上轮答案）",
+                Icon = IconCatalog.FollowUp,
             });
         }
         else
         {
-            if (effectiveStatus == SessionRunStatus.Paused)
+            // Primary (Enter): Quick follow-up (zero-tab DynamicListPage)
+            list.Add(new CommandContextItem(quickFollowUpPage)
             {
-                list.Add(new CommandContextItem(new AnonymousCommand(() =>
-                {
-                    services.TaskManager.MarkSessionViewing(session.Id);
-                    services.TaskManager.ContinueGeneration(session.Id);
-                    refreshPage();
-                })
-                {
-                    Name = "继续生成",
-                    Icon = IconCatalog.ContinuePlay,
-                    Result = CommandResult.KeepOpen(),
-                })
-                {
-                    Title = "继续生成",
-                    Subtitle = "从已中止处自动衔接上下文继续输出",
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.G),
-                });
-            }
-
-            list.Add(new CommandContextItem(new FollowUpFormPage(services, session.Id, refreshPage))
-            {
-                Title = "继续追问（独立表单）",
-                Subtitle = "快速打开多行追问框，无需滚动到页面底部",
+                Title = "继续追问",
+                Subtitle = "打开极速追问台（支持上轮答案对照、快捷意图与剪贴板）",
                 Icon = IconCatalog.FollowUp,
-                RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.Enter),
             });
 
-            if (session.TurnCount > 0)
+            // Secondary (Ctrl+Enter): Copy latest full reply
+            list.Add(new CommandContextItem(copyFullReplyCmd)
             {
-                list.Add(new CommandContextItem(new AnonymousCommand(() =>
-                {
-                    services.TaskManager.MarkSessionViewing(session.Id);
-                    services.TaskManager.RegenerateLastTurn(session.Id);
-                    refreshPage();
-                })
-                {
-                    Name = "重新生成上一条回复",
-                    Icon = IconCatalog.Regenerate,
-                    Result = CommandResult.KeepOpen(),
-                })
-                {
-                    Title = "重新生成上一条回复",
-                    Subtitle = "使用当前模型重新生成最后一轮回答",
-                    RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.R),
-                });
-            }
+                Title = "复制完整回复",
+                Subtitle = "复制最新一条 AI 回复的完整 Markdown",
+                Icon = IconCatalog.Copy,
+                RequestedShortcut = KeyboardShortcuts.CopyFullReply,
+            });
         }
 
-        // Copy full latest assistant reply
-        list.Add(new CommandContextItem(new CopyLatestReplyCommand(services, session.Id, codeBlockOnly: false))
+        // Ensure Copy Full Reply is always accessible via Ctrl+Shift+C when streaming/paused too
+        if (isRunning || effectiveStatus == SessionRunStatus.Paused)
         {
-            Title = "复制完整回复",
-            Subtitle = "将最新一条 AI 回复的完整 Markdown 复制到剪贴板",
-            Icon = IconCatalog.Copy,
-            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.C),
-        });
+            list.Add(new CommandContextItem(copyFullReplyCmd)
+            {
+                Title = "复制完整回复",
+                Subtitle = "复制最新一条 AI 回复的完整 Markdown",
+                Icon = IconCatalog.Copy,
+                RequestedShortcut = KeyboardShortcuts.CopyFullReply,
+            });
+        }
 
-        // Copy last code block
-        list.Add(new CommandContextItem(new CopyLatestReplyCommand(services, session.Id, codeBlockOnly: true))
+        // Copy last code block (Ctrl+Shift+K)
+        list.Add(new CommandContextItem(copyLastCodeCmd)
         {
             Title = "复制最后一个代码块",
-            Subtitle = "自动提取最新回复中的最后一个代码块并复制",
+            Subtitle = "提取最新回复中的最后一个代码块或 Mermaid 源码",
             Icon = IconCatalog.CodeBlock,
-            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.K),
+            RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
         });
 
-        list.Add(new CommandContextItem(new QuickAskPage(services))
+        // Multiline & attachment follow-up form (Ctrl+L)
+        list.Add(new CommandContextItem(new FollowUpFormPage(services, session.Id, refreshPage))
+        {
+            Title = "多行 / 附件追问",
+            Subtitle = "粘贴多行代码或附加本地文件与图片追问",
+            Icon = IconCatalog.AttachFile,
+            RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+        });
+
+        // Toggle reasoning chain expand/collapse (Ctrl+Shift+T)
+        if (hasReasoningContent && onToggleReasoning is not null)
+        {
+            var toggleLabel = isReasoningCollapsed ? "展开深度思考过程" : "收起深度思考过程";
+            list.Add(new CommandContextItem(new AnonymousCommand(onToggleReasoning)
+            {
+                Name = toggleLabel,
+                Icon = IconCatalog.ReasoningCapability,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = toggleLabel,
+                Subtitle = "切换当前会话推理链的显示与折叠状态",
+                RequestedShortcut = KeyboardShortcuts.ToggleReasoning,
+            });
+        }
+
+        if (!isRunning && session.TurnCount > 0)
+        {
+            list.Add(new CommandContextItem(new AnonymousCommand(() =>
+            {
+                services.TaskManager.MarkSessionViewing(session.Id);
+                services.TaskManager.RegenerateLastTurn(session.Id);
+                refreshPage();
+            })
+            {
+                Name = "重新生成上一条回复",
+                Icon = IconCatalog.Regenerate,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "重新生成上一条回复",
+                Subtitle = "使用当前模型重新生成最后一轮回答",
+                RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+            });
+        }
+
+        // New quick ask (Ctrl+N) — single canonical entry, no duplicate
+        var askCmd = newQuickAskCommand ?? new QuickAskLauncherPage(services);
+        list.Add(new CommandContextItem(askCmd)
         {
             Title = "发起新的快速提问",
-            Subtitle = "打开快速提问页（支持文件、图片与剪贴板）",
+            Subtitle = "打开极速提问台（当前对话安全保留在后台与历史中）",
             Icon = IconCatalog.QuickAsk,
-            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.N),
+            RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
         });
 
         list.Add(new Separator());
 
-        // Switch model for this session
+        // Switch model for this session (Ctrl+M)
         list.Add(new CommandContextItem(new SwitchModelPage(services, session.Id, filterProviderId: null, onSwitched: refreshPage))
         {
-            Title = "快捷切换模型",
+            Title = "切换当前会话模型",
             Subtitle = $"当前：{AiProviderMetadata.GetShortTagName(session.ProviderId)} / {session.Model}",
             Icon = IconCatalog.SwitchModel,
+            RequestedShortcut = KeyboardShortcuts.SwitchModel,
         });
 
-        // Browse all history (paginated DynamicListPage)
+        // Browse all history (Ctrl+H)
         list.Add(new CommandContextItem(new SessionHistoryPage(services, session.Id))
         {
             Title = $"浏览全部历史消息（共 {session.TurnCount} 轮）",
-            Subtitle = "支持倒序分页懒加载、关键词搜索与单轮完整精读",
+            Subtitle = "倒序分页懒加载、关键词检索与单轮精读",
             Icon = IconCatalog.History,
-            RequestedShortcut = KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.H),
+            RequestedShortcut = KeyboardShortcuts.OpenHistory,
         });
 
-        // Insert new context boundary divider
+        // Insert new context boundary divider (Ctrl+Shift+N)
         list.Add(new CommandContextItem(new AnonymousCommand(() =>
         {
             services.TaskManager.InsertContextResetDivider(session.Id);
@@ -157,40 +214,26 @@ internal static partial class SessionCommandBuilder
             Icon = IconCatalog.SplitContext,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = "已插入新上下文分割线（本地历史完整保留，AI 将从此处重新记忆）",
+                Message = "已插入新上下文分割线（本地历史完整保留）",
                 Result = CommandResult.KeepOpen(),
             }),
         })
         {
             Title = "从此处开启新上下文",
-            Subtitle = "清空发送给 AI 的历史记忆，但完整保留本地聊天记录",
+            Subtitle = "重置发送给 AI 的历史记忆，完整保留本地记录",
+            RequestedShortcut = KeyboardShortcuts.NewContextDivider,
         });
 
-        // Export to local .md file
-        list.Add(new CommandContextItem(new ExportSessionCommand(services, session.Id, toClipboard: false))
-        {
-            Title = "导出会话为本地 .md 文件",
-            Subtitle = $"保存至 {services.ExportService.ExportDirectory}",
-            Icon = IconCatalog.Export,
-        });
-
-        // Copy full conversation Markdown
-        list.Add(new CommandContextItem(new ExportSessionCommand(services, session.Id, toClipboard: true))
-        {
-            Title = "复制完整会话 Markdown",
-            Subtitle = "将本会话全部历史消息以 Markdown 复制到剪贴板",
-            Icon = IconCatalog.Copy,
-        });
-
-        // Rename / Archive
+        // Rename / Archive (F2)
         list.Add(new CommandContextItem(new RenameSessionPage(services, session.Id, refreshPage))
         {
             Title = session.IsTemporary ? "保存并重命名（归档）" : "重命名会话",
-            Subtitle = session.IsTemporary ? "将当前临时快速提问归档为正式会话" : $"当前标题：{session.Title}",
+            Subtitle = session.IsTemporary ? "将临时快速提问归档为正式会话" : $"当前标题：{session.Title}",
             Icon = IconCatalog.Rename,
+            RequestedShortcut = KeyboardShortcuts.Rename,
         });
 
-        // Pin / Unpin
+        // Pin / Unpin (Ctrl+P)
         list.Add(new CommandContextItem(new AnonymousCommand(() =>
         {
             services.TaskManager.TogglePinSession(session.Id);
@@ -207,6 +250,23 @@ internal static partial class SessionCommandBuilder
         })
         {
             Title = session.IsPinned ? "取消置顶" : "置顶会话",
+            RequestedShortcut = KeyboardShortcuts.TogglePin,
+        });
+
+        // Export to local .md file
+        list.Add(new CommandContextItem(new ExportSessionCommand(services, session.Id, toClipboard: false))
+        {
+            Title = "导出会话为本地 .md 文件",
+            Subtitle = $"保存至 {services.ExportService.ExportDirectory}",
+            Icon = IconCatalog.Export,
+        });
+
+        // Copy full conversation Markdown
+        list.Add(new CommandContextItem(new ExportSessionCommand(services, session.Id, toClipboard: true))
+        {
+            Title = "复制完整会话 Markdown",
+            Subtitle = "复制全部历史对话到剪贴板",
+            Icon = IconCatalog.Copy,
         });
 
         list.Add(new Separator());
@@ -219,17 +279,45 @@ internal static partial class SessionCommandBuilder
             Icon = IconCatalog.ClearMessages,
         });
 
-        // Delete entire session with Confirm
+        // Delete entire session with Confirm (Ctrl+Delete)
         list.Add(new CommandContextItem(CreateDeleteSessionCommand(services, session, onDeleted))
         {
             Title = "彻底删除此会话",
             Subtitle = "永久移除此会话及全部历史记录",
             Icon = IconCatalog.Delete,
             IsCritical = true,
+            RequestedShortcut = KeyboardShortcuts.DeleteSession,
         });
 
         return [.. list];
     }
+
+    public static ICommandResult CopyTextWithSettingsFeedback(
+        AppServices services,
+        string text,
+        string successMessage)
+    {
+        ClipboardHelper.SetText(text);
+        var hideAfterCopy = services.SettingsManager.GetSnapshot().HideAfterCopy;
+        if (hideAfterCopy)
+        {
+            new ToastStatusMessage(new StatusMessage
+            {
+                Message = successMessage,
+                State = MessageState.Success,
+            }).Show();
+            return CommandResult.Hide();
+        }
+
+        return CommandResult.ShowToast(new ToastArgs
+        {
+            Message = successMessage,
+            Result = CommandResult.KeepOpen(),
+        });
+    }
+
+    public static ICommand CreateCopyLatestReplyCommand(AppServices services, string sessionId, bool codeBlockOnly) =>
+        new CopyLatestReplyCommand(services, sessionId, codeBlockOnly);
 
     public static ICommand CreateClearMessagesCommand(AppServices services, ChatSession session, Action? afterClear = null)
     {
@@ -341,20 +429,16 @@ internal static partial class SessionCommandBuilder
                     });
                 }
 
-                ClipboardHelper.SetText(code);
-                return CommandResult.ShowToast(new ToastArgs
-                {
-                    Message = $"已复制最后一个代码块（{code.Length} 字符）",
-                    Result = CommandResult.KeepOpen(),
-                });
+                return CopyTextWithSettingsFeedback(
+                    _services,
+                    code,
+                    $"已复制最后一个代码块（{code.Length} 字符）");
             }
 
-            ClipboardHelper.SetText(text);
-            return CommandResult.ShowToast(new ToastArgs
-            {
-                Message = $"已复制完整回复（{text.Length} 字符）",
-                Result = CommandResult.KeepOpen(),
-            });
+            return CopyTextWithSettingsFeedback(
+                _services,
+                text,
+                $"已复制完整回复（{text.Length} 字符）");
         }
     }
 
@@ -389,12 +473,10 @@ internal static partial class SessionCommandBuilder
             if (_toClipboard)
             {
                 var md = MarkdownConversationFormatter.BuildExportMarkdown(session, messages);
-                ClipboardHelper.SetText(md);
-                return CommandResult.ShowToast(new ToastArgs
-                {
-                    Message = $"已复制完整会话 Markdown（共 {messages.Count} 条消息）",
-                    Result = CommandResult.KeepOpen(),
-                });
+                return CopyTextWithSettingsFeedback(
+                    _services,
+                    md,
+                    $"已复制完整会话 Markdown（共 {messages.Count} 条消息）");
             }
 
             try

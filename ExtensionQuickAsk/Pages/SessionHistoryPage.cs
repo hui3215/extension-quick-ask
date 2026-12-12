@@ -33,8 +33,12 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
         Name = "浏览全部历史消息";
         Title = $"历史记录 · {IconCatalog.FormatShortTitle(session?.Title, 16)}";
         Icon = IconCatalog.History;
-        PlaceholderText = "在当前会话内按关键词检索历史问答（支持中英文全文搜索）…";
+        PlaceholderText = "在当前会话内按关键词检索历史问答…";
         ShowDetails = true;
+        if (session is not null)
+        {
+            AccentColor = IconCatalog.GetProviderAccentColor(session.ProviderId);
+        }
 
         EmptyContent = new CommandItem(new NoOpCommand())
         {
@@ -164,7 +168,7 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
             : IconCatalog.FormatShortTitle(assistantText.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal), 42);
 
         var detailPage = new TurnDetailPage(_services, _sessionId, turn.TurnIndex);
-        var tags = new List<ITag>
+        var tags = new List<ITag>(3)
         {
             new Tag($"#{turn.TurnIndex}"),
         };
@@ -176,14 +180,19 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
 
         if (!string.IsNullOrWhiteSpace(turn.AssistantMessage?.ReasoningContent))
         {
-            tags.Add(new Tag("含思考") { Foreground = IconCatalog.StreamingColor });
+            tags.Add(new Tag("含思考")
+            {
+                Icon = IconCatalog.ReasoningCapability,
+                Foreground = IconCatalog.PinnedColor,
+                Background = IconCatalog.PinnedBackground,
+            });
         }
 
         var detailsBody = new StringBuilder();
-        detailsBody.Append("**提问：**\n\n")
+        detailsBody.Append("**提问**\n\n")
             .Append(userText.Length <= 300 ? userText : userText[..300] + "…")
-            .Append("\n\n---\n\n**回复摘要：**\n\n")
-            .Append(assistantText.Length <= 500 ? assistantText : assistantText[..500] + "…");
+            .Append("\n\n---\n\n**回复摘要**\n\n")
+            .Append(assistantText.Length <= 560 ? assistantText : assistantText[..560] + "…");
 
         var moreCommands = new List<IContextItem>
         {
@@ -196,35 +205,21 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
 
         if (!string.IsNullOrWhiteSpace(assistantText))
         {
-            moreCommands.Add(new CommandContextItem(new AnonymousCommand(() => ClipboardHelper.SetText(assistantText))
-            {
-                Name = "复制本轮回复",
-                Icon = IconCatalog.Copy,
-                Result = CommandResult.ShowToast(new ToastArgs
-                {
-                    Message = $"已复制第 {turn.TurnIndex} 轮完整回复",
-                    Result = CommandResult.KeepOpen(),
-                }),
-            })
+            moreCommands.Add(new CommandContextItem(new CopyHistoryTextCommand(_services, assistantText, $"已复制第 {turn.TurnIndex} 轮完整回复"))
             {
                 Title = "复制本轮回复",
+                Icon = IconCatalog.Copy,
+                RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             });
 
             var lastCode = MarkdownConversationFormatter.ExtractLastCodeBlock(assistantText);
             if (!string.IsNullOrWhiteSpace(lastCode))
             {
-                moreCommands.Add(new CommandContextItem(new AnonymousCommand(() => ClipboardHelper.SetText(lastCode))
-                {
-                    Name = "复制本轮最后一个代码块",
-                    Icon = IconCatalog.CodeBlock,
-                    Result = CommandResult.ShowToast(new ToastArgs
-                    {
-                        Message = $"已复制第 {turn.TurnIndex} 轮代码块",
-                        Result = CommandResult.KeepOpen(),
-                    }),
-                })
+                moreCommands.Add(new CommandContextItem(new CopyHistoryTextCommand(_services, lastCode, $"已复制第 {turn.TurnIndex} 轮代码块"))
                 {
                     Title = "复制本轮代码块",
+                    Icon = IconCatalog.CodeBlock,
+                    RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
                 });
             }
         }
@@ -244,6 +239,11 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
                 [
                     new DetailsElement
                     {
+                        Key = "轮次信息",
+                        Data = new DetailsTags { Tags = [.. tags] },
+                    },
+                    new DetailsElement
+                    {
                         Key = "时间",
                         Data = new DetailsLink { Text = MarkdownConversationFormatter.FormatAbsoluteTime(turn.CreatedAtUtc) },
                     },
@@ -251,5 +251,24 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
             },
             MoreCommands = [.. moreCommands],
         };
+    }
+
+    private sealed partial class CopyHistoryTextCommand : InvokableCommand
+    {
+        private readonly AppServices _services;
+        private readonly string _text;
+        private readonly string _message;
+
+        public CopyHistoryTextCommand(AppServices services, string text, string message)
+        {
+            _services = services;
+            _text = text;
+            _message = message;
+            Name = "复制";
+            Icon = IconCatalog.Copy;
+        }
+
+        public override ICommandResult Invoke() =>
+            SessionCommandBuilder.CopyTextWithSettingsFeedback(_services, _text, _message);
     }
 }

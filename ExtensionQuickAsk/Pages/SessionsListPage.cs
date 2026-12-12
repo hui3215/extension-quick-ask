@@ -1,6 +1,6 @@
 using System;
 using System.Collections.Generic;
-using System.Text;
+using System.Linq;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Services;
@@ -22,17 +22,17 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         Name = "会话列表与历史";
         Title = "AI 会话列表";
         Icon = IconCatalog.Sessions;
-        PlaceholderText = "搜索会话标题、模型或历史消息内容…";
+        PlaceholderText = "搜索会话标题、模型或历史消息…（↑/↓ 预览末轮问答 · Ctrl+Shift+C 直接复制）";
         ShowDetails = true;
 
         _filters = new SessionListFilters();
         _filters.PropChanged += (_, _) => RaiseItemsChanged();
         Filters = _filters;
 
-        EmptyContent = new CommandItem(new QuickAskPage(_services))
+        EmptyContent = new CommandItem(new QuickAskLauncherPage(_services))
         {
             Title = "暂无匹配的 AI 会话",
-            Subtitle = "按回车立即发起一次「快速提问」或清空搜索条件",
+            Subtitle = "按 Enter 发起「快速提问」或清空搜索条件",
             Icon = IconCatalog.QuickAsk,
         };
 
@@ -50,10 +50,29 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
             return [];
         }
 
-        var items = new IListItem[sessions.Count];
-        for (var i = 0; i < sessions.Count; i++)
+        // Batch-load latest turn Q&A in one SQL roundtrip to avoid N+1 latency
+        var latestTurns = _services.Repository.GetLatestTurnsBySessionIds([.. sessions.Select(s => s.Id)]);
+        var todayStart = DateTimeOffset.Now.Date;
+        var sevenDaysAgo = todayStart.AddDays(-7);
+
+        var ordered = sessions
+            .Select(s =>
+            {
+                var live = _services.TaskManager.GetLiveSnapshot(s.Id);
+                var effStatus = live?.Status ?? s.Status;
+                var (bucketRank, sectionName) = ResolveSection(s, effStatus, todayStart, sevenDaysAgo);
+                return (Session: s, Live: live, Status: effStatus, BucketRank: bucketRank, Section: sectionName);
+            })
+            .OrderBy(x => x.BucketRank)
+            .ThenByDescending(x => x.Session.UpdatedAtUtc)
+            .ToList();
+
+        var items = new IListItem[ordered.Count];
+        for (var i = 0; i < ordered.Count; i++)
         {
-            items[i] = BuildSessionListItem(sessions[i]);
+            var entry = ordered[i];
+            latestTurns.TryGetValue(entry.Session.Id, out var latestTurn);
+            items[i] = BuildSessionListItem(entry.Session, entry.Status, entry.Live, latestTurn, entry.Section);
         }
 
         return items;
@@ -70,33 +89,38 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         _services.TaskManager.SessionUpdated -= OnSessionUpdated;
     }
 
-    private ListItem BuildSessionListItem(ChatSession session)
+    private ListItem BuildSessionListItem(
+        ChatSession session,
+        SessionRunStatus effectiveStatus,
+        ChatRuntimeSnapshot? live,
+        ChatTurn? latestTurn,
+        string sectionName)
     {
-        var live = _services.TaskManager.GetLiveSnapshot(session.Id);
-        var effectiveStatus = live?.Status ?? session.Status;
         var page = _services.PageRegistry.GetOrCreate(session.Id);
 
-        var tags = new List<ITag>();
-        if (session.IsPinned)
-        {
-            tags.Add(new Tag("置顶") { Icon = IconCatalog.Pin, Foreground = IconCatalog.PinnedColor });
-        }
-
+        // Keep row tags restrained (<= 3)
+        var tags = new List<ITag>(3);
         var statusTag = IconCatalog.CreateStatusTag(effectiveStatus, live);
         if (statusTag is not null)
         {
             tags.Add(statusTag);
         }
 
+        if (session.IsPinned && tags.Count < 2)
+        {
+            tags.Add(IconCatalog.CreatePinnedTag());
+        }
+
         tags.Add(IconCatalog.CreateModelTag(session.ProviderId, session.Model));
 
         var subtitle = BuildSessionSubtitle(session, effectiveStatus, live);
-        var details = BuildSessionDetails(session, effectiveStatus, live);
+        var details = BuildSessionDetails(session, effectiveStatus, live, latestTurn);
         var moreCommands = BuildContextMenu(session, effectiveStatus, page);
 
         return new ListItem(page)
         {
-            Title = IconCatalog.FormatShortTitle(session.Title, 20),
+            Section = sectionName,
+            Title = IconCatalog.FormatShortTitle(session.Title, 22),
             Subtitle = subtitle,
             Icon = IconCatalog.GetStatusOrProviderIcon(effectiveStatus, session.ProviderId),
             Tags = [.. tags],
@@ -109,10 +133,25 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
     {
         var list = new List<IContextItem>
         {
-            new CommandContextItem(page)
+            new CommandContextItem(new QuickFollowUpPage(_services, session.Id, () => RaiseItemsChanged()))
             {
-                Title = "打开会话",
-                Icon = IconCatalog.Sessions,
+                Title = "直接继续追问",
+                Subtitle = "打开极速追问台并自动对照本会话上轮回复",
+                Icon = IconCatalog.FollowUp,
+                RequestedShortcut = KeyboardShortcuts.SecondaryAction,
+            },
+            new CommandContextItem(SessionCommandBuilder.CreateCopyLatestReplyCommand(_services, session.Id, codeBlockOnly: false))
+            {
+                Title = "复制最新完整回复",
+                Subtitle = "无需进入页面即可拷贝最新一条 AI 回答",
+                Icon = IconCatalog.Copy,
+                RequestedShortcut = KeyboardShortcuts.CopyFullReply,
+            },
+            new CommandContextItem(SessionCommandBuilder.CreateCopyLatestReplyCommand(_services, session.Id, codeBlockOnly: true))
+            {
+                Title = "复制最新代码块",
+                Icon = IconCatalog.CodeBlock,
+                RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
             },
         };
 
@@ -135,6 +174,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
             {
                 Title = "停止后台生成",
                 Subtitle = "保留已生成片段并标记为已暂停",
+                RequestedShortcut = KeyboardShortcuts.StopGeneration,
             });
         }
         else if (effectiveStatus == SessionRunStatus.Paused)
@@ -151,19 +191,48 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
             })
             {
                 Title = "继续生成（后台）",
+                RequestedShortcut = KeyboardShortcuts.ContinueGeneration,
             });
         }
+        else if (effectiveStatus == SessionRunStatus.Error)
+        {
+            list.Add(new CommandContextItem(new AnonymousCommand(() =>
+            {
+                _services.TaskManager.RegenerateLastTurn(session.Id);
+                RaiseItemsChanged();
+            })
+            {
+                Name = "重试",
+                Icon = IconCatalog.Regenerate,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "重新生成上一轮",
+                RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+            });
+        }
+
+        list.Add(new Separator());
+
+        list.Add(new CommandContextItem(new QuickAskLauncherPage(_services))
+        {
+            Title = "发起新的快速提问",
+            Icon = IconCatalog.QuickAsk,
+            RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
+        });
 
         list.Add(new CommandContextItem(new SessionHistoryPage(_services, session.Id))
         {
             Title = $"分页浏览历史消息（{session.TurnCount} 轮）",
             Icon = IconCatalog.History,
+            RequestedShortcut = KeyboardShortcuts.OpenHistory,
         });
 
         list.Add(new CommandContextItem(new RenameSessionPage(_services, session.Id, () => RaiseItemsChanged()))
         {
             Title = session.IsTemporary ? "重命名并归档" : "重命名会话",
             Icon = IconCatalog.Rename,
+            RequestedShortcut = KeyboardShortcuts.Rename,
         });
 
         list.Add(new CommandContextItem(new AnonymousCommand(() =>
@@ -178,6 +247,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         })
         {
             Title = session.IsPinned ? "取消置顶" : "置顶会话",
+            RequestedShortcut = KeyboardShortcuts.TogglePin,
         });
 
         list.Add(new CommandContextItem(new AnonymousCommand(() =>
@@ -205,6 +275,12 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
             Title = "导出为 Markdown 文件",
         });
 
+        list.Add(new CommandContextItem(page)
+        {
+            Title = "打开完整会话页",
+            Icon = IconCatalog.Sessions,
+        });
+
         list.Add(new Separator());
 
         list.Add(new CommandContextItem(SessionCommandBuilder.CreateClearMessagesCommand(_services, session, () => RaiseItemsChanged()))
@@ -218,64 +294,96 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
             Title = "彻底删除会话",
             Icon = IconCatalog.Delete,
             IsCritical = true,
+            RequestedShortcut = KeyboardShortcuts.DeleteSession,
         });
 
         return [.. list];
+    }
+
+    private static (int Rank, string SectionName) ResolveSection(
+        ChatSession session,
+        SessionRunStatus status,
+        DateTime todayStart,
+        DateTime sevenDaysAgo)
+    {
+        if (status is SessionRunStatus.Pending or SessionRunStatus.Streaming or SessionRunStatus.CompletedUnread or SessionRunStatus.Error)
+        {
+            return (0, "进行中与待查看");
+        }
+
+        if (session.IsPinned)
+        {
+            return (1, "已置顶");
+        }
+
+        var localDate = session.UpdatedAtUtc > 0
+            ? DateTimeOffset.FromUnixTimeMilliseconds(session.UpdatedAtUtc).ToLocalTime().Date
+            : DateTime.MinValue;
+
+        if (localDate >= todayStart)
+        {
+            return (2, "今天");
+        }
+
+        if (localDate >= sevenDaysAgo)
+        {
+            return (3, "近 7 天");
+        }
+
+        return (4, "更早");
     }
 
     private static string BuildSessionSubtitle(ChatSession session, SessionRunStatus status, ChatRuntimeSnapshot? live)
     {
         if (status is SessionRunStatus.Pending or SessionRunStatus.Streaming && live is not null)
         {
-            return $"[生成中] 已输出 {live.TotalGeneratedChars} 字 · {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)}";
+            return $"已输出 {live.TotalGeneratedChars} 字 · {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)}";
         }
 
         if (status == SessionRunStatus.Error && !string.IsNullOrWhiteSpace(session.LastError))
         {
-            var err = session.LastError.Length <= 42 ? session.LastError : session.LastError[..41] + "…";
-            return $"[异常] {err}";
+            return session.LastError.Length <= 48 ? session.LastError : session.LastError[..47] + "…";
         }
 
         var preview = string.IsNullOrWhiteSpace(session.LastMessagePreview)
             ? "尚无消息记录"
-            : (session.LastMessagePreview.Length <= 40 ? session.LastMessagePreview : session.LastMessagePreview[..39] + "…");
+            : (session.LastMessagePreview.Length <= 42 ? session.LastMessagePreview : session.LastMessagePreview[..41] + "…");
         var rel = MarkdownConversationFormatter.FormatRelativeTime(session.UpdatedAtUtc);
         return $"{preview} · {session.TurnCount} 轮 · {rel}";
     }
 
-    private static Details BuildSessionDetails(ChatSession session, SessionRunStatus status, ChatRuntimeSnapshot? live)
+    private static Details BuildSessionDetails(
+        ChatSession session,
+        SessionRunStatus status,
+        ChatRuntimeSnapshot? live,
+        ChatTurn? latestTurn)
     {
-        var body = new StringBuilder();
-        if (live is not null && !string.IsNullOrWhiteSpace(live.CurrentContent))
+        var tags = new List<ITag>();
+        var statusTag = IconCatalog.CreateStatusTag(status, live);
+        if (statusTag is not null)
         {
-            var snippet = live.CurrentContent.Length <= 420 ? live.CurrentContent : live.CurrentContent[^420..];
-            body.Append("**实时生成片段：**\n\n").Append(snippet);
+            tags.Add(statusTag);
         }
-        else if (status == SessionRunStatus.Error && !string.IsNullOrWhiteSpace(session.LastError))
+
+        tags.Add(IconCatalog.CreateModelTag(session.ProviderId, session.Model));
+        if (session.IsPinned)
         {
-            body.Append("> **[最近一次错误]**\n>\n> ").Append(session.LastError);
-        }
-        else if (!string.IsNullOrWhiteSpace(session.LastMessagePreview))
-        {
-            body.Append("**最新摘要：**\n\n").Append(session.LastMessagePreview);
-        }
-        else
-        {
-            body.Append("*该会话尚无对话内容，回车即可开始提问。*");
+            tags.Add(IconCatalog.CreatePinnedTag());
         }
 
         var metadata = new List<IDetailsElement>
         {
             new DetailsElement
             {
-                Key = "模型",
-                Data = new DetailsLink { Text = $"{AiProviderMetadata.GetDefaultDisplayName(AiProviderMetadata.ParseProviderId(session.ProviderId))} / {session.Model}" },
+                Key = "状态与模型",
+                Data = new DetailsTags { Tags = [.. tags] },
             },
             new DetailsElement
             {
                 Key = "对话统计",
                 Data = new DetailsLink { Text = $"共 {session.TurnCount} 轮（{session.MessageCount} 条消息）" },
             },
+            new DetailsElement { Data = new DetailsSeparator() },
             new DetailsElement
             {
                 Key = "最近更新",
@@ -287,8 +395,8 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         {
             metadata.Add(new DetailsElement
             {
-                Key = "类型",
-                Data = new DetailsLink { Text = "临时快速提问（可在菜单中重命名归档）" },
+                Key = "会话类型",
+                Data = new DetailsLink { Text = "临时快速提问（按 F2 重命名归档）" },
             });
         }
 
@@ -296,7 +404,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         {
             Title = session.Title,
             HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
-            Body = body.ToString(),
+            Body = MarkdownConversationFormatter.FormatSessionPreviewMarkdown(session, latestTurn, live),
             Size = ContentSize.Medium,
             Metadata = [.. metadata],
         };

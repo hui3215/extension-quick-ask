@@ -10,14 +10,12 @@
 
   <Identity
     Name="ExtensionQuickAsk"
-    Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US"
-    Version="0.0.1.0" />
-  <!-- When you're ready to publish your extension, you'll need to change the
-       Publisher= to match your own identity -->
+    Publisher="CN=Springhui"
+    Version="0.1.0.0" />
 
   <Properties>
     <DisplayName>AI Chat (QuickAsk)</DisplayName>
-    <PublisherDisplayName>QuickAsk</PublisherDisplayName>
+    <PublisherDisplayName>Springhui</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
 

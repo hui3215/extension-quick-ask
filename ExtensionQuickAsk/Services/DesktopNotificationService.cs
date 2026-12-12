@@ -11,6 +11,8 @@ namespace ExtensionQuickAsk.Services;
 
 internal static class DesktopNotificationService
 {
+    private const string UnpackagedAppUserModelId = "Springhui.ExtensionQuickAsk";
+
     public static void NotifyBackgroundCompletion(BackgroundNotificationInfo info) =>
         NotifyBackgroundCompletion(info, GlobalChatSettings.Default);
 
@@ -60,7 +62,15 @@ internal static class DesktopNotificationService
                 Group = "QuickAskAiChat",
             };
 
-            ToastNotificationManager.CreateToastNotifier().Show(toast);
+            try
+            {
+                ToastNotificationManager.CreateToastNotifier().Show(toast);
+            }
+            catch (Exception)
+            {
+                // Fallback for unpackaged (WinGet EXE) deployments without MSIX package identity
+                ToastNotificationManager.CreateToastNotifier(UnpackagedAppUserModelId).Show(toast);
+            }
         }
         catch (Exception ex)
         {

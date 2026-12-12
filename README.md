@@ -1,0 +1,334 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="ExtensionQuickAsk/Assets/Icons/ai-chat-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="ExtensionQuickAsk/Assets/Icons/ai-chat-light.svg" />
+  <img alt="AI Chat (QuickAsk) Logo" src="ExtensionQuickAsk/Assets/Icons/ai-chat-light.svg" width="84" height="84" />
+</picture>
+
+# AI Chat (QuickAsk)
+
+**为 Windows PowerToys Command Palette 打造的键盘优先、多模型流式 AI 对话扩展**
+
+[![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white)](#quick-start)
+[![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white)](#build)
+[![PowerToys CmdPal](https://img.shields.io/badge/PowerToys-Command%20Palette-0067C0?style=flat-square)](#quick-start)
+[![Architecture](https://img.shields.io/badge/Arch-x64%20%7C%20ARM64-2EA043?style=flat-square)](#build)
+[![Storage](https://img.shields.io/badge/Storage-SQLite%20WAL%20%2B%20FTS5-003B57?style=flat-square&logo=sqlite&logoColor=white)](#architecture)
+[![Security](https://img.shields.io/badge/Secrets-Windows%20DPAPI-D97706?style=flat-square)](#settings)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+
+[✨ 核心特性](#features) · [🚀 快速开始](#quick-start) · [🧩 指令与快捷路由](#commands) · [⌨️ 快捷键一览](#shortcuts) · [⚙️ 配置与隐私](#settings) · [🏗️ 项目架构](#architecture) · [🛠️ 构建与开发](#build)
+
+</div>
+
+---
+
+## 📖 简介
+
+**AI Chat (QuickAsk)** 是一款运行于 [PowerToys Command Palette](https://learn.microsoft.com/windows/powertoys/command-palette/overview)（CmdPal）的原生 AI 对话扩展。它以独立进程 COM 服务与 MSIX 形态深度集成至 Windows 桌面工作流，让你无需切换浏览器或独立客户端，呼出面板即可打字提问、附带剪贴板文本/截图/网页正文，并在隐藏面板后继续于后台流式生成。
+
+> [!TIP]
+> 在任意场景下呼出 Command Palette 后，直接输入问题即可通过 **全局 Fallback** 发起 AI 提问，或进入 **「快速提问 · AI Chat」** 使用 `Tab` 补全斜杠模板与 `@服务商` 路由。
+
+---
+
+<a id="features"></a>
+## ✨ 核心特性
+
+### ⚡ 键盘优先的极速交互
+- **零门槛发起提问**：支持主面板全局 Fallback 兜底提问与专用极速提问台，打开即打字、回车即流式输出。
+- **智能剪贴板联动**：`Ctrl+Enter` 一键附带剪贴板文本或截图提问；当剪贴板为单条 `http/https` 链接时，自动识别并提供**抓取网页正文并总结**入口。
+- **多行输入与多模态附件**：`Ctrl+L` 随时切换至 Adaptive Card 表单，支持粘贴多段代码、上传图片（PNG/JPG/WEBP/GIF/BMP，单张上限 8 MB）及常见文本/代码/日志/配置文档（单文件上限 120 KB），多模态图片自动持久化以便多轮上下文回溯。
+- **即用即走体验**：支持「复制回复/代码块后自动隐藏面板」回到原工作窗口，同时完整保留会话现场。
+
+### 🌐 多平台与自定义网关支持
+- **5 大内置服务商**：原生支持 **OpenAI / 兼容接口**、**Anthropic (Claude)**、**DeepSeek**、**Google Gemini**、**智谱 GLM (ZhipuAI)**。
+- **6 种自定义预设一键接入**：内置 **Ollama（本地模型免 API Key）**、**OpenRouter**、**SiliconFlow（硅基流动）**、**火山方舟（Volcengine Ark）**、**自定义 OpenAI 兼容网关**（OneAPI / NewAPI / LiteLLM / vLLM 等）及 **自定义 Anthropic 兼容网关**。
+- **开箱即用的本地引导**：首次使用未配置云端 API Key 时，支持**一键探测本地 Ollama**（`http://localhost:11434/v1`）并自动导入本机全部模型。
+- **完善的模型管理**：支持自定义 Base URL、自定义请求头、`@别名`、连通性测试、远程拉取模型列表以及单模型启用状态 / 上下文窗口 / 视觉 / 推理能力标记。
+
+### 🔄 后台持续生成与 Dock 状态栏联动
+- **无感后台流式生成**：关闭或切换 Command Palette 后，AI 流式请求仍在后台持续执行并实时落盘；进程意外中断后启动自动恢复状态。
+- **Command Palette Dock 状态栏**：实时展示空闲、生成中（已输出字数与耗时）、未读新回复、已暂停、异常及多任务并发统计；支持在 Dock 右键一键停止单个或全部后台任务，亦可将**任意单个会话固定（Pin）到 Dock**。
+- **断点续传与桌面通知**：停止生成后完整保留已输出片段，按 `Ctrl+Shift+G` 自动衔接上下文继续输出；后台完成或异常时可触发原生 Windows 桌面通知（支持全部通知 / 仅异常 / 静音策略）。
+- **推理模型思考链支持**：原生流式展示深度思考过程（Reasoning Content），正文输出或完成后支持自动折叠，`Ctrl+Shift+T` 一键展开/收起。
+
+### 🎨 原生语法高亮与离线 Mermaid 图表
+- **类 highlight.js 语法高亮引擎**：内置 **29 种语言**语法定义与相关性打分自动语言检测，通过 Adaptive Card `RichTextBlock` 原生渲染彩色代码卡片，支持直接划选与单卡片一键复制；多代码块回复可通过 `Ctrl+Shift+B` 筛选预览并复制。
+- **本地离线 Mermaid 渲染**：内置无头 **WebView2 + 本地 `mermaid.min.js`** 渲染引擎，自适应 Windows 深色/浅色主题并缓存 PNG 结果；默认**仅本地离线渲染（零外发）**，不向任何公网服务上传图表源码。
+
+### 🧠 上下文管控、全文检索与归档
+- **Token 与窗口可视化**：实时展示当前有效轮数、真实/估算 Token（含 Input / Output / Cached Tokens）及模型上下文占用比例。
+- **上下文重置与智能摘要压缩**：支持插入**新上下文分割线**（`Ctrl+Shift+N`）或一键调用模型**智能压缩历史为前情摘要**（`Ctrl+Shift+U`），在保留完整本地记录的同时大幅节省 Token。
+- **SQLite WAL + FTS5 全文搜索**：毫秒级检索会话标题、模型与历史消息正文；长会话默认仅渲染最近 N 轮保障打开速度，支持倒序分页浏览全部历史与单轮精读。
+- **会话编辑与 Markdown 导出**：支持编辑上轮提问并重发（`Ctrl+E`）、重新生成（`Ctrl+R`）、置顶（`Ctrl+P`）、重命名/归档（`F2`），以及导出至 `文档\QuickAskExports\*.md` 或一键复制整段对话 Markdown。
+
+---
+
+<a id="commands"></a>
+## 🧩 指令与快捷路由
+
+在「快速提问 · AI Chat」或主面板 Fallback 搜索框中，均支持组合使用 **斜杠模板** 与 **`@服务商` 路由**（顺序不限，支持按 `Tab` 自动补全）：
+
+### 内置斜杠模板
+
+| 指令 | 说明 | 行为特性 |
+| :--- | :--- | :--- |
+| `/tr`（或 `tr`） | **中英互译与润色** | 自动识别语言进行专业技术/商务互译，保留术语与 Markdown 结构 |
+| `/fix` | **排查报错与修复代码** | 直接定位错误根因并输出最小化、可运行的修复代码 |
+| `/sum` | **结构化要点总结** | 结论先行、分层提炼核心信息与行动建议 |
+| `/code` | **编写高质量代码** | 输出精简可运行实现、边界说明与最佳实践 |
+| `/explain` | **清晰拆解原理** | 由浅入深拆解概念、底层机制与常见误区 |
+| `/clip`（或 `clip`） | **结合剪贴板内容提问** | 自动附带当前剪贴板文本或截图一并发送 |
+
+> [!NOTE]
+> 在 **「管理快捷提示词模板库」** 中，你可以随时新增 `/pr`、`/sql`、`/commit` 等自定义斜杠指令，并为其绑定专属 System Prompt、默认服务商/模型以及是否默认附带剪贴板。
+
+### `@服务商` 临时路由
+
+| 路由前缀 | 目标平台 |
+| :--- | :--- |
+| `@openai` / `@gpt` | OpenAI / 兼容接口 |
+| `@claude` / `@anthropic` | Anthropic (Claude) |
+| `@ds` / `@deepseek` | DeepSeek |
+| `@gemini` | Google Gemini |
+| `@glm` / `@zhipu` | 智谱 GLM (ZhipuAI) |
+| `@<自定义别名>` | 任意已启用的自定义服务商（如 `@ollama`、`@or`、`@sf`、`@ark`） |
+
+**组合用法示例：**
+
+```text
+@ds /fix NullReferenceException in AsyncStreamReader.ReadAsync
+@claude /tr 请帮我润色这段架构设计文档
+@ollama /explain SQLite WAL 模式的并发读写机制
+/clip 帮我解释这张报错截图里的根因
+```
+
+---
+
+<a id="shortcuts"></a>
+## ⌨️ 快捷键一览
+
+### 提问与全局导航
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Enter` | 立即发送提问 / 打开选中会话或操作 |
+| `Tab` | 在快速提问页补全 `/指令` 与 `@服务商` |
+| `Ctrl + Enter` | 结合当前剪贴板（文本 / 截图 / 网页链接）提问，或在会话内执行次要快捷操作 |
+| `Ctrl + L` | 切换至多行输入与文件 / 图片附件表单 |
+| `Ctrl + N` | 发起新的快速提问（当前会话安全保留在后台与历史） |
+| `Ctrl + M` | 切换默认模型 / 切换当前会话模型 |
+| `Ctrl + Shift + P` | 打开「AI 模型与 API 配置」 |
+
+### 会话阅读、复制与上下文控制
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Ctrl + Shift + C` | 复制最新一条 AI 回复的完整 Markdown |
+| `Ctrl + Shift + K` | 复制最新回复中的最后一个代码块 / Mermaid 源码 |
+| `Ctrl + Shift + B` | 打开代码块选择器（当回复包含 ≥ 2 个代码块时） |
+| `Ctrl + Shift + S` | 停止当前正在流式生成的回复并保留已输出片段 |
+| `Ctrl + Shift + G` | 从暂停位置继续生成 |
+| `Ctrl + Shift + T` | 展开 / 收起推理模型的深度思考过程 |
+| `Ctrl + E` | 编辑上一条提问并重新发送 |
+| `Ctrl + R` | 使用当前模型重新生成上一条回复 |
+| `Ctrl + H` | 浏览全部历史消息（分页懒加载与关键词检索） |
+| `Ctrl + Shift + N` | 从此处开启新上下文（插入分割线，保留本地历史） |
+| `Ctrl + Shift + U` | 智能压缩历史对话为前情摘要并开启新上下文 |
+| `F2` | 重命名会话 / 归档临时快速提问 |
+| `Ctrl + P` | 置顶 / 取消置顶会话 |
+| `Ctrl + Delete` | 彻底删除当前会话（含二次确认） |
+
+---
+
+<a id="settings"></a>
+## ⚙️ 配置与隐私安全
+
+### 安全与本地隐私设计
+
+> [!IMPORTANT]
+> - **API Key 加密存储**：所有云端服务商 API Key 均通过 Windows **DPAPI (`DataProtectionScope.CurrentUser`)** 加密后保存在本地 SQLite 数据库中，仅当前 Windows 用户可解密，界面仅展示脱敏提示（如 `sk-••••abcd`）。
+> - **Mermaid 零外发**：默认采用 `localOnly` 模式，通过本机无头 WebView2 + 本地内置 `mermaid.min.js` 离线渲染，不会向任何外部服务器发送图表源码。
+> - **纯本地数据存储**：对话历史、自定义模板、缓存与附件均存储在本地应用数据目录（`Utilities.BaseSettingsPath("ExtensionQuickAsk")`），无任何遥测或第三方中转收集。
+
+<details>
+<summary><b>📋 查看全部全局设置项（点击展开）</b></summary>
+
+| 设置项 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| **默认 AI 服务商** | `OpenAI / 兼容接口` | 快速提问与新建会话的默认目标平台 |
+| **默认 System Prompt** | 内置通用助手提示词 | 新会话未单独指定角色时自动使用 |
+| **默认 Temperature** | `0.7` | 回复随机性控制（范围 `0.0 ~ 2.0`） |
+| **请求超时时间（秒）** | `120` | 单次流式请求超时上限（`10 ~ 600` 秒） |
+| **HTTP 代理地址** | 留空（系统网络） | 可选代理，例如 `http://127.0.0.1:7890` |
+| **上下文携带最大轮数** | `10` | 每次请求最多携带最近 K 轮有效对话（`1 ~ 100`） |
+| **对话页默认渲染最近轮数** | `8` | 打开长会话时仅渲染最近 N 轮保障响应速度（`1 ~ 50`） |
+| **流式刷新节流间隔（毫秒）** | `100` | 合并高频 SSE Token 刷新防止界面抖动（`50 ~ 300` ms） |
+| **后台任务完成/异常桌面通知** | 开启（`all`） | 可选「完成与异常均通知 / 仅异常通知 / 静音」，支持静音弹出 |
+| **复制回复/代码块后自动隐藏面板** | 开启 | 复制后自动隐藏面板回到原窗口 |
+| **推理模型完成后自动折叠思考链** | 开启 | 正文输出或完成后自动折叠思考过程 |
+| **Mermaid 图表渲染隐私策略** | `localOnly` | 支持仅本地离线 / 本地优先在线回退 / 仅在线 / 关闭 |
+
+</details>
+
+<details>
+<summary><b>🎨 查看内置语法高亮支持的 29 种语言（点击展开）</b></summary>
+
+- **编程语言（14）**：`C#`、`JavaScript / JSX`、`TypeScript / TSX`、`Python`、`Rust`、`Go`、`C / C++`、`Java`、`Kotlin`、`Swift`、`Dart`、`PHP`、`Ruby`、`Lua`
+- **Web / 数据 / 运维（15）**：`JSON / JSONC`、`XML / HTML / XAML / SVG / Vue`、`CSS / SCSS / Less`、`SQL`、`Bash / Shell`、`PowerShell`、`YAML`、`INI / TOML`、`Dockerfile`、`Makefile`、`Diff / Patch`、`Markdown`、`GraphQL`、`Protobuf`、`HTTP`
+
+</details>
+
+---
+
+<a id="quick-start"></a>
+## 🚀 快速开始
+
+### 环境要求
+
+- **操作系统**：Windows 10 版本 2004（Build `19041`）或 Windows 11（支持 `x64` / `ARM64`）
+- **宿主应用**：已安装并启用 [Microsoft PowerToys](https://github.com/microsoft/PowerToys) 中的 **Command Palette**
+- **WebView2 Runtime**：Windows 11 默认自带（用于本地离线渲染 Mermaid 图表）
+
+### 安装方式
+
+- **方式一：通过 WinGet 安装（推荐，待首个清单审核合并后生效）**
+  ```powershell
+  winget install Springhui.ExtensionQuickAsk
+  ```
+- **方式二：从 GitHub Releases 下载安装程序**
+  前往 [Releases](https://github.com/hui3215/extension-quick-ask/releases) 下载对应架构的 `ExtensionQuickAsk-Setup-<version>-x64.exe` 或 `ExtensionQuickAsk-Setup-<version>-arm64.exe` 运行安装，然后呼出 Command Palette 执行 `Reload`。
+- **方式三：从源码通过 Visual Studio MSIX 部署**（见下方「[从源码构建与部署](#build)」；WinGet 完整发版手册见 [`docs/winget-release.md`](docs/winget-release.md)）。
+
+### 首次配置流程
+
+1. 完成扩展部署后，呼出 **Command Palette**，执行 `Reload`（重新加载扩展）。
+2. 在面板中选择 **「AI 模型与 API 配置」**（或进入「快速提问 · AI Chat」点击新手引导）：
+   - **云端模型**：选择对应平台（如 OpenAI / Claude / DeepSeek / Gemini / 智谱 GLM），填入 API Key（DPAPI 加密保存），点击 **测试连通性** 或 **自动获取模型列表**。
+   - **本地离线模型**：启动本机 [Ollama](https://ollama.com) 后，点击 **「一键探测并接入本地 Ollama」** 即可免密钥自动导入本地模型。
+3. （可选）在 Command Palette 的 Dock 设置中启用 **「AI 对话状态栏」**，实时查看后台流式生成进度与未读回复。
+
+---
+
+<a id="architecture"></a>
+## 🏗️ 项目架构
+
+本项目采用清晰的分层设计，将与 UI/宿主无关的核心业务完全解耦至 `ExtensionQuickAsk.Core`，并全面支持 `.NET 10` Trimming 与 AOT 分析器校验。
+
+```mermaid
+flowchart TB
+    Host["PowerToys Command Palette Host"]
+
+    subgraph ExtGroup["ExtensionQuickAsk (UI & COM Host Layer)"]
+        Provider["ExtensionQuickAskCommandsProvider<br/>TopLevel · Fallback · DockBand"]
+        Pages["Pages<br/>QuickAskLauncher · ChatSession · SessionsList<br/>ActiveTasks · ProviderConfig · PromptTemplates"]
+        Dock["AiChatDockManager<br/>Dock 状态栏实时联动"]
+        HostServices["Host Services<br/>WebView2MermaidRenderer · NativeFilePicker<br/>ClipboardInspection · DesktopNotification"]
+    end
+
+    subgraph CoreGroup["ExtensionQuickAsk.Core (Domain & Services)"]
+        TaskMgr["ChatTaskManager<br/>并发后台流式调度 · 断点续传 · 摘要压缩"]
+        Providers["AI Providers<br/>OpenAI · Anthropic · DeepSeek · Gemini · Zhipu · Custom"]
+        Render["Rich Rendering & Parsing<br/>QuickPromptParser · 29-Lang SyntaxEngine<br/>CodeBlockCardBuilder · MermaidDiagramRenderer"]
+        Storage["Persistence & Security<br/>SqliteChatRepository (WAL + FTS5)<br/>DpapiSecretProtector · AttachmentStorage"]
+    end
+
+    Remote["Cloud LLMs / Local Ollama"]
+
+    Host <-->|Out-of-process COM / WinRT| ExtGroup
+    ExtGroup --> CoreGroup
+    Providers <-->|HTTPS SSE / Proxy| Remote
+```
+
+### 目录结构
+
+```text
+ExtensionQuickAsk/
+├── ExtensionQuickAsk/                 # Command Palette 宿主扩展（MSIX + WinRT COM Server）
+│   ├── Assets/
+│   │   ├── Icons/                     # 深浅主题自适应 SVG 图标集
+│   │   └── Mermaid/                   # 本地离线 mermaid.min.js 与渲染页面
+│   ├── Commands/                      # 全局 Fallback 快捷提问命令
+│   ├── Dock/                          # Command Palette Dock 状态栏管理
+│   ├── Pages/                         # 各类 ListPage / DynamicListPage / ContentPage 与 Adaptive Card 表单
+│   ├── Services/                      # WebView2 Mermaid、剪贴板监听、文件选择器、快捷键、桌面通知
+│   ├── Settings/                      # 扩展全局设置（JsonSettingsManager）
+│   ├── AppServices.cs                 # 依赖组装与生命周期管理
+│   └── Package.appxmanifest           # MSIX 与 CmdPal 扩展清单
+├── ExtensionQuickAsk.Core/            # 核心业务逻辑库（无 UI 依赖，可独立测试）
+│   ├── Models/                        # 会话、消息、服务商、模型元数据与提示词模板模型
+│   ├── Providers/                     # 5 大内置平台 + OpenAI/Anthropic/Gemini 协议适配与 SSE 流式解析
+│   ├── Security/                      # Windows DPAPI 密钥加密保护
+│   ├── Services/                      # 任务调度、上下文构建、网页抓取、语法高亮引擎、Mermaid 缓存、导出
+│   ├── Storage/                       # SQLite WAL + FTS5 Schema 初始化与仓储实现
+│   └── Utilities/                     # SSE 流读取器
+└── ExtensionQuickAsk.Tests/           # xUnit 单元测试套件（覆盖调度、高亮、DPAPI、SQLite 性能、SSE、网页抓取等）
+```
+
+---
+
+<a id="build"></a>
+## 🛠️ 从源码构建与部署
+
+### 开发依赖
+
+- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- [Visual Studio 2022 / 2026](https://visualstudio.microsoft.com/)（可通过根目录 [`.vsconfig`](.vsconfig) 一键导入工作负载，需包含 Windows 11 SDK `10.0.26100` 与 Windows App SDK 支持）
+
+### 命令行构建与测试
+
+```powershell
+# 1. 还原依赖（x64）
+dotnet restore ExtensionQuickAsk.sln -p:Platform=x64
+
+# 2. 编译 Debug 版本
+dotnet build ExtensionQuickAsk.sln -c Debug -p:Platform=x64 --no-restore
+
+# 3. 运行全部单元测试
+dotnet test ExtensionQuickAsk.Tests\ExtensionQuickAsk.Tests.csproj -c Debug -p:Platform=x64 --no-build --verbosity normal
+
+# 4. 编译 Release 版本（启用 Trimming 与 AOT 分析器）
+dotnet build ExtensionQuickAsk.sln -c Release -p:Platform=x64 --no-restore
+# 如需 ARM64：
+dotnet build ExtensionQuickAsk.sln -c Release -p:Platform=ARM64
+```
+
+### 部署到 PowerToys Command Palette
+
+> [!IMPORTANT]
+> Command Palette 扩展需要通过 MSIX 注册才能被宿主发现，仅执行 **Build** 不会注册扩展，请务必执行 **Deploy**。
+
+1. 使用 Visual Studio 打开 `ExtensionQuickAsk.sln`，选择目标平台（`x64` 或 `ARM64`）。
+2. 在菜单栏执行 **生成 (Build) → 部署解决方案 (Deploy Solution)**（调试时直接按 `F5` 启动，输出窗口 `Ctrl+Alt+O` 可查看日志）。
+3. 呼出 **PowerToys Command Palette**，输入并执行 `Reload`（`Reload Command Palette extensions`），即可看到 **AI Chat（快捷 AI 对话）**。
+
+> [!TIP]
+> 在 Debug 模式下重新编译前，项目已自动配置 MSBuild 目标结束残留的 `ExtensionQuickAsk.exe` COM 服务进程，避免 `bin/` 文件占用锁定。
+
+---
+
+## 🧪 持续集成与自动发布
+
+仓库已配置完整的 GitHub Actions 流水线：
+- **持续集成**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 `push` 和 `pull_request` 时自动在 `windows-latest` 上验证 `Debug (x64)` 构建、`ExtensionQuickAsk.Tests` 全量单元测试、`Release (x64 / ARM64)` 带 Trimming & AOT 分析器构建，以及 WinGet 非打包模式双架构发布校验。
+- **自动打包发布**（[`.github/workflows/release-extension.yml`](.github/workflows/release-extension.yml)）：推送版本标签（如 `0.1.0.0`）或手动触发时，自动执行单元测试、构建 `x64` / `ARM64` Inno Setup 安装包与 `SHA256SUMS.txt` 并创建 GitHub Release。
+- **WinGet 清单更新**（[`.github/workflows/update-winget.yml`](.github/workflows/update-winget.yml)）：配合仓库 Secret `WINGET_PAT` 自动向 `microsoft/winget-pkgs` 提交后续版本更新 PR（首次提交步骤见 [`docs/winget-release.md`](docs/winget-release.md)）。
+
+---
+
+## 🤝 参与贡献
+
+欢迎提交 Issue 或 Pull Request！
+
+1. Fork 本仓库并创建你的特性分支（`git checkout -b feat/your-feature`）
+2. 确保遵循仓库代码规范（启用了 `Microsoft.CodeAnalysis.NetAnalyzers` 与 `StyleCop.Analyzers`）
+3. 为新增或修改的核心逻辑补充单元测试并确保 `dotnet test` 全部通过
+4. 提交清晰的 Commit 信息并开启 Pull Request
+
+---
+
+## 📄 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源（Copyright © 2026 Springhui）。

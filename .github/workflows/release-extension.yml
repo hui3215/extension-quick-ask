@@ -1,0 +1,146 @@
+name: Release Extension
+
+on:
+  push:
+    tags:
+      - '[0-9]*.[0-9]*.*'
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number (e.g., 0.1.0.0; leave empty to auto-detect from .csproj)'
+        required: false
+        type: string
+      release_notes:
+        description: 'Additional release notes (optional)'
+        required: false
+        default: ''
+        type: string
+
+env:
+  DISPLAY_NAME: ${{ vars.DISPLAY_NAME || 'AI Chat (QuickAsk)' }}
+  EXTENSION_NAME: ${{ vars.EXTENSION_NAME || 'ExtensionQuickAsk' }}
+  FOLDER_NAME: ${{ vars.FOLDER_NAME || 'ExtensionQuickAsk' }}
+  GITHUB_REPO_URL: ${{ vars.GITHUB_REPO_URL || 'https://github.com/hui3215/extension-quick-ask' }}
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      actions: read
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Run unit tests
+        run: dotnet test ExtensionQuickAsk.Tests\ExtensionQuickAsk.Tests.csproj -c Release -p:Platform=x64 --verbosity minimal
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Resolve version and tag
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "push") {
+            $tag = "${{ github.ref_name }}"
+            $version = $tag -replace '^ExtensionQuickAsk-v', '' -replace '^v', ''
+          } elseif ("${{ inputs.version }}" -ne "") {
+            $version = "${{ inputs.version }}" -replace '^v', ''
+            $tag = $version
+          } else {
+            $projectFile = "${{ env.FOLDER_NAME }}/${{ env.EXTENSION_NAME }}.csproj"
+            [xml]$xml = Get-Content -Path $projectFile -Raw
+            $version = ($xml.Project.PropertyGroup.AppxPackageVersion | Where-Object { $_ } | Select-Object -First 1)
+            if (-not $version) {
+              $version = ($xml.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1)
+            }
+            if (-not $version) {
+              throw "Version not found in $projectFile"
+            }
+            $tag = $version
+          }
+
+          if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
+            throw "Invalid version format: '$version' (expected e.g. 0.1.0.0)"
+          }
+
+          echo "VERSION=$version" >> $env:GITHUB_OUTPUT
+          echo "TAG=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Resolved release tag: $tag | version: $version"
+
+      - name: Build EXE installers (x64 and ARM64)
+        shell: pwsh
+        run: |
+          & ".\${{ env.FOLDER_NAME }}\build-exe.ps1" `
+            -ExtensionName "${{ env.EXTENSION_NAME }}" `
+            -Version "${{ steps.version.outputs.VERSION }}" `
+            -Platforms @("x64", "arm64")
+
+      - name: Generate SHA256 checksums
+        shell: pwsh
+        run: |
+          $installerDir = "${{ env.FOLDER_NAME }}/bin/Release/installer"
+          $hashes = Get-ChildItem -Path $installerDir -Filter "*.exe" | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $hashes | Out-File -FilePath "$installerDir/SHA256SUMS.txt" -Encoding utf8NoBOM
+          Get-Content "$installerDir/SHA256SUMS.txt"
+
+      - name: Upload x64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.EXTENSION_NAME }}-x64-installer
+          path: ${{ env.FOLDER_NAME }}/bin/Release/installer/*-x64.exe
+          if-no-files-found: error
+
+      - name: Upload ARM64 installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.EXTENSION_NAME }}-arm64-installer
+          path: ${{ env.FOLDER_NAME }}/bin/Release/installer/*-arm64.exe
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.TAG }}
+          name: "${{ env.DISPLAY_NAME }} v${{ steps.version.outputs.VERSION }}"
+          generate_release_notes: true
+          body: |
+            ## ${{ env.DISPLAY_NAME }} ${{ steps.version.outputs.VERSION }}
+
+            ${{ inputs.release_notes }}
+
+            ### Installation
+
+            #### Option 1: Install via WinGet (Recommended)
+            ```powershell
+            winget install Springhui.ExtensionQuickAsk
+            ```
+
+            #### Option 2: Manual EXE Installer
+            Download the installer matching your architecture from the **Assets** section below:
+            - **x64 (Intel / AMD)**: `${{ env.EXTENSION_NAME }}-Setup-${{ steps.version.outputs.VERSION }}-x64.exe`
+            - **ARM64 (Windows on ARM)**: `${{ env.EXTENSION_NAME }}-Setup-${{ steps.version.outputs.VERSION }}-arm64.exe`
+
+            After installation, open **PowerToys Command Palette** and run `Reload` (`Reload Command Palette extensions`).
+
+            ---
+            Repository: ${{ env.GITHUB_REPO_URL }}
+          files: |
+            ${{ env.FOLDER_NAME }}/bin/Release/installer/*.exe
+            ${{ env.FOLDER_NAME }}/bin/Release/installer/SHA256SUMS.txt
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

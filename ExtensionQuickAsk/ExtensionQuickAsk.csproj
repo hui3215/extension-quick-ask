@@ -10,8 +10,19 @@
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
 
-    <PublishProfile>win-$(Platform).pubxml</PublishProfile>
-    <EnableMsixTooling>true</EnableMsixTooling>
+    <Version>0.1.0.0</Version>
+    <AppxPackageVersion>0.1.0.0</AppxPackageVersion>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <Authors>Springhui</Authors>
+    <Company>Springhui</Company>
+    <Product>AI Chat (QuickAsk)</Product>
+
+    <!-- Dual-mode packaging (Scheme A): keep MSIX for local VS deploy/debug by default,
+         and switch to unpackaged mode when -p:WindowsPackageType=None is passed for WinGet EXE builds. -->
+    <PublishProfile Condition="'$(WindowsPackageType)' != 'None'">win-$(Platform).pubxml</PublishProfile>
+    <EnableMsixTooling Condition="'$(WindowsPackageType)' != 'None'">true</EnableMsixTooling>
+    <EnableMsixTooling Condition="'$(WindowsPackageType)' == 'None'">false</EnableMsixTooling>
     <Nullable>enable</Nullable>
   </PropertyGroup>
 

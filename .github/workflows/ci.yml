@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [ main ]
-    tags: [ 'v*', '0.*' ]
+    tags: [ 'v*', '[0-9]*.[0-9]*.*' ]
   pull_request:
     branches: [ main ]
 
@@ -23,7 +23,7 @@ jobs:
       - name: Restore dependencies
         run: dotnet restore ExtensionQuickAsk.sln -p:Platform=x64
 
-      - name: Build Debug (x64)
+      - name: Build Debug (x64, MSIX default)
         run: dotnet build ExtensionQuickAsk.sln -c Debug -p:Platform=x64 --no-restore
 
       - name: Run Unit Tests
@@ -34,3 +34,7 @@ jobs:
 
       - name: Build Release (ARM64 with Trimming & AOT Analyzers)
         run: dotnet build ExtensionQuickAsk.sln -c Release -p:Platform=ARM64
+
+      - name: Verify Unpackaged WinGet Publish (x64 & ARM64)
+        shell: pwsh
+        run: .\ExtensionQuickAsk\build-exe.ps1 -Platforms @("x64", "arm64") -SkipInstaller

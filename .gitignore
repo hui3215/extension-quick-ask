@@ -9,6 +9,9 @@
 [Ll]ogs/
 AppPackages/
 BundleArtifacts/
+Installer/
+ExtensionQuickAsk/setup-x64.iss
+ExtensionQuickAsk/setup-arm64.iss
 TestResults/
 *.msix
 *.msixbundle

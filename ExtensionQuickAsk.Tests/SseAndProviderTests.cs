@@ -90,11 +90,11 @@ public sealed class SseAndProviderTests
         string? apiKeyHeader = null;
         string? versionHeader = null;
         string? bodySent = null;
-        using var client = CreateMockClient((req, _) =>
+        using var client = CreateMockClient((req, ct) =>
         {
             apiKeyHeader = req.Headers.TryGetValues("x-api-key", out var v1) ? v1.FirstOrDefault() : null;
             versionHeader = req.Headers.TryGetValues("anthropic-version", out var v2) ? v2.FirstOrDefault() : null;
-            bodySent = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            bodySent = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult();
             return CreateSseResponse(ssePayload);
         });
 
@@ -130,9 +130,9 @@ public sealed class SseAndProviderTests
             """;
 
         string? bodySent = null;
-        using var client = CreateMockClient((req, _) =>
+        using var client = CreateMockClient((req, ct) =>
         {
-            bodySent = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            bodySent = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult();
             return CreateSseResponse(ssePayload);
         });
 
@@ -319,9 +319,9 @@ public sealed class SseAndProviderTests
 
         // 2. Multimodal image payload for Anthropic-compatible endpoint
         string? sentJson = null;
-        using var visionClient = CreateMockClient((req, _) =>
+        using var visionClient = CreateMockClient((req, ct) =>
         {
-            sentJson = req.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            sentJson = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult();
             return CreateSseResponse("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"看到图片\"}}\n\n");
         });
 
@@ -351,15 +351,16 @@ public sealed class SseAndProviderTests
         var tempCacheDir = Path.Combine(Path.GetTempPath(), $"quickask_mmd_{Guid.NewGuid():N}");
         try
         {
+            var onlineMermaidSettings = GlobalChatSettings.Default with { MermaidRenderMode = MermaidRenderMode.OnlineOnly };
             var renderer = new ExtensionQuickAsk.Core.Services.MermaidDiagramRenderer(tempCacheDir, _ => mermaidHttp);
-            var entry = await renderer.RenderAndCacheAsync("graph TD\n  A[开始] --> B[结束]", GlobalChatSettings.Default);
+            var entry = await renderer.RenderAndCacheAsync("graph TD\n  A[开始] --> B[结束]", onlineMermaidSettings);
             Assert.Equal(ExtensionQuickAsk.Core.Services.MermaidRenderState.Ready, entry.State);
             Assert.True(File.Exists(entry.ImageFilePath));
 
             var md = "架构如下：\n```mermaid\ngraph TD\n  A[开始] --> B[结束]\n```";
             var transformed = ExtensionQuickAsk.Core.Services.MarkdownConversationFormatter.TransformMermaidBlocks(
                 md,
-                code => renderer.GetOrQueueRender(code, GlobalChatSettings.Default));
+                code => renderer.GetOrQueueRender(code, onlineMermaidSettings));
             Assert.Contains("![Mermaid 图表](file:///", transformed, StringComparison.Ordinal);
             Assert.Contains("--x-cmdpal-fit=fit", transformed, StringComparison.Ordinal);
         }
@@ -426,6 +427,323 @@ public sealed class SseAndProviderTests
         });
 
         Assert.Equal("第一段", received.ToString());
+    }
+
+    [Fact]
+    public void HttpClientPool_ReusesInstanceForSameProxy_AndSeparatesDifferentProxies()
+    {
+        var s1 = GlobalChatSettings.Default with { HttpProxy = string.Empty };
+        var s2 = GlobalChatSettings.Default with { HttpProxy = "   " };
+        var s3 = GlobalChatSettings.Default with { HttpProxy = "http://127.0.0.1:7890" };
+        var s4 = GlobalChatSettings.Default with { HttpProxy = "http://127.0.0.1:7890" };
+        var s5 = GlobalChatSettings.Default with { HttpProxy = "http://127.0.0.1:10808" };
+
+        Assert.Same(AiProviderBase.GetPooledHttpClient(s1), AiProviderBase.GetPooledHttpClient(s2));
+        Assert.Same(AiProviderBase.GetPooledHttpClient(s3), AiProviderBase.GetPooledHttpClient(s4));
+        Assert.NotSame(AiProviderBase.GetPooledHttpClient(s1), AiProviderBase.GetPooledHttpClient(s3));
+        Assert.NotSame(AiProviderBase.GetPooledHttpClient(s3), AiProviderBase.GetPooledHttpClient(s5));
+    }
+
+    [Fact]
+    public async Task Transient429_BeforeFirstToken_RetriesOnceAndSucceeds()
+    {
+        var attempts = 0;
+        using var client = CreateMockClient((_, _) =>
+        {
+            attempts++;
+            if (attempts == 1)
+            {
+                var resp429 = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    Content = new StringContent("""{"error":{"message":"rate limited"}}""", Encoding.UTF8, "application/json"),
+                };
+                resp429.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.Zero);
+                return resp429;
+            }
+
+            return CreateSseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"重试后成功\"}}]}\n\ndata: [DONE]\n\n");
+        });
+
+        var provider = new OpenAiCompatibleProvider(_ => client);
+        var config = AiProviderMetadata.CreateDefaultConfig(AiProviderType.OpenAI);
+        var reqModel = new AiChatRequest("gpt-4.1-mini", null, [new AiChatMessage("user", "hi")], 0.5);
+
+        var chunks = new List<AiStreamChunk>();
+        await foreach (var c in provider.StreamChatAsync(reqModel, config, "sk-retry", GlobalChatSettings.Default, CancellationToken.None))
+        {
+            chunks.Add(c);
+        }
+
+        Assert.Equal(2, attempts);
+        Assert.Equal("重试后成功", string.Concat(chunks.Where(c => c.Kind == AiChunkKind.Content).Select(c => c.Text)));
+    }
+
+    [Fact]
+    public async Task OpenAiProvider_SendsIncludeUsage_ParsesUsage_AndFallsBackWhenGatewayRejectsStreamOptions()
+    {
+        // 1. Standard Chat Completions SSE usage chunk
+        var sseWithUsage = """
+            data: {"choices":[{"delta":{"content":"回答"}}]}
+
+            data: {"choices":[],"usage":{"prompt_tokens":420,"completion_tokens":88,"prompt_tokens_details":{"cached_tokens":120}}}
+
+            data: [DONE]
+
+            """;
+
+        string? firstBody = null;
+        using var usageClient = CreateMockClient((req, ct) =>
+        {
+            firstBody = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult();
+            return CreateSseResponse(sseWithUsage);
+        });
+
+        var provider = new OpenAiCompatibleProvider(_ => usageClient);
+        var config = AiProviderMetadata.CreateDefaultConfig(AiProviderType.OpenAI);
+        var reqModel = new AiChatRequest("gpt-4.1-mini", null, [new AiChatMessage("user", "hi")], 0.5);
+
+        var chunks = new List<AiStreamChunk>();
+        await foreach (var c in provider.StreamChatAsync(reqModel, config, "sk-usage", GlobalChatSettings.Default, CancellationToken.None))
+        {
+            chunks.Add(c);
+        }
+
+        Assert.Contains("\"include_usage\":true", firstBody ?? string.Empty, StringComparison.Ordinal);
+        var usageChunk = Assert.Single(chunks, c => c.Kind == AiChunkKind.Usage);
+        Assert.Equal(420, usageChunk.InputTokens);
+        Assert.Equal(88, usageChunk.OutputTokens);
+        Assert.Equal(120, usageChunk.CachedTokens);
+
+        // 2. Gateway returning HTTP 400 for stream_options automatically falls back without stream_options
+        var bodies = new List<string>();
+        using var fallbackClient = CreateMockClient((req, ct) =>
+        {
+            var body = req.Content?.ReadAsStringAsync(ct).GetAwaiter().GetResult() ?? string.Empty;
+            bodies.Add(body);
+            if (body.Contains("stream_options", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent("""{"error":{"message":"Unknown field stream_options"}}""", Encoding.UTF8, "application/json"),
+                };
+            }
+
+            return CreateSseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"降级成功\"}}]}\n\ndata: [DONE]\n\n");
+        });
+
+        var fallbackProvider = new OpenAiCompatibleProvider(_ => fallbackClient);
+        var fallbackChunks = new List<AiStreamChunk>();
+        await foreach (var c in fallbackProvider.StreamChatAsync(reqModel, config, "sk-fb", GlobalChatSettings.Default, CancellationToken.None))
+        {
+            fallbackChunks.Add(c);
+        }
+
+        Assert.Equal(2, bodies.Count);
+        Assert.Contains("stream_options", bodies[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("stream_options", bodies[1], StringComparison.Ordinal);
+        Assert.Equal("降级成功", string.Concat(fallbackChunks.Where(c => c.Kind == AiChunkKind.Content).Select(c => c.Text)));
+
+        // 3. Responses API usage extraction from response.completed
+        var responsesSse = """
+            event: response.output_text.delta
+            data: {"type":"response.output_text.delta","delta":"OK"}
+
+            event: response.completed
+            data: {"type":"response.completed","response":{"usage":{"input_tokens":310,"output_tokens":45}}}
+
+            """;
+        using var respClient = CreateMockClient((_, _) => CreateSseResponse(responsesSse));
+        var respProvider = new OpenAiCompatibleProvider(_ => respClient);
+        var respConfig = AiProviderMetadata.CreateDefaultConfig(AiProviderType.OpenAI);
+        respConfig.BaseUrl = "https://api.openai.com/v1/responses";
+
+        var respChunks = new List<AiStreamChunk>();
+        await foreach (var c in respProvider.StreamChatAsync(reqModel, respConfig, "sk-r", GlobalChatSettings.Default, CancellationToken.None))
+        {
+            respChunks.Add(c);
+        }
+
+        var respUsage = Assert.Single(respChunks, c => c.Kind == AiChunkKind.Usage);
+        Assert.Equal(310, respUsage.InputTokens);
+        Assert.Equal(45, respUsage.OutputTokens);
+    }
+
+    [Fact]
+    public async Task AnthropicAndGemini_ParseRealTokenUsageFromSse()
+    {
+        var antSse = """
+            event: message_start
+            data: {"type":"message_start","message":{"usage":{"input_tokens":512,"cache_read_input_tokens":200}}}
+
+            event: content_block_delta
+            data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Hi"}}
+
+            event: message_delta
+            data: {"type":"message_delta","usage":{"output_tokens":64}}
+
+            event: message_stop
+            data: {"type":"message_stop"}
+
+            """;
+        using var antClient = CreateMockClient((_, _) => CreateSseResponse(antSse));
+        var antProvider = new AnthropicProvider(_ => antClient);
+        var antChunks = new List<AiStreamChunk>();
+        await foreach (var c in antProvider.StreamChatAsync(
+            new AiChatRequest("claude-sonnet-4-6", null, [new AiChatMessage("user", "hi")], 0.5),
+            AiProviderMetadata.CreateDefaultConfig(AiProviderType.Anthropic),
+            "sk-ant",
+            GlobalChatSettings.Default,
+            CancellationToken.None))
+        {
+            antChunks.Add(c);
+        }
+
+        var antUsages = antChunks.Where(c => c.Kind == AiChunkKind.Usage).ToList();
+        Assert.Contains(antUsages, u => u.InputTokens == 512 && u.CachedTokens == 200);
+        Assert.Contains(antUsages, u => u.OutputTokens == 64);
+
+        var gemSse = """
+            data: {"candidates":[{"content":{"parts":[{"text":"Hello"}]}}],"usageMetadata":{"promptTokenCount":250,"candidatesTokenCount":32,"cachedContentTokenCount":80}}
+
+            """;
+        using var gemClient = CreateMockClient((_, _) => CreateSseResponse(gemSse));
+        var gemProvider = new GeminiProvider(_ => gemClient);
+        var gemChunks = new List<AiStreamChunk>();
+        await foreach (var c in gemProvider.StreamChatAsync(
+            new AiChatRequest("gemini-2.5-flash", null, [new AiChatMessage("user", "hi")], 0.5),
+            AiProviderMetadata.CreateDefaultConfig(AiProviderType.Gemini),
+            "AIza-test",
+            GlobalChatSettings.Default,
+            CancellationToken.None))
+        {
+            gemChunks.Add(c);
+        }
+
+        var gemUsage = Assert.Single(gemChunks, c => c.Kind == AiChunkKind.Usage);
+        Assert.Equal(250, gemUsage.InputTokens);
+        Assert.Equal(32, gemUsage.OutputTokens);
+        Assert.Equal(80, gemUsage.CachedTokens);
+    }
+
+    [Fact]
+    public async Task CustomProvider_RoutesByProtocol_AndAppliesCustomHeaders()
+    {
+        string? capturedReferer = null;
+        string? capturedTitle = null;
+        using var orClient = CreateMockClient((req, _) =>
+        {
+            capturedReferer = req.Headers.TryGetValues("HTTP-Referer", out var r) ? r.FirstOrDefault() : null;
+            capturedTitle = req.Headers.TryGetValues("X-Title", out var t) ? t.FirstOrDefault() : null;
+            return CreateSseResponse("data: {\"choices\":[{\"delta\":{\"content\":\"from-openrouter\"}}]}\n\ndata: [DONE]\n\n");
+        });
+
+        string? capturedCustomAuth = null;
+        using var antClient = CreateMockClient((req, _) =>
+        {
+            capturedCustomAuth = req.Headers.TryGetValues("X-Gateway-Tenant", out var v) ? v.FirstOrDefault() : null;
+            return CreateSseResponse("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"from-custom-anthropic\"}}\n\n");
+        });
+
+        var factory = new AiProviderFactory(
+        [
+            new OpenAiCompatibleProvider(_ => orClient),
+            new AnthropicProvider(_ => antClient),
+        ]);
+
+        var orConfig = ProviderConfig.CreateFromCustomPreset(ProviderConfig.CustomPresets.First(p => p.PresetId == "openrouter"));
+        var resolvedOpenAi = factory.GetProvider(orConfig);
+        var chunks1 = new List<AiStreamChunk>();
+        await foreach (var c in resolvedOpenAi.StreamChatAsync(
+            new AiChatRequest(orConfig.DefaultModel, null, [new AiChatMessage("user", "hi")], 0.5),
+            orConfig,
+            "sk-or-test",
+            GlobalChatSettings.Default,
+            CancellationToken.None))
+        {
+            chunks1.Add(c);
+        }
+
+        Assert.Equal("https://github.com/ExtensionQuickAsk", capturedReferer);
+        Assert.Equal("ExtensionQuickAsk", capturedTitle);
+        Assert.Equal("from-openrouter", string.Concat(chunks1.Select(c => c.Text)));
+
+        var antConfig = ProviderConfig.CreateFromCustomPreset(ProviderConfig.CustomPresets.First(p => p.PresetId == "custom-anthropic"));
+        antConfig.CustomHeaders["X-Gateway-Tenant"] = "team-core";
+        var resolvedAnt = factory.GetProvider(antConfig);
+        var chunks2 = new List<AiStreamChunk>();
+        await foreach (var c in resolvedAnt.StreamChatAsync(
+            new AiChatRequest(antConfig.DefaultModel, null, [new AiChatMessage("user", "hi")], 0.5),
+            antConfig,
+            "sk-ant-gw",
+            GlobalChatSettings.Default,
+            CancellationToken.None))
+        {
+            chunks2.Add(c);
+        }
+
+        Assert.Equal("team-core", capturedCustomAuth);
+        Assert.Equal("from-custom-anthropic", string.Concat(chunks2.Select(c => c.Text)));
+    }
+
+    [Fact]
+    public async Task MermaidPrivacyModes_EnforceOffAndLocalOnlyWithoutNetworkLeak()
+    {
+        var networkCalled = false;
+        using var spyHttp = CreateMockClient((_, _) =>
+        {
+            networkCalled = true;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+
+        var fakePng = new byte[128];
+        fakePng[0] = 0x89;
+        fakePng[1] = 0x50;
+        fakePng[2] = 0x4E;
+        fakePng[3] = 0x47;
+
+        var tempCacheDir = Path.Combine(Path.GetTempPath(), $"quickask_mmd_priv_{Guid.NewGuid():N}");
+        try
+        {
+            // 1. Mode Off: returns NotRequested and never touches network
+            var offRenderer = new ExtensionQuickAsk.Core.Services.MermaidDiagramRenderer(tempCacheDir, _ => spyHttp);
+            var offEntry = offRenderer.GetOrQueueRender("graph TD\nA-->B", GlobalChatSettings.Default with { MermaidRenderMode = MermaidRenderMode.Off });
+            Assert.Equal(ExtensionQuickAsk.Core.Services.MermaidRenderState.NotRequested, offEntry.State);
+            Assert.False(networkCalled);
+
+            // 2. Mode LocalOnly with working local renderer: succeeds offline, never calls HTTP
+            var localOkRenderer = new ExtensionQuickAsk.Core.Services.MermaidDiagramRenderer(
+                tempCacheDir,
+                _ => spyHttp,
+                localRenderer: (_, _, _) => Task.FromResult<byte[]?>(fakePng),
+                isDarkThemeDetector: () => true);
+            var okEntry = await localOkRenderer.RenderAndCacheAsync(
+                "graph LR\nSecret --> Internal",
+                GlobalChatSettings.Default with { MermaidRenderMode = MermaidRenderMode.LocalOnly },
+                CancellationToken.None);
+            Assert.Equal(ExtensionQuickAsk.Core.Services.MermaidRenderState.Ready, okEntry.State);
+            Assert.True(File.Exists(okEntry.ImageFilePath));
+            Assert.False(networkCalled);
+
+            // 3. Mode LocalOnly when local renderer fails: returns Failed and STILL never leaks to HTTP
+            var localFailRenderer = new ExtensionQuickAsk.Core.Services.MermaidDiagramRenderer(
+                tempCacheDir,
+                _ => spyHttp,
+                localRenderer: (_, _, _) => Task.FromResult<byte[]?>(null),
+                isDarkThemeDetector: () => false);
+            var failEntry = await localFailRenderer.RenderAndCacheAsync(
+                "graph TD\nPrivate --> DB",
+                GlobalChatSettings.Default with { MermaidRenderMode = MermaidRenderMode.LocalOnly },
+                CancellationToken.None);
+            Assert.Equal(ExtensionQuickAsk.Core.Services.MermaidRenderState.Failed, failEntry.State);
+            Assert.False(networkCalled);
+        }
+        finally
+        {
+            if (Directory.Exists(tempCacheDir))
+            {
+                Directory.Delete(tempCacheDir, recursive: true);
+            }
+        }
     }
 
     private static HttpClient CreateMockClient(Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> responder) =>

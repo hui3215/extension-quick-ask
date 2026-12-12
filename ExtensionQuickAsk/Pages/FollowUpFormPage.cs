@@ -14,6 +14,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
     private readonly AppServices _services;
     private readonly string _sessionId;
     private readonly Action? _onSubmitted;
+    private readonly bool _editLastTurnMode;
     private readonly List<ChatAttachment> _attachments = [];
     private FollowUpCardForm _form;
     private string _draftPrompt;
@@ -24,18 +25,22 @@ internal sealed partial class FollowUpFormPage : ContentPage
         AppServices services,
         string sessionId,
         Action? onSubmitted = null,
-        string? initialDraftPrompt = null)
+        string? initialDraftPrompt = null,
+        bool editLastTurnMode = false)
     {
         _services = services;
         _sessionId = sessionId;
         _onSubmitted = onSubmitted;
+        _editLastTurnMode = editLastTurnMode;
         _draftPrompt = initialDraftPrompt?.Trim() ?? string.Empty;
 
         var session = services.Repository.GetSession(sessionId);
-        Id = $"quickask.followup.{sessionId}";
-        Name = "多行 / 附件追问";
-        Title = $"多行追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
-        Icon = IconCatalog.AttachFile;
+        Id = editLastTurnMode ? $"quickask.editlast.form.{sessionId}" : $"quickask.followup.{sessionId}";
+        Name = editLastTurnMode ? "编辑上一条提问（多行）" : "多行 / 附件追问";
+        Title = editLastTurnMode
+            ? $"编辑上轮提问 · {IconCatalog.FormatShortTitle(session?.Title, 16)}"
+            : $"多行追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
+        Icon = editLastTurnMode ? IconCatalog.Edit : IconCatalog.AttachFile;
         AccentColor = session is not null
             ? IconCatalog.GetProviderAccentColor(session.ProviderId)
             : IconCatalog.StreamingColor;
@@ -147,7 +152,15 @@ internal sealed partial class FollowUpFormPage : ContentPage
         }
 
         _services.TaskManager.MarkSessionViewing(_sessionId);
-        _services.TaskManager.StartPrompt(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null);
+        if (_editLastTurnMode)
+        {
+            _services.TaskManager.EditLastTurnAndRegenerate(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null);
+        }
+        else
+        {
+            _services.TaskManager.StartPrompt(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null);
+        }
+
         _draftPrompt = string.Empty;
         _attachments.Clear();
         _onSubmitted?.Invoke();

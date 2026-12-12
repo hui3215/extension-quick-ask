@@ -22,7 +22,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
         Name = "配置 AI 服务商与模型";
         Title = "模型与 API 配置";
         Icon = IconCatalog.ProviderConfig;
-        PlaceholderText = "选择 AI 平台配置 API Key、Base URL 与模型预设…";
+        PlaceholderText = "选择 AI 平台配置密钥与模型，或添加自定义服务商与快捷模板…";
         ShowDetails = true;
     }
 
@@ -31,7 +31,9 @@ internal sealed partial class ProviderConfigListPage : ListPage
         _services.TaskManager.MarkSessionDismissed();
         var global = _services.SettingsManager.GetSnapshot();
         var configs = _services.Repository.GetAllProviderConfigs();
-        var items = new List<IListItem>(configs.Count + 2);
+        var items = new List<IListItem>(configs.Count + 4);
+        var addCustomPage = new AddCustomProviderPage(_services, () => RaiseItemsChanged());
+        var templatesPage = new PromptTemplatesListPage(_services);
 
         foreach (var cfg in configs)
         {
@@ -47,12 +49,20 @@ internal sealed partial class ProviderConfigListPage : ListPage
             {
                 tags.Add(IconCatalog.CreateDisabledTag());
             }
-            else if (!cfg.HasApiKey)
+            else if (!cfg.HasApiKey && !IsLikelyLocalUrl(cfg.BaseUrl))
             {
                 tags.Add(new Tag("未配密钥")
                 {
                     Foreground = IconCatalog.PausedColor,
                     Background = IconCatalog.PausedBackground,
+                });
+            }
+            else if (!string.IsNullOrWhiteSpace(cfg.Alias) && tags.Count < 2)
+            {
+                tags.Add(new Tag($"@{cfg.Alias}")
+                {
+                    Foreground = IconCatalog.PinnedColor,
+                    Background = IconCatalog.PinnedBackground,
                 });
             }
 
@@ -62,14 +72,19 @@ internal sealed partial class ProviderConfigListPage : ListPage
             var modelsPage = new ProviderModelsPage(_services, cfg.ProviderId, () => RaiseItemsChanged());
             var keyStatusText = cfg.HasApiKey
                 ? $"已安全加密保存 ({cfg.ApiKeyHint ?? "••••"})"
-                : "尚未配置（本地 Ollama 等无需密钥的中转可直接留空）";
+                : (IsLikelyLocalUrl(cfg.BaseUrl) ? "本地免密钥端点" : "尚未配置");
 
             var effectiveModels = cfg.GetEffectiveModels();
             var enabledModelsCount = effectiveModels.Count(m => m.Enabled);
 
             var detailsBody = new StringBuilder();
             detailsBody.Append("**Base URL**：`").Append(cfg.BaseUrl).Append("`\n\n");
-            detailsBody.Append("**默认模型**：`").Append(cfg.DefaultModel).Append("`\n\n");
+            detailsBody.Append("**默认模型**：`").Append(cfg.DefaultModel).Append("` · 协议：`").Append(cfg.Protocol).Append("`\n\n");
+            if (!string.IsNullOrWhiteSpace(cfg.Alias))
+            {
+                detailsBody.Append("**快捷路由**：`").Append('@').Append(cfg.Alias).Append(" 你的问题`\n\n");
+            }
+
             detailsBody.Append("**API Key 状态**：").Append(keyStatusText).Append("\n\n");
             detailsBody.Append("**模型列表**（共 ").Append(effectiveModels.Count).Append(" 个，已启用 ").Append(enabledModelsCount).Append(" 个）：\n");
             foreach (var m in effectiveModels.Take(10))
@@ -88,6 +103,8 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 detailsBody.Append("- `").Append(m.Id).Append("` (").Append(badges).Append(m.Enabled ? ")\n" : " · 已停用)\n");
             }
 
+            var capturedProviderId = cfg.ProviderId;
+            var capturedDisplayName = cfg.DisplayName;
             var moreCommands = new List<IContextItem>
             {
                 new CommandContextItem(modelsPage)
@@ -97,7 +114,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                     Icon = IconCatalog.ModelList,
                     RequestedShortcut = KeyboardShortcuts.SwitchModel,
                 },
-                new CommandContextItem(new AnonymousCommand(() => RunFetchProviderModels(cfg.ProviderId))
+                new CommandContextItem(new AnonymousCommand(() => RunFetchProviderModels(capturedProviderId))
                 {
                     Name = "自动获取模型列表",
                     Icon = IconCatalog.SyncModels,
@@ -108,7 +125,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                     Subtitle = "从接口拉取该平台可用模型并识别上下文与能力",
                     RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
                 },
-                new CommandContextItem(new AnonymousCommand(() => RunQuickConnectivityTest(cfg.ProviderId))
+                new CommandContextItem(new AnonymousCommand(() => RunQuickConnectivityTest(capturedProviderId))
                 {
                     Name = "测试 API 连通性",
                     Icon = IconCatalog.TestConnection,
@@ -121,7 +138,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 },
                 new CommandContextItem(new AnonymousCommand(() =>
                 {
-                    _services.SettingsManager.SetDefaultProvider(cfg.ProviderId);
+                    _services.SettingsManager.SetDefaultProvider(capturedProviderId);
                     RaiseItemsChanged();
                 })
                 {
@@ -129,7 +146,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                     Icon = IconCatalog.CheckMark,
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = $"已将 {cfg.DisplayName} 设为默认服务商",
+                        Message = $"已将 {capturedDisplayName} 设为默认服务商",
                         Result = CommandResult.KeepOpen(),
                     }),
                 })
@@ -137,11 +154,52 @@ internal sealed partial class ProviderConfigListPage : ListPage
                     Title = "设为默认服务商",
                     Subtitle = $"快速提问与新建会话将默认使用 {cfg.DefaultModel}",
                 },
+                new CommandContextItem(addCustomPage)
+                {
+                    Title = "添加自定义服务商",
+                    Icon = IconCatalog.NewSession,
+                    RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
+                },
             };
+
+            if (cfg.IsCustom)
+            {
+                moreCommands.Add(new Separator());
+                moreCommands.Add(new CommandContextItem(new AnonymousCommand(null)
+                {
+                    Name = "删除自定义服务商",
+                    Icon = IconCatalog.Delete,
+                    Result = CommandResult.Confirm(new ConfirmationArgs
+                    {
+                        Title = $"确认删除自定义服务商「{capturedDisplayName}」？",
+                        Description = "将永久移除该自定义服务商配置与密钥（历史对话记录保留）。",
+                        IsPrimaryCommandCritical = true,
+                        PrimaryCommand = new AnonymousCommand(() =>
+                        {
+                            _services.Repository.DeleteCustomProvider(capturedProviderId);
+                            RaiseItemsChanged();
+                        })
+                        {
+                            Name = "确认删除",
+                            Result = CommandResult.ShowToast(new ToastArgs
+                            {
+                                Message = $"已删除自定义服务商「{capturedDisplayName}」",
+                                Result = CommandResult.KeepOpen(),
+                            }),
+                        },
+                    }),
+                })
+                {
+                    Title = "删除此自定义服务商",
+                    Icon = IconCatalog.Delete,
+                    IsCritical = true,
+                    RequestedShortcut = KeyboardShortcuts.DeleteSession,
+                });
+            }
 
             items.Add(new ListItem(formPage)
             {
-                Section = "AI 服务商",
+                Section = cfg.IsCustom ? "自定义服务商" : "内置 AI 服务商",
                 Title = cfg.DisplayName,
                 Subtitle = $"{cfg.DefaultModel} · {cfg.BaseUrl}",
                 Icon = IconCatalog.GetProviderIcon(cfg.ProviderId),
@@ -165,6 +223,22 @@ internal sealed partial class ProviderConfigListPage : ListPage
             });
         }
 
+        items.Add(new ListItem(addCustomPage)
+        {
+            Section = "扩展与模板管理",
+            Title = "添加自定义服务商（Ollama / OpenRouter / 兼容网关）",
+            Subtitle = "无限添加本地模型、聚合路由或私有网关，支持 @别名与自定义 Headers",
+            Icon = IconCatalog.NewSession,
+        });
+
+        items.Add(new ListItem(templatesPage)
+        {
+            Section = "扩展与模板管理",
+            Title = "管理快捷提示词模板库（Slash Commands）",
+            Subtitle = "自定义 /pr /sql /commit 等斜杠指令与专属模型绑定",
+            Icon = IconCatalog.TemplateSlash,
+        });
+
         items.Add(new ListItem(new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () => RaiseItemsChanged()))
         {
             Section = "全局偏好",
@@ -177,11 +251,23 @@ internal sealed partial class ProviderConfigListPage : ListPage
         {
             Section = "全局偏好",
             Title = "打开全局扩展设置",
-            Subtitle = "System Prompt、Temperature、代理、复制自动隐藏与思考链折叠",
+            Subtitle = "System Prompt、代理、Mermaid 隐私模式、通知策略与复制自动隐藏",
             Icon = IconCatalog.Settings,
         });
 
         return [.. items];
+    }
+
+    private static bool IsLikelyLocalUrl(string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return uri.IsLoopback ||
+               string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase);
     }
 
     private void RunQuickConnectivityTest(string providerId)
@@ -200,7 +286,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
             try
             {
                 var apiKey = _services.SecretProtector.Unprotect(cfg.EncryptedApiKey ?? string.Empty);
-                var provider = _services.ProviderFactory.GetProvider(cfg.ProviderId);
+                var provider = _services.ProviderFactory.GetProvider(cfg);
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
                 var result = await provider.TestConnectionAsync(cfg, apiKey, _services.SettingsManager.GetSnapshot(), cts.Token).ConfigureAwait(false);
                 ExtensionHost.HideStatus(statusMsg);
@@ -239,7 +325,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
             try
             {
                 var apiKey = _services.SecretProtector.Unprotect(cfg.EncryptedApiKey ?? string.Empty);
-                var provider = _services.ProviderFactory.GetProvider(cfg.ProviderId);
+                var provider = _services.ProviderFactory.GetProvider(cfg);
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
                 var result = await provider.FetchModelsAsync(cfg, apiKey, _services.SettingsManager.GetSnapshot(), cts.Token).ConfigureAwait(false);
                 ExtensionHost.HideStatus(statusMsg);

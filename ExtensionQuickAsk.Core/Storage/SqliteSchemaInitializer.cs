@@ -81,6 +81,34 @@ internal static class SqliteSchemaInitializer
             """);
 
         EnsureColumnExists(connection, "ProviderConfigs", "ModelsJson", "TEXT NULL");
+        EnsureColumnExists(connection, "ProviderConfigs", "Protocol", "TEXT NOT NULL DEFAULT 'openai'");
+        EnsureColumnExists(connection, "ProviderConfigs", "Alias", "TEXT NULL");
+        EnsureColumnExists(connection, "ProviderConfigs", "CustomHeadersJson", "TEXT NULL");
+        EnsureColumnExists(connection, "ProviderConfigs", "IsCustom", "INTEGER NOT NULL DEFAULT 0");
+
+        EnsureColumnExists(connection, "Messages", "InputTokens", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(connection, "Messages", "OutputTokens", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(connection, "Messages", "CachedTokens", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(connection, "Messages", "AttachmentsJson", "TEXT NULL");
+
+        ExecuteNonQuery(connection, """
+            CREATE TABLE IF NOT EXISTS PromptTemplates (
+                Id TEXT PRIMARY KEY,
+                Command TEXT NOT NULL UNIQUE,
+                Title TEXT NOT NULL,
+                Subtitle TEXT NOT NULL DEFAULT '',
+                SystemPrompt TEXT NOT NULL DEFAULT '',
+                DefaultProviderId TEXT NULL,
+                DefaultModel TEXT NULL,
+                AttachClipboard INTEGER NOT NULL DEFAULT 0,
+                IsBuiltIn INTEGER NOT NULL DEFAULT 0,
+                SortOrder INTEGER NOT NULL DEFAULT 100,
+                UpdatedAtUtc INTEGER NOT NULL
+            );
+
+            UPDATE ProviderConfigs SET Protocol = 'anthropic' WHERE ProviderId = 'anthropic' AND Protocol = 'openai';
+            UPDATE ProviderConfigs SET Protocol = 'gemini' WHERE ProviderId = 'gemini' AND Protocol = 'openai';
+            """);
 
         var hasTrigramFts = TryCreateFts5(connection, "trigram") || TryCreateFts5(connection, "unicode61");
 
@@ -107,6 +135,7 @@ internal static class SqliteSchemaInitializer
         }
 
         SeedDefaultProviders(connection);
+        SeedDefaultPromptTemplates(connection);
         return hasTrigramFts;
     }
 
@@ -140,17 +169,41 @@ internal static class SqliteSchemaInitializer
             using var cmd = connection.CreateCommand();
             cmd.CommandText = """
                 INSERT OR IGNORE INTO ProviderConfigs
-                    (ProviderId, DisplayName, Enabled, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
+                    (ProviderId, DisplayName, Enabled, Protocol, Alias, CustomHeadersJson, IsCustom, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
                 VALUES
-                    ($id, $displayName, $enabled, $baseUrl, $defaultModel, $presets, NULL, NULL, $updated);
+                    ($id, $displayName, $enabled, $protocol, NULL, NULL, 0, $baseUrl, $defaultModel, $presets, NULL, NULL, $updated);
                 """;
             cmd.Parameters.AddWithValue("$id", cfg.ProviderId);
             cmd.Parameters.AddWithValue("$displayName", cfg.DisplayName);
             cmd.Parameters.AddWithValue("$enabled", cfg.Enabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$protocol", cfg.Protocol);
             cmd.Parameters.AddWithValue("$baseUrl", cfg.BaseUrl);
             cmd.Parameters.AddWithValue("$defaultModel", cfg.DefaultModel);
             cmd.Parameters.AddWithValue("$presets", JsonSerializer.Serialize(cfg.PresetModels, CoreJsonContext.Default.ListString));
             cmd.Parameters.AddWithValue("$updated", cfg.UpdatedAtUtc);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private static void SeedDefaultPromptTemplates(SqliteConnection connection)
+    {
+        foreach (var tmpl in PromptTemplate.CreateBuiltInDefaults())
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT OR IGNORE INTO PromptTemplates
+                    (Id, Command, Title, Subtitle, SystemPrompt, DefaultProviderId, DefaultModel, AttachClipboard, IsBuiltIn, SortOrder, UpdatedAtUtc)
+                VALUES
+                    ($id, $command, $title, $subtitle, $sysPrompt, NULL, NULL, $attachClip, 1, $sortOrder, $updated);
+                """;
+            cmd.Parameters.AddWithValue("$id", tmpl.Id);
+            cmd.Parameters.AddWithValue("$command", tmpl.Command);
+            cmd.Parameters.AddWithValue("$title", tmpl.Title);
+            cmd.Parameters.AddWithValue("$subtitle", tmpl.Subtitle);
+            cmd.Parameters.AddWithValue("$sysPrompt", tmpl.SystemPrompt);
+            cmd.Parameters.AddWithValue("$attachClip", tmpl.AttachClipboard ? 1 : 0);
+            cmd.Parameters.AddWithValue("$sortOrder", tmpl.SortOrder);
+            cmd.Parameters.AddWithValue("$updated", tmpl.UpdatedAtUtc);
             cmd.ExecuteNonQuery();
         }
     }

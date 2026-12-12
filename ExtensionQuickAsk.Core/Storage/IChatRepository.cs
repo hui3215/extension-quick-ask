@@ -18,6 +18,17 @@ public interface IChatRepository : IDisposable
 
     void SaveProviderConfig(ProviderConfig config);
 
+    bool DeleteCustomProvider(string providerId);
+
+    // Prompt templates
+    IReadOnlyList<PromptTemplate> GetAllPromptTemplates();
+
+    void SavePromptTemplate(PromptTemplate promptTemplate);
+
+    bool DeletePromptTemplate(string templateId);
+
+    void ResetBuiltInPromptTemplates();
+
     // Sessions
     ChatSession CreateSession(ChatSession session);
 
@@ -67,7 +78,11 @@ public interface IChatRepository : IDisposable
         string? errorMessage,
         long elapsedMs,
         long updatedAtUtc,
-        string? sessionPreview = null);
+        string? sessionPreview = null,
+        int? inputTokens = null,
+        int? outputTokens = null,
+        int? cachedTokens = null,
+        string? attachmentsJson = null);
 
     void DeleteMessage(long messageId, string sessionId);
 

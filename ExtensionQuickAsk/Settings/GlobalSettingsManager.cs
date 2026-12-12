@@ -19,8 +19,11 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly TextSetting _maxRenderedTurns;
     private readonly TextSetting _streamThrottleMs;
     private readonly ToggleSetting _enableDesktopNotifications;
+    private readonly ChoiceSetSetting _notificationMode;
+    private readonly ToggleSetting _silentDesktopNotifications;
     private readonly ToggleSetting _hideAfterCopy;
     private readonly ToggleSetting _collapseReasoningWhenDone;
+    private readonly ChoiceSetSetting _mermaidRenderMode;
 
     public GlobalSettingsManager()
     {
@@ -111,6 +114,25 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             "关闭命令面板后，后台生成完成或出错时弹出 Windows 桌面通知提醒",
             true);
 
+        _notificationMode = new ChoiceSetSetting(
+            Namespaced("notificationMode"),
+            "桌面通知触发策略",
+            "控制后台任务在何种状态下发送 Windows 桌面通知",
+            [
+                new ChoiceSetSetting.Choice("完成与异常均通知", "all"),
+                new ChoiceSetSetting.Choice("仅请求异常时通知", "errorsOnly"),
+                new ChoiceSetSetting.Choice("静音/关闭所有后台通知", "muted"),
+            ])
+        {
+            Value = "all",
+        };
+
+        _silentDesktopNotifications = new ToggleSetting(
+            Namespaced("silentDesktopNotifications"),
+            "桌面通知静音弹出",
+            "仅显示视觉通知卡片，不播放 Windows 提示音",
+            false);
+
         _hideAfterCopy = new ToggleSetting(
             Namespaced("hideAfterCopy"),
             "复制回复/代码块后自动隐藏面板",
@@ -123,6 +145,20 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             "正文开始输出或完成后自动将思考过程折叠为单行摘要，按 Ctrl+Shift+T 可随时展开/收起",
             true);
 
+        _mermaidRenderMode = new ChoiceSetSetting(
+            Namespaced("mermaidRenderMode"),
+            "Mermaid 图表渲染隐私策略",
+            "默认仅使用本地离线 WebView2 渲染，绝不将图表源码发送到任何第三方公网服务器",
+            [
+                new ChoiceSetSetting.Choice("仅本地离线渲染（推荐 · 零外发）", "localOnly"),
+                new ChoiceSetSetting.Choice("本地优先，失败时允许在线回退", "localWithOnlineFallback"),
+                new ChoiceSetSetting.Choice("仅在线渲染（kroki.io / mermaid.ink）", "onlineOnly"),
+                new ChoiceSetSetting.Choice("关闭图表渲染（仅保留源码块）", "off"),
+            ])
+        {
+            Value = "localOnly",
+        };
+
         Settings.Add(_defaultProvider);
         Settings.Add(_defaultSystemPrompt);
         Settings.Add(_temperature);
@@ -132,8 +168,11 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_maxRenderedTurns);
         Settings.Add(_streamThrottleMs);
         Settings.Add(_enableDesktopNotifications);
+        Settings.Add(_notificationMode);
+        Settings.Add(_silentDesktopNotifications);
         Settings.Add(_hideAfterCopy);
         Settings.Add(_collapseReasoningWhenDone);
+        Settings.Add(_mermaidRenderMode);
 
         LoadSettings();
         Settings.SettingsChanged += (_, _) =>
@@ -147,7 +186,9 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
     public void SetDefaultProvider(string providerId)
     {
-        var normalized = AiProviderMetadata.ParseProviderId(providerId).ToProviderId();
+        var normalized = AiProviderMetadata.IsBuiltInProviderId(providerId)
+            ? providerId.Trim().ToLowerInvariant()
+            : providerId.Trim();
         _defaultProvider.Value = normalized;
         SaveSettings();
         Changed?.Invoke();
@@ -157,7 +198,9 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     {
         var providerId = string.IsNullOrWhiteSpace(_defaultProvider.Value)
             ? AiProviderMetadata.OpenAiId
-            : AiProviderMetadata.ParseProviderId(_defaultProvider.Value).ToProviderId();
+            : (AiProviderMetadata.IsBuiltInProviderId(_defaultProvider.Value)
+                ? _defaultProvider.Value.Trim().ToLowerInvariant()
+                : _defaultProvider.Value.Trim());
 
         var temperature = double.TryParse(_temperature.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedTemp)
             ? Math.Clamp(parsedTemp, 0.0, 2.0)
@@ -179,6 +222,21 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             ? Math.Clamp(parsedThrottle, 50, 300)
             : GlobalChatSettings.Default.StreamThrottleMs;
 
+        var notifMode = _notificationMode.Value switch
+        {
+            "errorsOnly" => DesktopNotificationMode.ErrorsOnly,
+            "muted" => DesktopNotificationMode.Muted,
+            _ => _enableDesktopNotifications.Value ? DesktopNotificationMode.All : DesktopNotificationMode.Muted,
+        };
+
+        var mermaidMode = _mermaidRenderMode.Value switch
+        {
+            "off" => MermaidRenderMode.Off,
+            "localWithOnlineFallback" => MermaidRenderMode.LocalWithOnlineFallback,
+            "onlineOnly" => MermaidRenderMode.OnlineOnly,
+            _ => MermaidRenderMode.LocalOnly,
+        };
+
         return new GlobalChatSettings
         {
             DefaultProviderId = providerId,
@@ -189,9 +247,12 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             MaxContextTurns = maxContextTurns,
             MaxRenderedTurns = maxRenderedTurns,
             StreamThrottleMs = throttleMs,
-            EnableDesktopNotifications = _enableDesktopNotifications.Value,
+            EnableDesktopNotifications = _enableDesktopNotifications.Value && notifMode != DesktopNotificationMode.Muted,
+            NotificationMode = notifMode,
+            SilentDesktopNotifications = _silentDesktopNotifications.Value,
             HideAfterCopy = _hideAfterCopy.Value,
             CollapseReasoningWhenDone = _collapseReasoningWhenDone.Value,
+            MermaidRenderMode = mermaidMode,
         };
     }
 

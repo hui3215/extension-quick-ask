@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*', '0.*' ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore ExtensionQuickAsk.sln -p:Platform=x64
+
+      - name: Build Debug (x64)
+        run: dotnet build ExtensionQuickAsk.sln -c Debug -p:Platform=x64 --no-restore
+
+      - name: Run Unit Tests
+        run: dotnet test ExtensionQuickAsk.Tests\ExtensionQuickAsk.Tests.csproj -c Debug -p:Platform=x64 --no-build --verbosity normal
+
+      - name: Build Release (x64 with Trimming & AOT Analyzers)
+        run: dotnet build ExtensionQuickAsk.sln -c Release -p:Platform=x64 --no-restore
+
+      - name: Build Release (ARM64 with Trimming & AOT Analyzers)
+        run: dotnet build ExtensionQuickAsk.sln -c Release -p:Platform=ARM64

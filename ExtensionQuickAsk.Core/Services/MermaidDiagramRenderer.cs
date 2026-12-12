@@ -1,8 +1,8 @@
 using System.Collections.Concurrent;
-using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Providers;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -23,16 +23,22 @@ public sealed class MermaidDiagramRenderer
 {
     private readonly string _cacheDirectory;
     private readonly Func<GlobalChatSettings, HttpClient>? _httpClientFactory;
+    private readonly Func<string, bool, CancellationToken, Task<byte[]?>>? _localRenderer;
+    private readonly Func<bool> _isDarkThemeDetector;
     private readonly ConcurrentDictionary<string, MermaidCacheEntry> _entries = new(StringComparer.Ordinal);
 
     public MermaidDiagramRenderer(
         string? cacheDirectory = null,
-        Func<GlobalChatSettings, HttpClient>? httpClientFactory = null)
+        Func<GlobalChatSettings, HttpClient>? httpClientFactory = null,
+        Func<string, bool, CancellationToken, Task<byte[]?>>? localRenderer = null,
+        Func<bool>? isDarkThemeDetector = null)
     {
         _cacheDirectory = string.IsNullOrWhiteSpace(cacheDirectory)
             ? Path.Combine(Path.GetTempPath(), "ExtensionQuickAsk_MermaidCache")
             : cacheDirectory;
         _httpClientFactory = httpClientFactory;
+        _localRenderer = localRenderer;
+        _isDarkThemeDetector = isDarkThemeDetector ?? (() => true);
         Directory.CreateDirectory(_cacheDirectory);
     }
 
@@ -42,35 +48,41 @@ public sealed class MermaidDiagramRenderer
 
     public MermaidCacheEntry GetOrQueueRender(string mermaidCode, GlobalChatSettings settings)
     {
+        if (settings.MermaidRenderMode == MermaidRenderMode.Off)
+        {
+            return new MermaidCacheEntry(MermaidRenderState.NotRequested, null, null);
+        }
+
         var normalized = NormalizeMermaid(mermaidCode);
         if (string.IsNullOrWhiteSpace(normalized))
         {
             return new MermaidCacheEntry(MermaidRenderState.Failed, null, "Mermaid 内容为空");
         }
 
-        var hash = ComputeHash(normalized);
-        var cachedPath = Path.Combine(_cacheDirectory, $"{hash}.png");
+        var isDark = _isDarkThemeDetector();
+        var cacheKey = ComputeCacheKey(normalized, isDark, settings.MermaidRenderMode);
+        var cachedPath = Path.Combine(_cacheDirectory, $"{cacheKey}.png");
 
         if (File.Exists(cachedPath) && new FileInfo(cachedPath).Length > 100)
         {
             var ready = new MermaidCacheEntry(MermaidRenderState.Ready, cachedPath, null);
-            _entries[hash] = ready;
+            _entries[cacheKey] = ready;
             return ready;
         }
 
-        if (_entries.TryGetValue(hash, out var existing) &&
+        if (_entries.TryGetValue(cacheKey, out var existing) &&
             existing.State is MermaidRenderState.Rendering or MermaidRenderState.Ready or MermaidRenderState.Failed)
         {
             return existing;
         }
 
         var rendering = new MermaidCacheEntry(MermaidRenderState.Rendering, null, null);
-        if (_entries.TryAdd(hash, rendering))
+        if (_entries.TryAdd(cacheKey, rendering))
         {
-            _ = Task.Run(() => RenderAndCacheAsync(hash, normalized, cachedPath, settings));
+            _ = Task.Run(() => RenderAndCacheAsync(cacheKey, normalized, cachedPath, isDark, settings));
         }
 
-        return _entries.GetValueOrDefault(hash, rendering);
+        return _entries.GetValueOrDefault(cacheKey, rendering);
     }
 
     public async Task<MermaidCacheEntry> RenderAndCacheAsync(
@@ -78,16 +90,23 @@ public sealed class MermaidDiagramRenderer
         GlobalChatSettings settings,
         CancellationToken cancellationToken = default)
     {
+        if (settings.MermaidRenderMode == MermaidRenderMode.Off)
+        {
+            return new MermaidCacheEntry(MermaidRenderState.NotRequested, null, null);
+        }
+
         var normalized = NormalizeMermaid(mermaidCode);
-        var hash = ComputeHash(normalized);
-        var cachedPath = Path.Combine(_cacheDirectory, $"{hash}.png");
-        return await RenderAndCacheAsync(hash, normalized, cachedPath, settings, cancellationToken).ConfigureAwait(false);
+        var isDark = _isDarkThemeDetector();
+        var cacheKey = ComputeCacheKey(normalized, isDark, settings.MermaidRenderMode);
+        var cachedPath = Path.Combine(_cacheDirectory, $"{cacheKey}.png");
+        return await RenderAndCacheAsync(cacheKey, normalized, cachedPath, isDark, settings, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<MermaidCacheEntry> RenderAndCacheAsync(
-        string hash,
+        string cacheKey,
         string mermaidCode,
         string targetPath,
+        bool isDark,
         GlobalChatSettings settings,
         CancellationToken cancellationToken = default)
     {
@@ -96,12 +115,31 @@ public sealed class MermaidDiagramRenderer
             if (File.Exists(targetPath) && new FileInfo(targetPath).Length > 100)
             {
                 var hit = new MermaidCacheEntry(MermaidRenderState.Ready, targetPath, null);
-                _entries[hash] = hit;
+                _entries[cacheKey] = hit;
                 return hit;
             }
 
-            var pngBytes = await TryRenderViaKrokiAsync(mermaidCode, settings, cancellationToken).ConfigureAwait(false)
-                ?? await TryRenderViaMermaidInkAsync(mermaidCode, settings, cancellationToken).ConfigureAwait(false);
+            byte[]? pngBytes = null;
+            var mode = settings.MermaidRenderMode;
+
+            if (mode is MermaidRenderMode.LocalOnly or MermaidRenderMode.LocalWithOnlineFallback &&
+                _localRenderer is not null)
+            {
+                try
+                {
+                    pngBytes = await _localRenderer(mermaidCode, isDark, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    pngBytes = null;
+                }
+            }
+
+            if (pngBytes is null && mode is MermaidRenderMode.LocalWithOnlineFallback or MermaidRenderMode.OnlineOnly)
+            {
+                pngBytes = await TryRenderViaKrokiAsync(mermaidCode, settings, cancellationToken).ConfigureAwait(false)
+                    ?? await TryRenderViaMermaidInkAsync(mermaidCode, isDark, settings, cancellationToken).ConfigureAwait(false);
+            }
 
             if (pngBytes is { Length: > 100 } && IsPngHeader(pngBytes))
             {
@@ -111,20 +149,23 @@ public sealed class MermaidDiagramRenderer
                 File.Move(tempFile, targetPath, overwrite: true);
 
                 var ready = new MermaidCacheEntry(MermaidRenderState.Ready, targetPath, null);
-                _entries[hash] = ready;
+                _entries[cacheKey] = ready;
                 DiagramRendered?.Invoke();
                 return ready;
             }
 
-            var failed = new MermaidCacheEntry(MermaidRenderState.Failed, null, "未能生成有效的 Mermaid PNG 图像");
-            _entries[hash] = failed;
+            var errMsg = mode == MermaidRenderMode.LocalOnly
+                ? "离线渲染未返回有效图像（已严格拦截外网请求）"
+                : "未能生成有效的 Mermaid PNG 图像";
+            var failed = new MermaidCacheEntry(MermaidRenderState.Failed, null, errMsg);
+            _entries[cacheKey] = failed;
             DiagramRendered?.Invoke();
             return failed;
         }
         catch (Exception ex)
         {
             var failed = new MermaidCacheEntry(MermaidRenderState.Failed, null, ex.Message);
-            _entries[hash] = failed;
+            _entries[cacheKey] = failed;
             DiagramRendered?.Invoke();
             return failed;
         }
@@ -132,7 +173,7 @@ public sealed class MermaidDiagramRenderer
 
     private async Task<byte[]?> TryRenderViaKrokiAsync(string mermaidCode, GlobalChatSettings settings, CancellationToken cancellationToken)
     {
-        var client = CreateClient(settings, out var shouldDispose);
+        var client = GetHttpClient(settings);
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -159,18 +200,15 @@ public sealed class MermaidDiagramRenderer
         {
             return null;
         }
-        finally
-        {
-            if (shouldDispose)
-            {
-                client.Dispose();
-            }
-        }
     }
 
-    private async Task<byte[]?> TryRenderViaMermaidInkAsync(string mermaidCode, GlobalChatSettings settings, CancellationToken cancellationToken)
+    private async Task<byte[]?> TryRenderViaMermaidInkAsync(
+        string mermaidCode,
+        bool isDark,
+        GlobalChatSettings settings,
+        CancellationToken cancellationToken)
     {
-        var client = CreateClient(settings, out var shouldDispose);
+        var client = GetHttpClient(settings);
         try
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -181,7 +219,8 @@ public sealed class MermaidDiagramRenderer
                 .Replace('/', '_')
                 .TrimEnd('=');
 
-            var url = $"https://mermaid.ink/img/{encoded}?type=png&theme=dark";
+            var themeParam = isDark ? "dark" : "default";
+            var url = $"https://mermaid.ink/img/{encoded}?type=png&theme={themeParam}";
             using var resp = await client.GetAsync(url, cts.Token).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
             {
@@ -194,46 +233,23 @@ public sealed class MermaidDiagramRenderer
         {
             return null;
         }
-        finally
-        {
-            if (shouldDispose)
-            {
-                client.Dispose();
-            }
-        }
     }
 
-    private HttpClient CreateClient(GlobalChatSettings settings, out bool shouldDispose)
-    {
-        if (_httpClientFactory is not null)
-        {
-            shouldDispose = false;
-            return _httpClientFactory(settings);
-        }
-
-        shouldDispose = true;
-        var handler = new SocketsHttpHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
-            ConnectTimeout = TimeSpan.FromSeconds(8),
-        };
-        if (!string.IsNullOrWhiteSpace(settings.HttpProxy) &&
-            Uri.TryCreate(settings.HttpProxy.Trim(), UriKind.Absolute, out var proxyUri))
-        {
-            handler.Proxy = new WebProxy(proxyUri);
-            handler.UseProxy = true;
-        }
-
-        return new HttpClient(handler, disposeHandler: true);
-    }
+    private HttpClient GetHttpClient(GlobalChatSettings settings) =>
+        _httpClientFactory is not null
+            ? _httpClientFactory(settings)
+            : AiProviderBase.GetPooledHttpClient(settings);
 
     private static string NormalizeMermaid(string code) =>
         code.Replace("\r\n", "\n", StringComparison.Ordinal).Trim();
 
-    private static string ComputeHash(string text)
+    private static string ComputeCacheKey(string text, bool isDark, MermaidRenderMode mode)
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text));
-        return Convert.ToHexString(bytes)[..24].ToLowerInvariant();
+        var hash = Convert.ToHexString(bytes)[..24].ToLowerInvariant();
+        var theme = isDark ? "dark" : "light";
+        var scope = mode == MermaidRenderMode.OnlineOnly ? "net" : "loc";
+        return $"{hash}_{theme}_{scope}";
     }
 
     private static bool IsPngHeader(byte[] bytes) =>

@@ -66,4 +66,42 @@ public sealed class QuickPromptParserTests
         var parsed = QuickPromptParser.Parse(input);
         Assert.True(parsed.IsIncompleteTrigger);
     }
+
+    [Fact]
+    public void Parse_WithCustomTemplatesAndCustomProviderAliases_ResolvesBindingsAndOverrides()
+    {
+        var templates = new List<PromptTemplate>
+        {
+            new()
+            {
+                Id = "custom.pr",
+                Command = "/pr",
+                Title = "PR 评审",
+                SystemPrompt = "请按安全、性能、可读性三栏评审以下代码变更。",
+                DefaultProviderId = "custom.openrouter",
+                DefaultModel = "anthropic/claude-sonnet-4",
+                AttachClipboard = true,
+            },
+        };
+
+        var customOllama = ProviderConfig.CreateFromCustomPreset(ProviderConfig.CustomPresets.First(p => p.PresetId == "ollama"));
+        var customOr = ProviderConfig.CreateFromCustomPreset(ProviderConfig.CustomPresets.First(p => p.PresetId == "openrouter"));
+        customOr.ProviderId = "custom.openrouter";
+        var providers = new List<ProviderConfig> { customOllama, customOr };
+
+        // Template default provider & model binding applies when no @alias is specified
+        var bound = QuickPromptParser.Parse("/pr 检查这段 diff", templates, providers);
+        Assert.Equal("/pr", bound.PresetKey);
+        Assert.Equal("custom.openrouter", bound.ProviderIdOverride);
+        Assert.Equal("anthropic/claude-sonnet-4", bound.ModelIdOverride);
+        Assert.True(bound.ForceAttachClipboard);
+        Assert.Equal("检查这段 diff", bound.CleanPrompt);
+
+        // Explicit custom @ollama alias overrides template's bound provider & clears incompatible bound model
+        var overridden = QuickPromptParser.Parse("@ollama /pr 本地检查", templates, providers);
+        Assert.Equal(customOllama.ProviderId, overridden.ProviderIdOverride);
+        Assert.Null(overridden.ModelIdOverride);
+        Assert.Equal("/pr", overridden.PresetKey);
+        Assert.Equal("本地检查", overridden.CleanPrompt);
+    }
 }

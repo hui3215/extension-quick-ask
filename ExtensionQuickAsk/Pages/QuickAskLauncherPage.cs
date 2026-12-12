@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Services;
@@ -23,7 +25,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         Name = "快速提问";
         Title = "快速提问 · AI Chat";
         Icon = IconCatalog.QuickAsk;
-        PlaceholderText = "输入问题回车即问 · Tab 补全 /tr /fix @ds · Ctrl+Enter 带剪贴板 · Ctrl+L 多行/附件";
+        PlaceholderText = "输入问题回车即问 · Tab 补全 /指令 与 @服务商 · Ctrl+Enter 附剪贴板 · Ctrl+L 多行/附件";
         ShowDetails = true;
 
         _filters = new QuickAskProviderFilters(_services);
@@ -45,15 +47,17 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         _services.TaskManager.MarkSessionDismissed();
 
         var global = _services.SettingsManager.GetSnapshot();
+        var allProviders = _services.Repository.GetAllProviderConfigs();
+        var allTemplates = _services.Repository.GetAllPromptTemplates();
         var rawQuery = SearchText?.Trim() ?? string.Empty;
         var clip = ClipboardInspectionService.InspectCachedMetadata();
 
         if (string.IsNullOrWhiteSpace(rawQuery))
         {
-            return BuildEmptyDashboardItems(global, clip);
+            return BuildEmptyDashboardItems(global, allProviders, allTemplates, clip);
         }
 
-        return BuildActivePromptItems(rawQuery, global, clip);
+        return BuildActivePromptItems(rawQuery, global, allProviders, allTemplates, clip);
     }
 
     public void Dispose()
@@ -67,7 +71,11 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         _services.TaskManager.SessionUpdated -= OnSessionUpdated;
     }
 
-    private IListItem[] BuildEmptyDashboardItems(GlobalChatSettings global, ClipboardSnapshot clip)
+    private IListItem[] BuildEmptyDashboardItems(
+        GlobalChatSettings global,
+        IReadOnlyList<ProviderConfig> allProviders,
+        IReadOnlyList<PromptTemplate> allTemplates,
+        ClipboardSnapshot clip)
     {
         var items = new List<IListItem>();
         var targetCfg = ResolveTargetProviderConfig(providerOverride: null, global);
@@ -78,6 +86,53 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         });
         var multilinePage = new QuickAskPage(_services);
         var providerConfigPage = new ProviderConfigListPage(_services);
+        var templatesPage = new PromptTemplatesListPage(_services);
+
+        // 0. Zero-config onboarding when no provider has a key and no local Ollama/localhost is configured
+        var hasReadyProvider = allProviders.Any(c => c.Enabled && (c.HasApiKey || IsLocalBaseUrl(c.BaseUrl)));
+        if (!hasReadyProvider)
+        {
+            items.Add(new ListItem(providerConfigPage)
+            {
+                Section = "快速上手",
+                Title = "第一步：配置 AI 服务商 API Key",
+                Subtitle = "支持 OpenAI / Claude / DeepSeek / Gemini / 智谱 GLM 及任意兼容网关（DPAPI 加密）",
+                Icon = IconCatalog.ProviderConfig,
+                Tags =
+                [
+                    new Tag("未配置密钥")
+                    {
+                        Foreground = IconCatalog.PausedColor,
+                        Background = IconCatalog.PausedBackground,
+                    },
+                ],
+                Details = new Details
+                {
+                    Title = "欢迎使用 AI Chat（QuickAsk）",
+                    Body = "检测到尚未配置任何云端 API Key 或本地模型服务。\n\n- 按 `Enter` 前往配置 OpenAI / Claude / DeepSeek / Gemini / 智谱 GLM 密钥\n- 或选择下方**「一键探测本地 Ollama」**免密钥接入本机离线大模型",
+                    Size = ContentSize.Small,
+                },
+            });
+
+            items.Add(new ListItem(new AnonymousCommand(RunDetectLocalOllama)
+            {
+                Name = "一键探测并接入本地 Ollama",
+                Icon = IconCatalog.TestConnection,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Section = "快速上手",
+                Title = "一键探测并接入本地 Ollama（免 API Key）",
+                Subtitle = "自动检测 http://localhost:11434/v1 并导入本机已拉取的模型",
+                Icon = IconCatalog.TestConnection,
+                Details = new Details
+                {
+                    Title = "本地私有化模型接入",
+                    Body = "如果您在本机安装了 [Ollama](https://ollama.com)，按 `Enter` 即可 1.5 秒自动探测并导入所有本地模型，无需 API Key，数据 100% 留在本地。",
+                    Size = ContentSize.Small,
+                },
+            });
+        }
 
         // 1. Recent / unread / streaming sessions for 1-keystroke resume
         var recentSessions = _services.Repository.QuerySessions(limit: 20)
@@ -154,8 +209,43 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             }
         }
 
-        // 2. Instant clipboard analysis when clipboard is non-empty
-        if (clip.HasAny)
+        // 2. Smart Clipboard URL detection OR general clipboard analysis
+        if (WebPageContentFetcher.TryExtractSingleHttpUrl(clip.Text, out var clipUrl) && clipUrl is not null)
+        {
+            var urlSummarizePage = ChatSessionPage.CreateForDeferredPrompt(
+                _services,
+                new DeferredPromptRequest(
+                    Prompt: string.Empty,
+                    ProviderId: targetCfg.ProviderId,
+                    Model: targetCfg.DefaultModel,
+                    FetchUrl: clipUrl.AbsoluteUri));
+
+            var shortUrl = IconCatalog.FormatShortTitle($"{clipUrl.Host}{clipUrl.AbsolutePath}", 34);
+            items.Add(new ListItem(urlSummarizePage)
+            {
+                Section = "剪贴板网页",
+                Title = $"抓取网页并总结：{shortUrl}",
+                Subtitle = $"使用 {targetCfg.GetShortDisplayTag()} · {targetCfg.DefaultModel} 抓取正文并提炼要点",
+                Icon = IconCatalog.Clipboard,
+                Tags =
+                [
+                    new Tag("网页抓取")
+                    {
+                        Foreground = IconCatalog.StreamingColor,
+                        Background = IconCatalog.StreamingBackground,
+                    },
+                    IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel),
+                ],
+                Details = new Details
+                {
+                    Title = "剪贴板链接已识别",
+                    HeroImage = IconCatalog.GetProviderIcon(targetCfg.ProviderId),
+                    Body = $"检测到剪贴板包含网页链接：\n\n`{clipUrl.AbsoluteUri}`\n\n按 `Enter` 自动抓取正文并总结；也可直接在上方输入具体问题（如“提炼 API 变更点”）。",
+                    Size = ContentSize.Small,
+                },
+            });
+        }
+        else if (clip.HasAny)
         {
             var clipChatPage = ChatSessionPage.CreateForDeferredPrompt(
                 _services,
@@ -169,7 +259,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             {
                 Section = "剪贴板",
                 Title = $"一键分析当前剪贴板（{clip.FormatSummary()}）",
-                Subtitle = $"使用 {AiProviderMetadata.GetShortTagName(targetCfg.ProviderId)} · {targetCfg.DefaultModel}",
+                Subtitle = $"使用 {targetCfg.GetShortDisplayTag()} · {targetCfg.DefaultModel}",
                 Icon = IconCatalog.Clipboard,
                 Tags = [IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel)],
                 Details = new Details
@@ -205,46 +295,70 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             });
         }
 
-        // 3. Slash & @provider templates with Tab TextToSuggest autocomplete
-        foreach (var tmpl in QuickPromptParser.Templates)
+        // 3. Dynamic Slash templates from SQLite with Tab TextToSuggest autocomplete
+        foreach (var tmpl in allTemplates)
         {
+            var tmplPrefix = tmpl.NormalizedCommandWithSpace;
+            var tmplProviderCfg = !string.IsNullOrWhiteSpace(tmpl.DefaultProviderId)
+                ? _services.Repository.GetProviderConfig(tmpl.DefaultProviderId)
+                : targetCfg;
+            var tmplModel = !string.IsNullOrWhiteSpace(tmpl.DefaultModel)
+                ? tmpl.DefaultModel
+                : tmplProviderCfg.DefaultModel;
+
             var tmplDetails = new Details
             {
-                Title = $"{tmpl.Prefix.Trim()} · {tmpl.Title}",
-                HeroImage = IconCatalog.GetProviderIcon(targetCfg.ProviderId),
-                Body = tmpl.AttachClipboardByDefault
-                    ? $"按 `Tab` 补全 `{tmpl.Prefix}` 后继续输入指令，提交时将自动附带当前剪贴板。\n\n{clip.FormatPreviewMarkdown(220)}"
-                    : $"按 `Tab` 补全 `{tmpl.Prefix}` 后直接输入问题，回车即按该角色预设流式回答。\n\n> **角色预设**：{tmpl.SystemPrompt}",
+                Title = $"{tmpl.Command} · {tmpl.Title}",
+                HeroImage = IconCatalog.GetProviderIcon(tmplProviderCfg.ProviderId),
+                Body = tmpl.AttachClipboard
+                    ? $"按 `Tab` 补全 `{tmplPrefix}` 后继续输入指令，提交时将自动附带当前剪贴板。\n\n{clip.FormatPreviewMarkdown(220)}"
+                    : $"按 `Tab` 补全 `{tmplPrefix}` 后直接输入问题，回车即按该角色预设流式回答。\n\n> **角色预设**：{tmpl.SystemPrompt}",
                 Size = ContentSize.Small,
             };
 
-            ICommand tmplCommand = tmpl.AttachClipboardByDefault && clip.HasAny
+            ICommand tmplCommand = tmpl.AttachClipboard && clip.HasAny
                 ? ChatSessionPage.CreateForDeferredPrompt(
                     _services,
                     new DeferredPromptRequest(
                         Prompt: string.Empty,
-                        ProviderId: targetCfg.ProviderId,
-                        Model: targetCfg.DefaultModel,
+                        ProviderId: tmplProviderCfg.ProviderId,
+                        Model: tmplModel,
+                        SystemPrompt: string.IsNullOrWhiteSpace(tmpl.SystemPrompt) ? null : tmpl.SystemPrompt,
                         AttachClipboard: true))
-                : new AnonymousCommand(() => SearchText = tmpl.Prefix)
+                : new AnonymousCommand(() => SearchText = tmplPrefix)
                 {
-                    Name = $"填入 {tmpl.Prefix.Trim()}",
+                    Name = $"填入 {tmpl.Command}",
                     Icon = IconCatalog.TemplateSlash,
                     Result = CommandResult.KeepOpen(),
                 };
 
+            var tmplTags = new List<ITag>();
+            if (!string.IsNullOrWhiteSpace(tmpl.DefaultModel))
+            {
+                tmplTags.Add(IconCatalog.CreateModelTag(tmplProviderCfg.ProviderId, tmplModel));
+            }
+
             items.Add(new ListItem(tmplCommand)
             {
                 Section = "快捷模板（按 Tab 补全）",
-                Title = $"{tmpl.Prefix.Trim()}  {tmpl.Title}",
+                Title = $"{tmpl.Command}  {tmpl.Title}",
                 Subtitle = tmpl.Subtitle,
-                Icon = tmpl.AttachClipboardByDefault ? IconCatalog.Clipboard : IconCatalog.TemplateSlash,
-                TextToSuggest = tmpl.Prefix,
+                Icon = tmpl.AttachClipboard ? IconCatalog.Clipboard : IconCatalog.TemplateSlash,
+                Tags = [.. tmplTags],
+                TextToSuggest = tmplPrefix,
                 Details = tmplDetails,
+                MoreCommands =
+                [
+                    new CommandContextItem(templatesPage)
+                    {
+                        Title = "管理自定义快捷模板库",
+                        Icon = IconCatalog.Edit,
+                    },
+                ],
             });
         }
 
-        // 4. Multiline / attachment form & model settings
+        // 4. Multiline / attachment form, template library & model settings
         items.Add(new ListItem(multilinePage)
         {
             Section = "更多输入方式",
@@ -268,6 +382,14 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             ],
         });
 
+        items.Add(new ListItem(templatesPage)
+        {
+            Section = "更多输入方式",
+            Title = "管理快捷提示词模板库",
+            Subtitle = "新增 /pr /sql /commit 等自定义斜杠指令与模型绑定",
+            Icon = IconCatalog.TemplateSlash,
+        });
+
         items.Add(new ListItem(new NewSessionPage(_services))
         {
             Section = "更多输入方式",
@@ -288,36 +410,42 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         return [.. items];
     }
 
-    private IListItem[] BuildActivePromptItems(string rawQuery, GlobalChatSettings global, ClipboardSnapshot clip)
+    private IListItem[] BuildActivePromptItems(
+        string rawQuery,
+        GlobalChatSettings global,
+        IReadOnlyList<ProviderConfig> allProviders,
+        IReadOnlyList<PromptTemplate> allTemplates,
+        ClipboardSnapshot clip)
     {
-        var parsed = QuickPromptParser.Parse(rawQuery);
+        var parsed = QuickPromptParser.Parse(rawQuery, allTemplates, allProviders);
         var items = new List<IListItem>();
 
         // Offer inline Tab completion when user is typing a slash template or @provider prefix
         if (parsed.IsIncompleteTrigger)
         {
             var token = rawQuery.Trim();
-            foreach (var tmpl in QuickPromptParser.Templates)
+            foreach (var tmpl in allTemplates)
             {
-                if (token.StartsWith('/') && tmpl.Prefix.TrimEnd().StartsWith(token, StringComparison.OrdinalIgnoreCase))
+                if (token.StartsWith('/') && tmpl.Command.StartsWith(token, StringComparison.OrdinalIgnoreCase))
                 {
-                    items.Add(new ListItem(new AnonymousCommand(() => SearchText = tmpl.Prefix)
+                    var prefix = tmpl.NormalizedCommandWithSpace;
+                    items.Add(new ListItem(new AnonymousCommand(() => SearchText = prefix)
                     {
-                        Name = $"使用 {tmpl.Prefix.Trim()}",
+                        Name = $"使用 {tmpl.Command}",
                         Icon = IconCatalog.TemplateSlash,
                         Result = CommandResult.KeepOpen(),
                     })
                     {
                         Section = "指令补全（按 Tab 或 Enter）",
-                        Title = $"{tmpl.Prefix.Trim()}  {tmpl.Title}",
+                        Title = $"{tmpl.Command}  {tmpl.Title}",
                         Subtitle = tmpl.Subtitle,
-                        Icon = tmpl.AttachClipboardByDefault ? IconCatalog.Clipboard : IconCatalog.TemplateSlash,
-                        TextToSuggest = tmpl.Prefix,
+                        Icon = tmpl.AttachClipboard ? IconCatalog.Clipboard : IconCatalog.TemplateSlash,
+                        TextToSuggest = prefix,
                     });
                 }
             }
 
-            foreach (var providerHint in QuickPromptParser.ProviderShortcuts)
+            foreach (var providerHint in QuickPromptParser.BuildProviderShortcuts(allProviders))
             {
                 if (token.StartsWith('@') && providerHint.Token.TrimEnd().StartsWith(token, StringComparison.OrdinalIgnoreCase))
                 {
@@ -352,15 +480,19 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         }
 
         var targetCfg = ResolveTargetProviderConfig(parsed.ProviderIdOverride, global);
-        var providerShort = AiProviderMetadata.GetShortTagName(targetCfg.ProviderId);
+        var resolvedModel = !string.IsNullOrWhiteSpace(parsed.ModelIdOverride)
+            ? parsed.ModelIdOverride
+            : targetCfg.DefaultModel;
+        var providerShort = targetCfg.GetShortDisplayTag();
         var attachClipPrimary = parsed.ForceAttachClipboard;
+        var hasClipUrl = WebPageContentFetcher.TryExtractSingleHttpUrl(clip.Text, out var clipUrl) && clipUrl is not null;
 
         var directPage = ChatSessionPage.CreateForDeferredPrompt(
             _services,
             new DeferredPromptRequest(
                 Prompt: promptText,
                 ProviderId: targetCfg.ProviderId,
-                Model: targetCfg.DefaultModel,
+                Model: resolvedModel,
                 SystemPrompt: parsed.SystemPromptOverride,
                 AttachClipboard: attachClipPrimary));
 
@@ -369,9 +501,10 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             new DeferredPromptRequest(
                 Prompt: promptText,
                 ProviderId: targetCfg.ProviderId,
-                Model: targetCfg.DefaultModel,
+                Model: resolvedModel,
                 SystemPrompt: parsed.SystemPromptOverride,
-                AttachClipboard: true));
+                AttachClipboard: !hasClipUrl,
+                FetchUrl: hasClipUrl ? clipUrl!.AbsoluteUri : null));
 
         var multilineWithDraftPage = new QuickAskPage(_services, initialDraftPrompt: promptText);
         var switchModelPage = new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () =>
@@ -389,9 +522,9 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
 
         var primaryTags = new List<ITag>
         {
-            IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel),
+            IconCatalog.CreateModelTag(targetCfg.ProviderId, resolvedModel),
         };
-        if (!targetCfg.HasApiKey)
+        if (!targetCfg.HasApiKey && !IsLocalBaseUrl(targetCfg.BaseUrl))
         {
             primaryTags.Add(new Tag("未配密钥")
             {
@@ -401,12 +534,14 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         }
 
         var primaryMore = new List<IContextItem>();
-        if (clip.HasAny && !attachClipPrimary)
+        if ((clip.HasAny || hasClipUrl) && !attachClipPrimary)
         {
             primaryMore.Add(new CommandContextItem(withClipboardPage)
             {
-                Title = $"结合剪贴板提问（{clip.FormatSummary()}）",
-                Subtitle = "自动附带当前剪贴板文本或截图一起发送",
+                Title = hasClipUrl
+                    ? $"抓取剪贴板网页并结合提问（{clipUrl!.Host}）"
+                    : $"结合剪贴板提问（{clip.FormatSummary()}）",
+                Subtitle = hasClipUrl ? "自动抓取链接正文作为背景参考" : "自动附带当前剪贴板文本或截图一起发送",
                 Icon = IconCatalog.Clipboard,
                 RequestedShortcut = KeyboardShortcuts.SecondaryAction,
             });
@@ -438,22 +573,33 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         {
             Section = "立即提问",
             Title = $"{titlePrefix}{IconCatalog.FormatShortTitle(titlePrompt, 36)}",
-            Subtitle = $"{providerShort} · {targetCfg.DefaultModel}{(attachClipPrimary && clip.HasAny ? $" · 附带 {clip.FormatSummary()}" : string.Empty)}",
+            Subtitle = $"{providerShort} · {resolvedModel}{(attachClipPrimary && clip.HasAny ? $" · 附带 {clip.FormatSummary()}" : string.Empty)}",
             Icon = IconCatalog.GetProviderIcon(targetCfg.ProviderId),
             Tags = [.. primaryTags],
-            Details = BuildPromptPreviewDetails(targetCfg, promptText, parsed, attachClipPrimary ? clip : null),
+            Details = BuildPromptPreviewDetails(targetCfg, resolvedModel, promptText, parsed, attachClipPrimary ? clip : null),
             MoreCommands = [.. primaryMore],
         });
 
-        if (clip.HasAny && !attachClipPrimary)
+        if (hasClipUrl && !attachClipPrimary)
+        {
+            items.Add(new ListItem(withClipboardPage)
+            {
+                Section = "立即提问",
+                Title = $"结合剪贴板网页提问：{IconCatalog.FormatShortTitle(titlePrompt, 26)}",
+                Subtitle = $"抓取 {clipUrl!.Host} 正文 · {providerShort} · {resolvedModel}",
+                Icon = IconCatalog.Clipboard,
+                Details = BuildPromptPreviewDetails(targetCfg, resolvedModel, $"{promptText}\n\n**目标链接**：`{clipUrl.AbsoluteUri}`", parsed, null),
+            });
+        }
+        else if (clip.HasAny && !attachClipPrimary)
         {
             items.Add(new ListItem(withClipboardPage)
             {
                 Section = "立即提问",
                 Title = $"结合剪贴板提问：{IconCatalog.FormatShortTitle(titlePrompt, 28)}",
-                Subtitle = $"附带 {clip.FormatSummary()} · {providerShort} · {targetCfg.DefaultModel}",
+                Subtitle = $"附带 {clip.FormatSummary()} · {providerShort} · {resolvedModel}",
                 Icon = IconCatalog.Clipboard,
-                Details = BuildPromptPreviewDetails(targetCfg, promptText, parsed, clip),
+                Details = BuildPromptPreviewDetails(targetCfg, resolvedModel, promptText, parsed, clip),
                 MoreCommands =
                 [
                     new CommandContextItem(multilineWithDraftPage)
@@ -472,10 +618,68 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             Title = "在多行 / 附件表单中继续编辑",
             Subtitle = "带入当前草稿，添加多行代码、文件或图片附件",
             Icon = IconCatalog.AttachFile,
-            Details = BuildPromptPreviewDetails(targetCfg, promptText, parsed, null),
+            Details = BuildPromptPreviewDetails(targetCfg, resolvedModel, promptText, parsed, null),
         });
 
         return [.. items];
+    }
+
+    private void RunDetectLocalOllama()
+    {
+        var status = new StatusMessage
+        {
+            Message = "正在探测本机 Ollama 服务（http://localhost:11434/v1）…",
+            State = MessageState.Info,
+            Progress = new ProgressState { IsIndeterminate = true },
+        };
+        ExtensionHost.ShowStatus(status, StatusContext.Page);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var preset = ProviderConfig.CustomPresets.First(p => p.PresetId == "ollama");
+                var ollamaCfg = ProviderConfig.CreateFromCustomPreset(preset, "ollama");
+                var provider = _services.ProviderFactory.GetProvider(ollamaCfg);
+                var settings = _services.SettingsManager.GetSnapshot() with { TimeoutSeconds = 5 };
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                var fetchResult = await provider.FetchModelsAsync(ollamaCfg, string.Empty, settings, cts.Token).ConfigureAwait(false);
+                ExtensionHost.HideStatus(status);
+
+                if (fetchResult.Success && fetchResult.Models.Count > 0)
+                {
+                    ollamaCfg.MergeFetchedModels(fetchResult.Models);
+                    ollamaCfg.DefaultModel = fetchResult.Models[0].Id;
+                    _services.Repository.SaveProviderConfig(ollamaCfg);
+                    _services.SettingsManager.SetDefaultProvider(ollamaCfg.ProviderId);
+                    UpdateAccentFromSelection();
+                    RaiseItemsChanged();
+
+                    new ToastStatusMessage(new StatusMessage
+                    {
+                        Message = $"已接入本地 Ollama（共 {fetchResult.Models.Count} 个模型，默认：{ollamaCfg.DefaultModel}）",
+                        State = MessageState.Success,
+                    }).Show();
+                }
+                else
+                {
+                    new ToastStatusMessage(new StatusMessage
+                    {
+                        Message = "未检测到运行中的本地 Ollama（请先启动 Ollama 并拉取至少一个模型）",
+                        State = MessageState.Warning,
+                    }).Show();
+                }
+            }
+            catch
+            {
+                ExtensionHost.HideStatus(status);
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = "未检测到本地 Ollama（http://localhost:11434 未响应）",
+                    State = MessageState.Warning,
+                }).Show();
+            }
+        });
     }
 
     private ProviderConfig ResolveTargetProviderConfig(string? providerOverride, GlobalChatSettings global)
@@ -509,6 +713,18 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         }
     }
 
+    private static bool IsLocalBaseUrl(string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return uri.IsLoopback ||
+               string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static int GetResumePriority(SessionRunStatus status) => status switch
     {
         SessionRunStatus.CompletedUnread => 4,
@@ -519,6 +735,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
 
     private static Details BuildPromptPreviewDetails(
         ProviderConfig cfg,
+        string resolvedModel,
         string promptText,
         ParsedQuickPrompt parsed,
         ClipboardSnapshot? clipboardToAttach)
@@ -541,7 +758,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
 
         var tags = new List<ITag>
         {
-            IconCatalog.CreateModelTag(cfg.ProviderId, cfg.DefaultModel),
+            IconCatalog.CreateModelTag(cfg.ProviderId, resolvedModel),
         };
         if (!string.IsNullOrWhiteSpace(parsed.PresetKey))
         {
@@ -554,7 +771,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
 
         return new Details
         {
-            Title = $"{cfg.DisplayName} · {cfg.DefaultModel}",
+            Title = $"{cfg.DisplayName} · {resolvedModel}",
             HeroImage = IconCatalog.GetProviderIcon(cfg.ProviderId),
             Body = sb.ToString().Trim(),
             Size = ContentSize.Medium,
@@ -625,7 +842,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 new Filter
                 {
                     Id = "default",
-                    Name = $"默认 · {AiProviderMetadata.GetShortTagName(defaultCfg.ProviderId)}",
+                    Name = $"默认 · {defaultCfg.GetShortDisplayTag()}",
                     Icon = IconCatalog.GetProviderIcon(defaultCfg.ProviderId),
                 },
                 new Separator("临时切换服务商"),
@@ -636,7 +853,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 list.Add(new Filter
                 {
                     Id = $"provider:{cfg.ProviderId}",
-                    Name = $"{AiProviderMetadata.GetShortTagName(cfg.ProviderId)} ({IconCatalog.ShortenModelName(cfg.DefaultModel)})",
+                    Name = $"{cfg.GetShortDisplayTag()} ({IconCatalog.ShortenModelName(cfg.DefaultModel)})",
                     Icon = IconCatalog.GetProviderIcon(cfg.ProviderId),
                 });
             }

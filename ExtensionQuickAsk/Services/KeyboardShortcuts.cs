@@ -15,6 +15,12 @@ internal static class KeyboardShortcuts
     public static KeyChord CopyLastCodeBlock { get; } =
         KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.K);
 
+    public static KeyChord PickCodeBlock { get; } =
+        KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.B);
+
+    public static KeyChord CompressContext { get; } =
+        KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.U);
+
     public static KeyChord StopGeneration { get; } =
         KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.S);
 

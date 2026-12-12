@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Text;
@@ -8,6 +9,8 @@ namespace ExtensionQuickAsk.Core.Providers;
 
 public abstract class AiProviderBase : IAiChatProvider
 {
+    private static readonly ConcurrentDictionary<string, HttpClient> PooledClients = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly Func<GlobalChatSettings, HttpClient>? _httpClientFactory;
 
     protected AiProviderBase(Func<GlobalChatSettings, HttpClient>? httpClientFactory = null)
@@ -99,6 +102,40 @@ public abstract class AiProviderBase : IAiChatProvider
         GlobalChatSettings globalSettings,
         CancellationToken cancellationToken);
 
+    public static HttpClient GetPooledHttpClient(GlobalChatSettings settings)
+    {
+        var proxyKey = settings.HttpProxy?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(proxyKey) && !Uri.TryCreate(proxyKey, UriKind.Absolute, out _))
+        {
+            throw new AiProviderException($"HTTP 代理地址格式无效：{settings.HttpProxy}（示例：http://127.0.0.1:7890）。");
+        }
+
+        return PooledClients.GetOrAdd(proxyKey, static key =>
+        {
+            var handler = new SocketsHttpHandler
+            {
+                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+                PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+                EnableMultipleHttp2Connections = true,
+                ConnectTimeout = TimeSpan.FromSeconds(25),
+            };
+
+            if (!string.IsNullOrEmpty(key) && Uri.TryCreate(key, UriKind.Absolute, out var proxyUri))
+            {
+                handler.Proxy = new WebProxy(proxyUri);
+                handler.UseProxy = true;
+            }
+
+            return new HttpClient(handler, disposeHandler: true)
+            {
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+        });
+    }
+
+    internal static int GetPooledClientCountForTesting() => PooledClients.Count;
+
     protected HttpClient CreateHttpClient(GlobalChatSettings settings, out bool shouldDispose)
     {
         if (_httpClientFactory is not null)
@@ -107,32 +144,74 @@ public abstract class AiProviderBase : IAiChatProvider
             return _httpClientFactory(settings);
         }
 
-        shouldDispose = true;
-        var handler = new SocketsHttpHandler
-        {
-            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
-            ConnectTimeout = TimeSpan.FromSeconds(Math.Clamp(settings.TimeoutSeconds, 10, 60)),
-        };
+        shouldDispose = false;
+        return GetPooledHttpClient(settings);
+    }
 
-        if (!string.IsNullOrWhiteSpace(settings.HttpProxy))
+    protected static async Task<HttpResponseMessage> SendWithRetryAsync(
+        HttpClient client,
+        Func<HttpRequestMessage> requestFactory,
+        HttpCompletionOption completionOption,
+        CancellationToken cancellationToken,
+        int maxRetries = 1,
+        int defaultRetryDelayMs = 1200)
+    {
+        for (var attempt = 0; ; attempt++)
         {
-            if (Uri.TryCreate(settings.HttpProxy.Trim(), UriKind.Absolute, out var proxyUri))
+            using var request = requestFactory();
+            HttpResponseMessage? response = null;
+            try
             {
-                handler.Proxy = new WebProxy(proxyUri);
-                handler.UseProxy = true;
+                response = await client.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
+                if (attempt < maxRetries && IsTransientStatusCode(response.StatusCode))
+                {
+                    var delayMs = ResolveRetryDelayMs(response, defaultRetryDelayMs);
+                    response.Dispose();
+                    if (delayMs > 0)
+                    {
+                        await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
+                    }
+
+                    continue;
+                }
+
+                return response;
             }
-            else
+            catch (HttpRequestException) when (attempt < maxRetries && !cancellationToken.IsCancellationRequested)
             {
-                handler.Dispose();
-                throw new AiProviderException($"HTTP 代理地址格式无效：{settings.HttpProxy}（示例：http://127.0.0.1:7890）。");
+                response?.Dispose();
+                if (defaultRetryDelayMs > 0)
+                {
+                    await Task.Delay(Math.Min(defaultRetryDelayMs, 1500), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    private static bool IsTransientStatusCode(HttpStatusCode code) => code is
+        HttpStatusCode.TooManyRequests or
+        HttpStatusCode.BadGateway or
+        HttpStatusCode.ServiceUnavailable or
+        HttpStatusCode.GatewayTimeout;
+
+    private static int ResolveRetryDelayMs(HttpResponseMessage response, int fallbackMs)
+    {
+        var retryAfter = response.Headers.RetryAfter;
+        if (retryAfter?.Delta is TimeSpan delta && delta > TimeSpan.Zero)
+        {
+            return (int)Math.Clamp(delta.TotalMilliseconds, 100, 3000);
+        }
+
+        if (retryAfter?.Date is DateTimeOffset date)
+        {
+            var diff = date - DateTimeOffset.UtcNow;
+            if (diff > TimeSpan.Zero)
+            {
+                return (int)Math.Clamp(diff.TotalMilliseconds, 100, 3000);
             }
         }
 
-        return new HttpClient(handler, disposeHandler: true)
-        {
-            Timeout = Timeout.InfiniteTimeSpan,
-        };
+        return Math.Clamp(fallbackMs, 0, 3000);
     }
 
     protected static CancellationTokenSource CreateTimeoutTokenSource(GlobalChatSettings settings, CancellationToken userToken)
@@ -299,4 +378,29 @@ public abstract class AiProviderBase : IAiChatProvider
 
     protected static StringContent CreateJsonContent(string json) =>
         new(json, Encoding.UTF8, "application/json");
+
+    protected static void ApplyCustomHeaders(HttpRequestMessage request, ProviderConfig config)
+    {
+        if (config.CustomHeaders is not { Count: > 0 })
+        {
+            return;
+        }
+
+        foreach (var (rawKey, rawValue) in config.CustomHeaders)
+        {
+            var key = rawKey?.Trim();
+            var value = rawValue?.Trim();
+            if (string.IsNullOrWhiteSpace(key) ||
+                string.IsNullOrWhiteSpace(value) ||
+                string.Equals(key, "Host", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(key, "Content-Length", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(key, "Content-Type", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            request.Headers.Remove(key);
+            request.Headers.TryAddWithoutValidation(key, value);
+        }
+    }
 }

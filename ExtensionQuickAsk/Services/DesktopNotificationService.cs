@@ -11,8 +11,21 @@ namespace ExtensionQuickAsk.Services;
 
 internal static class DesktopNotificationService
 {
-    public static void NotifyBackgroundCompletion(BackgroundNotificationInfo info)
+    public static void NotifyBackgroundCompletion(BackgroundNotificationInfo info) =>
+        NotifyBackgroundCompletion(info, GlobalChatSettings.Default);
+
+    public static void NotifyBackgroundCompletion(BackgroundNotificationInfo info, GlobalChatSettings settings)
     {
+        if (!settings.EnableDesktopNotifications || settings.NotificationMode == DesktopNotificationMode.Muted)
+        {
+            return;
+        }
+
+        if (settings.NotificationMode == DesktopNotificationMode.ErrorsOnly && info.Status != SessionRunStatus.Error)
+        {
+            return;
+        }
+
         try
         {
             var heading = info.Status == SessionRunStatus.Error
@@ -25,6 +38,7 @@ internal static class DesktopNotificationService
 
             var escapedHeading = SecurityElement.Escape(heading) ?? heading;
             var escapedBody = SecurityElement.Escape(body) ?? body;
+            var audioXml = settings.SilentDesktopNotifications ? "<audio silent=\"true\" />" : string.Empty;
 
             var toastXmlString = $"""
                 <toast>
@@ -34,6 +48,7 @@ internal static class DesktopNotificationService
                             <text>{escapedBody}</text>
                         </binding>
                     </visual>
+                    {audioXml}
                 </toast>
                 """;
 

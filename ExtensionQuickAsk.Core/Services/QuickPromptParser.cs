@@ -7,7 +7,9 @@ public sealed record QuickPromptTemplate(
     string Title,
     string Subtitle,
     string SystemPrompt,
-    bool AttachClipboardByDefault = false);
+    bool AttachClipboardByDefault = false,
+    string? DefaultProviderId = null,
+    string? DefaultModel = null);
 
 public sealed record QuickProviderShortcut(
     string Token,
@@ -22,44 +24,13 @@ public sealed record ParsedQuickPrompt(
     string? PresetTitle,
     string? SystemPromptOverride,
     bool ForceAttachClipboard,
-    bool IsIncompleteTrigger);
+    bool IsIncompleteTrigger,
+    string? ModelIdOverride = null);
 
 public static class QuickPromptParser
 {
     public static readonly IReadOnlyList<QuickPromptTemplate> Templates =
-    [
-        new(
-            Prefix: "/tr ",
-            Title: "中英互译与润色",
-            Subtitle: "自然地道翻译，保留术语与原有 Markdown 结构",
-            SystemPrompt: "你是一名专业技术与商务翻译专家。自动识别输入语言进行自然地道的中英互译，保留专业术语与原有 Markdown 结构，只输出高质量译文与必要注解。"),
-        new(
-            Prefix: "/fix ",
-            Title: "排查报错与修复代码",
-            Subtitle: "定位根因并给出最小化、可直接运行的修复代码",
-            SystemPrompt: "你是一名资深全栈与系统排障工程师。请直接定位错误根因，给出简洁解释与可直接运行的修复代码，避免冗余客套。"),
-        new(
-            Prefix: "/sum ",
-            Title: "结构化要点总结",
-            Subtitle: "结论先行，分层要点提炼核心信息与行动项",
-            SystemPrompt: "请用结论先行、清晰分层要点的方式提炼核心信息，必要时补充对比表格与下一步行动建议。"),
-        new(
-            Prefix: "/code ",
-            Title: "编写高质量代码",
-            Subtitle: "提供可直接运行的精简实现与边界说明",
-            SystemPrompt: "你是一名资深软件架构师。请提供准确、可直接运行的代码实现、关键边界条件说明与最佳实践，保持精炼。"),
-        new(
-            Prefix: "/explain ",
-            Title: "清晰拆解原理",
-            Subtitle: "由浅入深解释概念、机制与常见误区",
-            SystemPrompt: "请由浅入深、结构清晰地解释核心原理与底层机制，结合简短示例说明常见误区。"),
-        new(
-            Prefix: "/clip ",
-            Title: "结合剪贴板内容提问",
-            Subtitle: "自动附加当前剪贴板文本或截图一起分析",
-            SystemPrompt: string.Empty,
-            AttachClipboardByDefault: true),
-    ];
+        PromptTemplate.CreateBuiltInDefaults().Select(ToQuickTemplate).ToList();
 
     public static readonly IReadOnlyList<QuickProviderShortcut> ProviderShortcuts =
     [
@@ -72,21 +43,6 @@ public static class QuickPromptParser
         new("@glm ", AiProviderMetadata.ZhipuId, "智谱 GLM"),
     ];
 
-    private static readonly Dictionary<string, QuickPromptTemplate> PrefixMap = BuildPrefixMap();
-
-    private static readonly Dictionary<string, string> ProviderTokenMap = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["@openai"] = AiProviderMetadata.OpenAiId,
-        ["@gpt"] = AiProviderMetadata.OpenAiId,
-        ["@claude"] = AiProviderMetadata.AnthropicId,
-        ["@anthropic"] = AiProviderMetadata.AnthropicId,
-        ["@ds"] = AiProviderMetadata.DeepSeekId,
-        ["@deepseek"] = AiProviderMetadata.DeepSeekId,
-        ["@gemini"] = AiProviderMetadata.GeminiId,
-        ["@glm"] = AiProviderMetadata.ZhipuId,
-        ["@zhipu"] = AiProviderMetadata.ZhipuId,
-    };
-
     private static readonly HashSet<string> PassThroughTokens = new(StringComparer.OrdinalIgnoreCase)
     {
         "ai",
@@ -95,7 +51,48 @@ public static class QuickPromptParser
         "？",
     };
 
-    public static ParsedQuickPrompt Parse(string? rawInput)
+    public static QuickPromptTemplate ToQuickTemplate(PromptTemplate t) => new(
+        Prefix: t.NormalizedCommandWithSpace,
+        Title: t.Title,
+        Subtitle: t.Subtitle,
+        SystemPrompt: t.SystemPrompt,
+        AttachClipboardByDefault: t.AttachClipboard,
+        DefaultProviderId: t.DefaultProviderId,
+        DefaultModel: t.DefaultModel);
+
+    public static IReadOnlyList<QuickProviderShortcut> BuildProviderShortcuts(IReadOnlyList<ProviderConfig>? providers)
+    {
+        var list = new List<QuickProviderShortcut>(ProviderShortcuts);
+        if (providers is null || providers.Count == 0)
+        {
+            return list;
+        }
+
+        var seenTokens = new HashSet<string>(list.Select(x => x.Token.Trim()), StringComparer.OrdinalIgnoreCase);
+        foreach (var cfg in providers)
+        {
+            if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.Alias))
+            {
+                continue;
+            }
+
+            var token = "@" + cfg.Alias.Trim().TrimStart('@').ToLowerInvariant();
+            if (seenTokens.Add(token))
+            {
+                list.Add(new QuickProviderShortcut(token + " ", cfg.ProviderId, cfg.DisplayName));
+            }
+        }
+
+        return list;
+    }
+
+    public static ParsedQuickPrompt Parse(string? rawInput) =>
+        Parse(rawInput, templates: null, providers: null);
+
+    public static ParsedQuickPrompt Parse(
+        string? rawInput,
+        IReadOnlyList<PromptTemplate>? templates,
+        IReadOnlyList<ProviderConfig>? providers)
     {
         var raw = rawInput?.Trim() ?? string.Empty;
         if (string.IsNullOrEmpty(raw))
@@ -103,7 +100,39 @@ public static class QuickPromptParser
             return new ParsedQuickPrompt(raw, string.Empty, null, null, null, null, false, false);
         }
 
-        // Single bare "?" or "？" with leading inline text like "?解释一下"
+        var effectiveTemplates = templates is { Count: > 0 }
+            ? templates.Select(ToQuickTemplate).ToList()
+            : Templates;
+        var prefixMap = BuildPrefixMap(effectiveTemplates);
+
+        var providerShortcuts = BuildProviderShortcuts(providers);
+        var providerTokenMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["@openai"] = AiProviderMetadata.OpenAiId,
+            ["@gpt"] = AiProviderMetadata.OpenAiId,
+            ["@claude"] = AiProviderMetadata.AnthropicId,
+            ["@anthropic"] = AiProviderMetadata.AnthropicId,
+            ["@ds"] = AiProviderMetadata.DeepSeekId,
+            ["@deepseek"] = AiProviderMetadata.DeepSeekId,
+            ["@gemini"] = AiProviderMetadata.GeminiId,
+            ["@glm"] = AiProviderMetadata.ZhipuId,
+            ["@zhipu"] = AiProviderMetadata.ZhipuId,
+        };
+
+        if (providers is not null)
+        {
+            foreach (var cfg in providers)
+            {
+                if (!cfg.Enabled || string.IsNullOrWhiteSpace(cfg.Alias))
+                {
+                    continue;
+                }
+
+                var aliasToken = "@" + cfg.Alias.Trim().TrimStart('@').ToLowerInvariant();
+                providerTokenMap[aliasToken] = cfg.ProviderId;
+            }
+        }
+
         var working = raw;
         if ((working.StartsWith('?') || working.StartsWith('？')) && working.Length > 1 && !char.IsWhiteSpace(working[1]))
         {
@@ -115,7 +144,6 @@ public static class QuickPromptParser
         var attachClipboard = false;
         var consumedAnyDirective = false;
 
-        // Parse up to 3 leading tokens in flexible order, e.g.: "ai @ds /fix ..." or "/tr @claude ..."
         for (var i = 0; i < 3; i++)
         {
             var token = ExtractLeadingToken(working, out var remainder);
@@ -131,7 +159,7 @@ public static class QuickPromptParser
                 continue;
             }
 
-            if (providerId is null && ProviderTokenMap.TryGetValue(token, out var resolvedProvider))
+            if (providerId is null && providerTokenMap.TryGetValue(token, out var resolvedProvider))
             {
                 providerId = resolvedProvider;
                 consumedAnyDirective = true;
@@ -139,7 +167,7 @@ public static class QuickPromptParser
                 continue;
             }
 
-            if (matchedTemplate is null && PrefixMap.TryGetValue(token, out var tmpl))
+            if (matchedTemplate is null && prefixMap.TryGetValue(token, out var tmpl))
             {
                 matchedTemplate = tmpl;
                 if (tmpl.AttachClipboardByDefault)
@@ -155,7 +183,6 @@ public static class QuickPromptParser
             break;
         }
 
-        // Handle bare incomplete trigger like "/", "@", "@d", "/t"
         var isIncomplete = false;
         if (string.IsNullOrWhiteSpace(working))
         {
@@ -167,8 +194,8 @@ public static class QuickPromptParser
         else if (!working.Contains(' ', StringComparison.Ordinal) &&
                  (working.StartsWith('/') || working.StartsWith('@')))
         {
-            var matchesPartial = Templates.Any(t => t.Prefix.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase)) ||
-                                 ProviderShortcuts.Any(p => p.Token.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase));
+            var matchesPartial = effectiveTemplates.Any(t => t.Prefix.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase)) ||
+                                 providerShortcuts.Any(p => p.Token.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase));
             if (matchesPartial)
             {
                 isIncomplete = true;
@@ -179,15 +206,22 @@ public static class QuickPromptParser
         var presetKey = matchedTemplate?.Prefix.Trim();
         var sysPrompt = string.IsNullOrWhiteSpace(matchedTemplate?.SystemPrompt) ? null : matchedTemplate.SystemPrompt;
 
+        // Explicit @provider beats template's default provider
+        var resolvedProviderId = providerId ?? (string.IsNullOrWhiteSpace(matchedTemplate?.DefaultProviderId) ? null : matchedTemplate.DefaultProviderId);
+        var resolvedModelId = providerId is null && !string.IsNullOrWhiteSpace(matchedTemplate?.DefaultModel)
+            ? matchedTemplate.DefaultModel
+            : null;
+
         return new ParsedQuickPrompt(
             RawInput: raw,
             CleanPrompt: cleanPrompt,
-            ProviderIdOverride: providerId,
+            ProviderIdOverride: resolvedProviderId,
             PresetKey: presetKey,
             PresetTitle: matchedTemplate?.Title,
             SystemPromptOverride: sysPrompt,
             ForceAttachClipboard: attachClipboard,
-            IsIncompleteTrigger: isIncomplete);
+            IsIncompleteTrigger: isIncomplete,
+            ModelIdOverride: resolvedModelId);
     }
 
     private static string ExtractLeadingToken(string text, out string remainder)
@@ -218,12 +252,17 @@ public static class QuickPromptParser
         return text[..sepIdx];
     }
 
-    private static Dictionary<string, QuickPromptTemplate> BuildPrefixMap()
+    private static Dictionary<string, QuickPromptTemplate> BuildPrefixMap(IReadOnlyList<QuickPromptTemplate> templates)
     {
         var map = new Dictionary<string, QuickPromptTemplate>(StringComparer.OrdinalIgnoreCase);
-        foreach (var t in Templates)
+        foreach (var t in templates)
         {
             var slashToken = t.Prefix.Trim();
+            if (string.IsNullOrEmpty(slashToken))
+            {
+                continue;
+            }
+
             map[slashToken] = t;
 
             // Only allow bare (no-slash) shorthand for unambiguous tokens so natural English

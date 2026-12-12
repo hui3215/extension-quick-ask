@@ -1,5 +1,20 @@
 namespace ExtensionQuickAsk.Core.Models;
 
+public enum MermaidRenderMode
+{
+    Off = 0,
+    LocalOnly = 1,
+    LocalWithOnlineFallback = 2,
+    OnlineOnly = 3,
+}
+
+public enum DesktopNotificationMode
+{
+    All = 0,
+    ErrorsOnly = 1,
+    Muted = 2,
+}
+
 public sealed record GlobalChatSettings
 {
     public string DefaultProviderId { get; init; } = AiProviderMetadata.OpenAiId;
@@ -20,9 +35,15 @@ public sealed record GlobalChatSettings
 
     public bool EnableDesktopNotifications { get; init; } = true;
 
+    public DesktopNotificationMode NotificationMode { get; init; } = DesktopNotificationMode.All;
+
+    public bool SilentDesktopNotifications { get; init; }
+
     public bool HideAfterCopy { get; init; } = true;
 
     public bool CollapseReasoningWhenDone { get; init; } = true;
+
+    public MermaidRenderMode MermaidRenderMode { get; init; } = MermaidRenderMode.LocalOnly;
 
     public static GlobalChatSettings Default { get; } = new();
 }

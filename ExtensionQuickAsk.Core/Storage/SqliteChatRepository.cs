@@ -57,16 +57,17 @@ public sealed class SqliteChatRepository : IChatRepository
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT ProviderId, DisplayName, Enabled, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc, ModelsJson
+            SELECT ProviderId, DisplayName, Enabled, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc, ModelsJson,
+                   Protocol, Alias, CustomHeadersJson, IsCustom
             FROM ProviderConfigs
-            ORDER BY CASE ProviderId
+            ORDER BY IsCustom ASC, CASE ProviderId
                 WHEN 'openai' THEN 0
                 WHEN 'anthropic' THEN 1
                 WHEN 'deepseek' THEN 2
                 WHEN 'gemini' THEN 3
                 WHEN 'zhipu' THEN 4
                 ELSE 99
-            END;
+            END, DisplayName ASC;
             """;
 
         var list = new List<ProviderConfig>();
@@ -82,22 +83,30 @@ public sealed class SqliteChatRepository : IChatRepository
     public ProviderConfig GetProviderConfig(string providerId)
     {
         EnsureInitialized();
-        var normalizedId = AiProviderMetadata.ParseProviderId(providerId).ToProviderId();
-        using var conn = OpenConnection();
-        using var cmd = conn.CreateCommand();
-        cmd.CommandText = """
-            SELECT ProviderId, DisplayName, Enabled, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc, ModelsJson
-            FROM ProviderConfigs
-            WHERE ProviderId = $id;
-            """;
-        cmd.Parameters.AddWithValue("$id", normalizedId);
-        using var reader = cmd.ExecuteReader();
-        if (reader.Read())
+        var rawId = providerId?.Trim() ?? string.Empty;
+        var lookupId = AiProviderMetadata.IsBuiltInProviderId(rawId)
+            ? rawId.ToLowerInvariant()
+            : rawId;
+
+        if (!string.IsNullOrEmpty(lookupId))
         {
-            return ReadProviderConfig(reader);
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT ProviderId, DisplayName, Enabled, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc, ModelsJson,
+                       Protocol, Alias, CustomHeadersJson, IsCustom
+                FROM ProviderConfigs
+                WHERE ProviderId = $id;
+                """;
+            cmd.Parameters.AddWithValue("$id", lookupId);
+            using var reader = cmd.ExecuteReader();
+            if (reader.Read())
+            {
+                return ReadProviderConfig(reader);
+            }
         }
 
-        return AiProviderMetadata.CreateDefaultConfig(AiProviderMetadata.ParseProviderId(normalizedId));
+        return AiProviderMetadata.CreateDefaultConfig(AiProviderMetadata.ParseProviderId(rawId));
     }
 
     public void SaveProviderConfig(ProviderConfig config)
@@ -109,12 +118,16 @@ public sealed class SqliteChatRepository : IChatRepository
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO ProviderConfigs
-                    (ProviderId, DisplayName, Enabled, BaseUrl, DefaultModel, PresetModelsJson, ModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
+                    (ProviderId, DisplayName, Enabled, Protocol, Alias, CustomHeadersJson, IsCustom, BaseUrl, DefaultModel, PresetModelsJson, ModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
                 VALUES
-                    ($id, $displayName, $enabled, $baseUrl, $defaultModel, $presets, $modelsJson, $encKey, $hint, $updated)
+                    ($id, $displayName, $enabled, $protocol, $alias, $headersJson, $isCustom, $baseUrl, $defaultModel, $presets, $modelsJson, $encKey, $hint, $updated)
                 ON CONFLICT(ProviderId) DO UPDATE SET
                     DisplayName = excluded.DisplayName,
                     Enabled = excluded.Enabled,
+                    Protocol = excluded.Protocol,
+                    Alias = excluded.Alias,
+                    CustomHeadersJson = excluded.CustomHeadersJson,
+                    IsCustom = excluded.IsCustom,
                     BaseUrl = excluded.BaseUrl,
                     DefaultModel = excluded.DefaultModel,
                     PresetModelsJson = excluded.PresetModelsJson,
@@ -125,9 +138,19 @@ public sealed class SqliteChatRepository : IChatRepository
                 """;
             var effectiveModels = config.GetEffectiveModels().ToList();
             var effectivePresets = effectiveModels.Select(m => m.Id).ToList();
+            var headersJson = config.CustomHeaders is { Count: > 0 }
+                ? JsonSerializer.Serialize(config.CustomHeaders, CoreJsonContext.Default.DictionaryStringString)
+                : null;
+            var alias = string.IsNullOrWhiteSpace(config.Alias)
+                ? null
+                : config.Alias.Trim().TrimStart('@').ToLowerInvariant();
             cmd.Parameters.AddWithValue("$id", config.ProviderId);
             cmd.Parameters.AddWithValue("$displayName", config.DisplayName);
             cmd.Parameters.AddWithValue("$enabled", config.Enabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$protocol", ProviderProtocols.Normalize(config.Protocol, config.ProviderId));
+            cmd.Parameters.AddWithValue("$alias", (object?)alias ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$headersJson", (object?)headersJson ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("$isCustom", config.IsCustom ? 1 : 0);
             cmd.Parameters.AddWithValue("$baseUrl", config.BaseUrl.Trim());
             cmd.Parameters.AddWithValue("$defaultModel", config.DefaultModel.Trim());
             cmd.Parameters.AddWithValue("$presets", JsonSerializer.Serialize(effectivePresets, CoreJsonContext.Default.ListString));
@@ -136,6 +159,171 @@ public sealed class SqliteChatRepository : IChatRepository
             cmd.Parameters.AddWithValue("$hint", (object?)config.ApiKeyHint ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             cmd.ExecuteNonQuery();
+        }
+    }
+
+    public bool DeleteCustomProvider(string providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId) || AiProviderMetadata.IsBuiltInProviderId(providerId))
+        {
+            return false;
+        }
+
+        EnsureInitialized();
+        lock (_writeLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM ProviderConfigs WHERE ProviderId = $id AND IsCustom = 1;";
+            cmd.Parameters.AddWithValue("$id", providerId.Trim());
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public IReadOnlyList<PromptTemplate> GetAllPromptTemplates()
+    {
+        EnsureInitialized();
+        using var conn = OpenConnection();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT Id, Command, Title, Subtitle, SystemPrompt, DefaultProviderId, DefaultModel, AttachClipboard, IsBuiltIn, SortOrder, UpdatedAtUtc
+            FROM PromptTemplates
+            ORDER BY IsBuiltIn ASC, SortOrder ASC, Command ASC;
+            """;
+
+        var list = new List<PromptTemplate>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read())
+        {
+            list.Add(new PromptTemplate
+            {
+                Id = reader.GetString(0),
+                Command = reader.GetString(1),
+                Title = reader.GetString(2),
+                Subtitle = reader.GetString(3),
+                SystemPrompt = reader.GetString(4),
+                DefaultProviderId = reader.IsDBNull(5) ? null : reader.GetString(5),
+                DefaultModel = reader.IsDBNull(6) ? null : reader.GetString(6),
+                AttachClipboard = reader.GetInt32(7) != 0,
+                IsBuiltIn = reader.GetInt32(8) != 0,
+                SortOrder = reader.GetInt32(9),
+                UpdatedAtUtc = reader.GetInt64(10),
+            });
+        }
+
+        return list;
+    }
+
+    public void SavePromptTemplate(PromptTemplate promptTemplate)
+    {
+        EnsureInitialized();
+        var cmdToken = promptTemplate.Command.Trim();
+        if (!cmdToken.StartsWith('/'))
+        {
+            cmdToken = "/" + cmdToken;
+        }
+
+        cmdToken = cmdToken.ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(promptTemplate.Id))
+        {
+            promptTemplate.Id = $"custom.{Guid.NewGuid():N}";
+        }
+
+        promptTemplate.Command = cmdToken;
+        promptTemplate.UpdatedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        lock (_writeLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO PromptTemplates
+                    (Id, Command, Title, Subtitle, SystemPrompt, DefaultProviderId, DefaultModel, AttachClipboard, IsBuiltIn, SortOrder, UpdatedAtUtc)
+                VALUES
+                    ($id, $command, $title, $subtitle, $sysPrompt, $providerId, $model, $attachClip, $isBuiltIn, $sortOrder, $updated)
+                ON CONFLICT(Id) DO UPDATE SET
+                    Command = excluded.Command,
+                    Title = excluded.Title,
+                    Subtitle = excluded.Subtitle,
+                    SystemPrompt = excluded.SystemPrompt,
+                    DefaultProviderId = excluded.DefaultProviderId,
+                    DefaultModel = excluded.DefaultModel,
+                    AttachClipboard = excluded.AttachClipboard,
+                    SortOrder = excluded.SortOrder,
+                    UpdatedAtUtc = excluded.UpdatedAtUtc;
+                """;
+            cmd.Parameters.AddWithValue("$id", promptTemplate.Id);
+            cmd.Parameters.AddWithValue("$command", promptTemplate.Command);
+            cmd.Parameters.AddWithValue("$title", promptTemplate.Title.Trim());
+            cmd.Parameters.AddWithValue("$subtitle", promptTemplate.Subtitle?.Trim() ?? string.Empty);
+            cmd.Parameters.AddWithValue("$sysPrompt", promptTemplate.SystemPrompt?.Trim() ?? string.Empty);
+            cmd.Parameters.AddWithValue("$providerId", string.IsNullOrWhiteSpace(promptTemplate.DefaultProviderId) ? DBNull.Value : promptTemplate.DefaultProviderId.Trim());
+            cmd.Parameters.AddWithValue("$model", string.IsNullOrWhiteSpace(promptTemplate.DefaultModel) ? DBNull.Value : promptTemplate.DefaultModel.Trim());
+            cmd.Parameters.AddWithValue("$attachClip", promptTemplate.AttachClipboard ? 1 : 0);
+            cmd.Parameters.AddWithValue("$isBuiltIn", promptTemplate.IsBuiltIn ? 1 : 0);
+            cmd.Parameters.AddWithValue("$sortOrder", promptTemplate.SortOrder);
+            cmd.Parameters.AddWithValue("$updated", promptTemplate.UpdatedAtUtc);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    public bool DeletePromptTemplate(string templateId)
+    {
+        if (string.IsNullOrWhiteSpace(templateId))
+        {
+            return false;
+        }
+
+        EnsureInitialized();
+        lock (_writeLock)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM PromptTemplates WHERE Id = $id AND IsBuiltIn = 0;";
+            cmd.Parameters.AddWithValue("$id", templateId.Trim());
+            return cmd.ExecuteNonQuery() > 0;
+        }
+    }
+
+    public void ResetBuiltInPromptTemplates()
+    {
+        EnsureInitialized();
+        lock (_writeLock)
+        {
+            using var conn = OpenConnection();
+            using var tx = conn.BeginTransaction();
+            foreach (var tmpl in PromptTemplate.CreateBuiltInDefaults())
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO PromptTemplates
+                        (Id, Command, Title, Subtitle, SystemPrompt, DefaultProviderId, DefaultModel, AttachClipboard, IsBuiltIn, SortOrder, UpdatedAtUtc)
+                    VALUES
+                        ($id, $command, $title, $subtitle, $sysPrompt, NULL, NULL, $attachClip, 1, $sortOrder, $updated)
+                    ON CONFLICT(Id) DO UPDATE SET
+                        Command = excluded.Command,
+                        Title = excluded.Title,
+                        Subtitle = excluded.Subtitle,
+                        SystemPrompt = excluded.SystemPrompt,
+                        DefaultProviderId = NULL,
+                        DefaultModel = NULL,
+                        AttachClipboard = excluded.AttachClipboard,
+                        SortOrder = excluded.SortOrder,
+                        UpdatedAtUtc = excluded.UpdatedAtUtc;
+                    """;
+                cmd.Parameters.AddWithValue("$id", tmpl.Id);
+                cmd.Parameters.AddWithValue("$command", tmpl.Command);
+                cmd.Parameters.AddWithValue("$title", tmpl.Title);
+                cmd.Parameters.AddWithValue("$subtitle", tmpl.Subtitle);
+                cmd.Parameters.AddWithValue("$sysPrompt", tmpl.SystemPrompt);
+                cmd.Parameters.AddWithValue("$attachClip", tmpl.AttachClipboard ? 1 : 0);
+                cmd.Parameters.AddWithValue("$sortOrder", tmpl.SortOrder);
+                cmd.Parameters.AddWithValue("$updated", tmpl.UpdatedAtUtc);
+                cmd.ExecuteNonQuery();
+            }
+
+            tx.Commit();
         }
     }
 
@@ -612,9 +800,9 @@ public sealed class SqliteChatRepository : IChatRepository
                 insertCmd.Transaction = tx;
                 insertCmd.CommandText = """
                     INSERT INTO Messages
-                        (SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc)
+                        (SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, CreatedAtUtc, UpdatedAtUtc)
                     VALUES
-                        ($sid, $turn, $role, $content, $reasoning, $providerId, $model, $status, $error, $elapsed, $created, $updated);
+                        ($sid, $turn, $role, $content, $reasoning, $providerId, $model, $status, $error, $elapsed, $inTok, $outTok, $cacheTok, $attJson, $created, $updated);
                     SELECT last_insert_rowid();
                     """;
                 insertCmd.Parameters.AddWithValue("$sid", message.SessionId);
@@ -627,12 +815,16 @@ public sealed class SqliteChatRepository : IChatRepository
                 insertCmd.Parameters.AddWithValue("$status", (int)message.Status);
                 insertCmd.Parameters.AddWithValue("$error", (object?)message.ErrorMessage ?? DBNull.Value);
                 insertCmd.Parameters.AddWithValue("$elapsed", message.ElapsedMs);
+                insertCmd.Parameters.AddWithValue("$inTok", message.InputTokens);
+                insertCmd.Parameters.AddWithValue("$outTok", message.OutputTokens);
+                insertCmd.Parameters.AddWithValue("$cacheTok", message.CachedTokens);
+                insertCmd.Parameters.AddWithValue("$attJson", (object?)message.AttachmentsJson ?? DBNull.Value);
                 insertCmd.Parameters.AddWithValue("$created", message.CreatedAtUtc);
                 insertCmd.Parameters.AddWithValue("$updated", message.UpdatedAtUtc);
                 message.Id = Convert.ToInt64(insertCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
             }
 
-            if (!string.Equals(message.Role, ChatMessageRole.SystemDivider, StringComparison.Ordinal))
+            if (message.Role is ChatMessageRole.User or ChatMessageRole.Assistant)
             {
                 var preview = BuildPreview(message.Content);
                 using var updCmd = conn.CreateCommand();
@@ -667,7 +859,11 @@ public sealed class SqliteChatRepository : IChatRepository
         string? errorMessage,
         long elapsedMs,
         long updatedAtUtc,
-        string? sessionPreview = null)
+        string? sessionPreview = null,
+        int? inputTokens = null,
+        int? outputTokens = null,
+        int? cachedTokens = null,
+        string? attachmentsJson = null)
     {
         EnsureInitialized();
         lock (_writeLock)
@@ -684,6 +880,10 @@ public sealed class SqliteChatRepository : IChatRepository
                         Status = $status,
                         ErrorMessage = $error,
                         ElapsedMs = $elapsed,
+                        InputTokens = COALESCE($inTok, InputTokens),
+                        OutputTokens = COALESCE($outTok, OutputTokens),
+                        CachedTokens = COALESCE($cacheTok, CachedTokens),
+                        AttachmentsJson = CASE WHEN $updateAtt = 1 THEN $attJson ELSE AttachmentsJson END,
                         UpdatedAtUtc = $updated
                     WHERE Id = $id;
                     """;
@@ -693,6 +893,11 @@ public sealed class SqliteChatRepository : IChatRepository
                 cmd.Parameters.AddWithValue("$status", (int)status);
                 cmd.Parameters.AddWithValue("$error", (object?)errorMessage ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$elapsed", elapsedMs);
+                cmd.Parameters.AddWithValue("$inTok", inputTokens.HasValue ? inputTokens.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$outTok", outputTokens.HasValue ? outputTokens.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$cacheTok", cachedTokens.HasValue ? cachedTokens.Value : DBNull.Value);
+                cmd.Parameters.AddWithValue("$updateAtt", attachmentsJson is not null ? 1 : 0);
+                cmd.Parameters.AddWithValue("$attJson", (object?)attachmentsJson ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$updated", updatedAtUtc);
                 cmd.ExecuteNonQuery();
             }
@@ -760,7 +965,7 @@ public sealed class SqliteChatRepository : IChatRepository
         if (string.IsNullOrWhiteSpace(role))
         {
             cmd.CommandText = """
-                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc
+                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
                 FROM Messages
                 WHERE SessionId = $sid
                 ORDER BY Id DESC
@@ -770,7 +975,7 @@ public sealed class SqliteChatRepository : IChatRepository
         else
         {
             cmd.CommandText = """
-                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc
+                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
                 FROM Messages
                 WHERE SessionId = $sid AND Role = $role
                 ORDER BY Id DESC
@@ -794,7 +999,7 @@ public sealed class SqliteChatRepository : IChatRepository
             WITH RecentTurns AS (
                 SELECT DISTINCT TurnIndex
                 FROM Messages
-                WHERE SessionId = $sid AND Role <> 'system_divider'
+                WHERE SessionId = $sid AND Role IN ('user', 'assistant')
                 ORDER BY TurnIndex DESC
                 LIMIT $maxTurns
             ),
@@ -804,7 +1009,7 @@ public sealed class SqliteChatRepository : IChatRepository
                 WHERE SessionId = $sid
                   AND TurnIndex IN (SELECT TurnIndex FROM RecentTurns)
             )
-            SELECT m.Id, m.SessionId, m.TurnIndex, m.Role, m.Content, m.ReasoningContent, m.ProviderId, m.Model, m.Status, m.ErrorMessage, m.ElapsedMs, m.CreatedAtUtc, m.UpdatedAtUtc
+            SELECT m.Id, m.SessionId, m.TurnIndex, m.Role, m.Content, m.ReasoningContent, m.ProviderId, m.Model, m.Status, m.ErrorMessage, m.ElapsedMs, m.CreatedAtUtc, m.UpdatedAtUtc, m.InputTokens, m.OutputTokens, m.CachedTokens, m.AttachmentsJson
             FROM Messages m, MinAnchor a
             WHERE m.SessionId = $sid
               AND (a.FirstId = 0 OR m.Id >= a.FirstId)
@@ -839,12 +1044,14 @@ public sealed class SqliteChatRepository : IChatRepository
                 ORDER BY TurnIndex DESC
                 LIMIT $maxTurns
             )
-            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc
+            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
             FROM Messages
             WHERE SessionId = $sid
               AND Id > $afterId
-              AND Role IN ('user', 'assistant')
-              AND TurnIndex IN (SELECT TurnIndex FROM EligibleTurns)
+              AND (
+                  Role = 'context_summary'
+                  OR (Role IN ('user', 'assistant') AND TurnIndex IN (SELECT TurnIndex FROM EligibleTurns))
+              )
             ORDER BY Id ASC;
             """;
         cmd.Parameters.AddWithValue("$sid", sessionId);
@@ -867,7 +1074,7 @@ public sealed class SqliteChatRepository : IChatRepository
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc
+            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
             FROM Messages
             WHERE SessionId = $sid
             ORDER BY Id ASC;
@@ -984,7 +1191,7 @@ public sealed class SqliteChatRepository : IChatRepository
             }
 
             msgCmd.CommandText = $"""
-                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc
+                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
                 FROM Messages
                 WHERE SessionId = $sid
                   AND Role IN ('user', 'assistant')
@@ -1030,7 +1237,7 @@ public sealed class SqliteChatRepository : IChatRepository
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc
+            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
             FROM Messages
             WHERE SessionId = $sid AND TurnIndex = $turn AND Role IN ('user', 'assistant')
             ORDER BY Id ASC;
@@ -1186,11 +1393,34 @@ public sealed class SqliteChatRepository : IChatRepository
             }
         }
 
+        var protocol = r.FieldCount > 10 && !r.IsDBNull(10)
+            ? ProviderProtocols.Normalize(r.GetString(10), r.GetString(0))
+            : ProviderProtocols.Normalize(null, r.GetString(0));
+        var alias = r.FieldCount > 11 && !r.IsDBNull(11) ? r.GetString(11) : null;
+        Dictionary<string, string> customHeaders = [];
+        if (r.FieldCount > 12 && !r.IsDBNull(12))
+        {
+            try
+            {
+                customHeaders = JsonSerializer.Deserialize(r.GetString(12), CoreJsonContext.Default.DictionaryStringString) ?? [];
+            }
+            catch (JsonException)
+            {
+                customHeaders = [];
+            }
+        }
+
+        var isCustom = r.FieldCount > 13 && !r.IsDBNull(13) && r.GetInt32(13) != 0;
+
         var cfg = new ProviderConfig
         {
             ProviderId = r.GetString(0),
             DisplayName = r.GetString(1),
             Enabled = r.GetInt32(2) != 0,
+            Protocol = protocol,
+            Alias = alias,
+            CustomHeaders = customHeaders,
+            IsCustom = isCustom,
             BaseUrl = r.GetString(3),
             DefaultModel = r.GetString(4),
             PresetModels = presets,
@@ -1244,6 +1474,10 @@ public sealed class SqliteChatRepository : IChatRepository
         ElapsedMs = r.GetInt64(10),
         CreatedAtUtc = r.GetInt64(11),
         UpdatedAtUtc = r.GetInt64(12),
+        InputTokens = r.FieldCount > 13 && !r.IsDBNull(13) ? r.GetInt32(13) : 0,
+        OutputTokens = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetInt32(14) : 0,
+        CachedTokens = r.FieldCount > 15 && !r.IsDBNull(15) ? r.GetInt32(15) : 0,
+        AttachmentsJson = r.FieldCount > 16 && !r.IsDBNull(16) ? r.GetString(16) : null,
     };
 
     private static string BuildPreview(string? text)

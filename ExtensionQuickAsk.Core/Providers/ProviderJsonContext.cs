@@ -18,6 +18,15 @@ internal sealed class OpenAiChatRequestDto
 
     [JsonPropertyName("max_tokens")]
     public int? MaxTokens { get; set; }
+
+    [JsonPropertyName("stream_options")]
+    public OpenAiStreamOptionsDto? StreamOptions { get; set; }
+}
+
+internal sealed class OpenAiStreamOptionsDto
+{
+    [JsonPropertyName("include_usage")]
+    public bool IncludeUsage { get; set; } = true;
 }
 
 internal sealed class OpenAiMessageDto
@@ -111,6 +120,7 @@ internal sealed class GeminiGenerationConfigDto
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = false)]
 [JsonSerializable(typeof(OpenAiChatRequestDto))]
+[JsonSerializable(typeof(OpenAiStreamOptionsDto))]
 [JsonSerializable(typeof(OpenAiResponsesRequestDto))]
 [JsonSerializable(typeof(AnthropicRequestDto))]
 [JsonSerializable(typeof(GeminiRequestDto))]

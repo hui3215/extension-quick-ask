@@ -19,7 +19,9 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
     public ProviderModelsPage(AppServices services, string providerId, Action? onChanged = null)
     {
         _services = services;
-        _providerId = AiProviderMetadata.ParseProviderId(providerId).ToProviderId();
+        _providerId = AiProviderMetadata.IsBuiltInProviderId(providerId)
+            ? providerId.Trim().ToLowerInvariant()
+            : providerId.Trim();
         _onChanged = onChanged;
 
         var cfg = _services.Repository.GetProviderConfig(_providerId);
@@ -351,7 +353,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
             try
             {
                 var apiKey = _services.SecretProtector.Unprotect(cfg.EncryptedApiKey ?? string.Empty);
-                var provider = _services.ProviderFactory.GetProvider(_providerId);
+                var provider = _services.ProviderFactory.GetProvider(cfg);
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
                 var result = await provider.FetchModelsAsync(cfg, apiKey, _services.SettingsManager.GetSnapshot(), cts.Token).ConfigureAwait(false);
 
@@ -410,7 +412,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
             try
             {
                 var apiKey = _services.SecretProtector.Unprotect(cfg.EncryptedApiKey ?? string.Empty);
-                var provider = _services.ProviderFactory.GetProvider(_providerId);
+                var provider = _services.ProviderFactory.GetProvider(cfg);
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
                 var result = await provider.TestConnectionAsync(
                     cfg,

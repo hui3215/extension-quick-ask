@@ -242,7 +242,161 @@ public sealed class ChatTaskManagerTests : IDisposable
         Assert.Contains("退出前已生成片段", savedMsg.Content, StringComparison.Ordinal);
     }
 
-    private ChatTaskManager CreateManager(IAiChatProvider provider, Func<bool> foregroundChecker)
+    [Fact]
+    public async Task EditLastTurnAndRegenerate_ReplacesTurnUpdatesTitleAndReusesPersistedImage()
+    {
+        var tempAttachDir = Path.Combine(Path.GetTempPath(), $"quickask_att_{Guid.NewGuid():N}");
+        try
+        {
+            var attachmentStorage = new AttachmentStorageService(tempAttachDir);
+            var capturedRequests = new List<AiChatRequest>();
+            var fakeProvider = new FakeStreamingProvider(
+                [new AiStreamChunk(AiChunkKind.Content, "首版回答")],
+                delayPerChunkMs: 5,
+                onRequestCaptured: req => capturedRequests.Add(req));
+
+            using var manager = CreateManager(fakeProvider, () => true, attachmentStorage: attachmentStorage);
+            var pngBase64 = Convert.ToBase64String(new byte[] { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4 });
+            var img = new ChatAttachment("screen.png", "image/png", IsImage: true, Base64Data: pngBase64, SizeBytes: 8);
+
+            var session = manager.CreateQuickSessionAndSend("第一版模糊提问", attachments: [img]);
+            await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+
+            var originalUser = _repo.GetLastMessage(session.Id, ChatMessageRole.User)!;
+            Assert.False(string.IsNullOrWhiteSpace(originalUser.AttachmentsJson));
+
+            // Edit last turn without passing new attachments -> must reuse persisted image on disk
+            fakeProvider.SetNextChunks([new AiStreamChunk(AiChunkKind.Content, "修正后的精准回答")], delayMs: 5);
+            Assert.True(manager.EditLastTurnAndRegenerate(session.Id, "精确限定条件后的提问"));
+            await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+
+            var updatedSession = _repo.GetSession(session.Id)!;
+            var updatedUser = _repo.GetLastMessage(session.Id, ChatMessageRole.User)!;
+            var updatedAssistant = _repo.GetLastMessage(session.Id, ChatMessageRole.Assistant)!;
+
+            Assert.Equal(1, updatedUser.TurnIndex);
+            Assert.Equal(1, updatedAssistant.TurnIndex);
+            Assert.Contains("精确限定条件后的提问", updatedUser.Content, StringComparison.Ordinal);
+            Assert.Equal("修正后的精准回答", updatedAssistant.Content);
+            Assert.Contains("精确限定条件后的提问", updatedSession.Title, StringComparison.Ordinal);
+
+            // Second request must still include the persisted image attachment
+            Assert.Equal(2, capturedRequests.Count);
+            var secondUserMsg = capturedRequests[1].Messages.Last(m => m.Role == ChatMessageRole.User);
+            Assert.NotNull(secondUserMsg.Attachments);
+            Assert.Single(secondUserMsg.Attachments!);
+            Assert.Equal("image/png", secondUserMsg.Attachments![0].MimeType);
+            Assert.Equal(pngBase64, secondUserMsg.Attachments![0].Base64Data);
+        }
+        finally
+        {
+            if (Directory.Exists(tempAttachDir))
+            {
+                Directory.Delete(tempAttachDir, recursive: true);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task CompressContextWithSummaryAsync_CreatesSummaryAndInjectsIntoSubsequentTurn()
+    {
+        var capturedRequests = new List<AiChatRequest>();
+        var fakeProvider = new FakeStreamingProvider(
+            [new AiStreamChunk(AiChunkKind.Content, "第一轮回答内容")],
+            delayPerChunkMs: 5,
+            onRequestCaptured: req => capturedRequests.Add(req));
+
+        using var manager = CreateManager(fakeProvider, () => true);
+        var session = manager.CreateQuickSessionAndSend("我们决定使用 .NET 10 与 SQLite WAL");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+
+        // Compress history
+        fakeProvider.SetNextChunks([new AiStreamChunk(AiChunkKind.Content, "核心结论：项目采用 .NET 10 + SQLite WAL 架构。")], delayMs: 5);
+        var (ok, message) = await manager.CompressContextWithSummaryAsync(session.Id, CancellationToken.None);
+        Assert.True(ok, message);
+
+        var refreshed = _repo.GetSession(session.Id)!;
+        Assert.True(refreshed.ContextBoundaryId > 0);
+
+        // Next turn must inject the compressed summary into SystemPrompt and NOT resend old pre-boundary user turn
+        fakeProvider.SetNextChunks([new AiStreamChunk(AiChunkKind.Content, "基于摘要的下一步建议")], delayMs: 5);
+        manager.StartPrompt(session.Id, "接下来怎么设计索引？");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+
+        var nextReq = capturedRequests[^1];
+        Assert.Contains("核心结论：项目采用 .NET 10 + SQLite WAL 架构。", nextReq.SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain(nextReq.Messages, m => m.Content.Contains("第一轮回答内容", StringComparison.Ordinal));
+        Assert.Contains(nextReq.Messages, m => m.Content.Contains("接下来怎么设计索引？", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RealTokenUsage_PersistsToDatabase_AndComputesContextCapacityRatio()
+    {
+        var fakeProvider = new FakeStreamingProvider(
+            [
+                new AiStreamChunk(AiChunkKind.Content, "详细分析结果"),
+                new AiStreamChunk(AiChunkKind.Usage, string.Empty, InputTokens: 85_000, OutputTokens: 1_200, CachedTokens: 10_000),
+            ],
+            delayPerChunkMs: 5);
+
+        using var manager = CreateManager(fakeProvider, () => true);
+        var session = manager.CreateQuickSessionAndSend("请分析整份架构文档");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+
+        var assistantMsg = _repo.GetLastMessage(session.Id, ChatMessageRole.Assistant)!;
+        Assert.Equal(85_000, assistantMsg.InputTokens);
+        Assert.Equal(1_200, assistantMsg.OutputTokens);
+        Assert.Equal(10_000, assistantMsg.CachedTokens);
+
+        var ctxMessages = _repo.GetMessagesForContext(session.Id, 0, 10);
+        var stats = ContextWindowBuilder.ComputeStats(session, ctxMessages, GlobalChatSettings.Default, modelContextWindowTokens: 100_000);
+        Assert.Equal(85_000, stats.RealLastInputTokens);
+        Assert.Equal(1_200, stats.RealLastOutputTokens);
+        Assert.Equal(10_000, stats.CachedTokens);
+        Assert.True(stats.UsageRatio >= 0.85);
+        Assert.True(stats.IsNearCapacity);
+    }
+
+    [Fact]
+    public async Task NotificationMode_ErrorsOnlyAndMuted_FiltersBackgroundNotifications()
+    {
+        var notifications = new List<BackgroundNotificationInfo>();
+        var currentSettings = GlobalChatSettings.Default with
+        {
+            StreamThrottleMs = 50,
+            NotificationMode = DesktopNotificationMode.ErrorsOnly,
+        };
+
+        var fakeProvider = new FakeStreamingProvider([new AiStreamChunk(AiChunkKind.Content, "正常完成")], delayPerChunkMs: 5);
+        using var manager = CreateManager(fakeProvider, () => false, settingsAccessor: () => currentSettings);
+        manager.BackgroundNotificationRequested += n => notifications.Add(n);
+
+        // Normal completion suppressed under ErrorsOnly
+        var s1 = manager.CreateQuickSessionAndSend("普通后台任务");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s1.Id), 3000);
+        Assert.Empty(notifications);
+
+        // Error triggers notification under ErrorsOnly
+        fakeProvider.SetNextError(new AiProviderException("模拟 503 服务不可用"));
+        var s2 = manager.CreateQuickSessionAndSend("异常后台任务");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s2.Id), 3000);
+        Assert.Single(notifications);
+        Assert.Equal(SessionRunStatus.Error, notifications[0].Status);
+
+        // Muted suppresses even errors
+        notifications.Clear();
+        currentSettings = currentSettings with { NotificationMode = DesktopNotificationMode.Muted };
+        fakeProvider.SetNextError(new AiProviderException("静音模式下异常"));
+        var s3 = manager.CreateQuickSessionAndSend("静音异常任务");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s3.Id), 3000);
+        Assert.Empty(notifications);
+    }
+
+    private ChatTaskManager CreateManager(
+        IAiChatProvider provider,
+        Func<bool> foregroundChecker,
+        Func<GlobalChatSettings>? settingsAccessor = null,
+        AttachmentStorageService? attachmentStorage = null)
     {
         var cfg = _repo.GetProviderConfig(AiProviderMetadata.OpenAiId);
         cfg.EncryptedApiKey = _protector.Protect("sk-unit-test");
@@ -253,8 +407,9 @@ public sealed class ChatTaskManagerTests : IDisposable
             _repo,
             _protector,
             factory,
-            () => GlobalChatSettings.Default with { StreamThrottleMs = 50 },
-            foregroundChecker);
+            settingsAccessor ?? (() => GlobalChatSettings.Default with { StreamThrottleMs = 50 }),
+            foregroundChecker,
+            attachmentStorage);
     }
 
     private static async Task WaitUntilAsync(Func<bool> predicate, int timeoutMs)
@@ -302,21 +457,34 @@ public sealed class ChatTaskManagerTests : IDisposable
     {
         private AiStreamChunk[] _chunks;
         private int _delayMs;
+        private Exception? _nextError;
         private readonly Action<int>? _onChunkYielded;
+        private readonly Action<AiChatRequest>? _onRequestCaptured;
 
-        public FakeStreamingProvider(AiStreamChunk[] chunks, int delayPerChunkMs, Action<int>? onChunkYielded = null)
+        public FakeStreamingProvider(
+            AiStreamChunk[] chunks,
+            int delayPerChunkMs,
+            Action<int>? onChunkYielded = null,
+            Action<AiChatRequest>? onRequestCaptured = null)
         {
             _chunks = chunks;
             _delayMs = delayPerChunkMs;
             _onChunkYielded = onChunkYielded;
+            _onRequestCaptured = onRequestCaptured;
         }
 
         public AiProviderType ProviderType => AiProviderType.OpenAI;
 
         public void SetNextChunks(AiStreamChunk[] chunks, int delayMs)
         {
+            _nextError = null;
             _chunks = chunks;
             _delayMs = delayMs;
+        }
+
+        public void SetNextError(Exception error)
+        {
+            _nextError = error;
         }
 
         public async IAsyncEnumerable<AiStreamChunk> StreamChatAsync(
@@ -326,6 +494,15 @@ public sealed class ChatTaskManagerTests : IDisposable
             GlobalChatSettings globalSettings,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
+            _onRequestCaptured?.Invoke(request);
+
+            if (_nextError is not null)
+            {
+                var err = _nextError;
+                _nextError = null;
+                throw err;
+            }
+
             for (var i = 0; i < _chunks.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();

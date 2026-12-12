@@ -13,6 +13,7 @@ public static class ChatMessageRole
     public const string User = "user";
     public const string Assistant = "assistant";
     public const string SystemDivider = "system_divider";
+    public const string ContextSummary = "context_summary";
 }
 
 public sealed class ChatMessage
@@ -38,6 +39,14 @@ public sealed class ChatMessage
     public string? ErrorMessage { get; set; }
 
     public long ElapsedMs { get; set; }
+
+    public int InputTokens { get; set; }
+
+    public int OutputTokens { get; set; }
+
+    public int CachedTokens { get; set; }
+
+    public string? AttachmentsJson { get; set; }
 
     public long CreatedAtUtc { get; set; }
 

@@ -21,23 +21,39 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
     private readonly AppServices _services;
     private readonly string _sessionId;
     private readonly Action? _onSubmitted;
+    private readonly bool _editLastTurnMode;
 
-    public QuickFollowUpPage(AppServices services, string sessionId, Action? onSubmitted = null)
+    public QuickFollowUpPage(
+        AppServices services,
+        string sessionId,
+        Action? onSubmitted = null,
+        bool editLastTurnMode = false,
+        string? initialPrompt = null)
     {
         _services = services;
         _sessionId = sessionId;
         _onSubmitted = onSubmitted;
+        _editLastTurnMode = editLastTurnMode;
 
         var session = services.Repository.GetSession(sessionId);
-        Id = $"quickask.quickfollowup.{sessionId}";
-        Name = "继续追问";
-        Title = $"追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
-        Icon = IconCatalog.FollowUp;
-        PlaceholderText = "输入追问回车即发 · Ctrl+Enter 附带剪贴板 · Ctrl+L 多行/附件…";
+        Id = editLastTurnMode ? $"quickask.editlast.{sessionId}" : $"quickask.quickfollowup.{sessionId}";
+        Name = editLastTurnMode ? "编辑上一条提问" : "继续追问";
+        Title = editLastTurnMode
+            ? $"编辑上轮提问 · {IconCatalog.FormatShortTitle(session?.Title, 16)}"
+            : $"追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
+        Icon = editLastTurnMode ? IconCatalog.Edit : IconCatalog.FollowUp;
+        PlaceholderText = editLastTurnMode
+            ? "修改上一条提问并按 Enter 替换重发 · Ctrl+L 切多行编辑…"
+            : "输入追问回车即发 · Ctrl+Enter 附带剪贴板 · Ctrl+L 多行/附件…";
         ShowDetails = true;
         AccentColor = session is not null
             ? IconCatalog.GetProviderAccentColor(session.ProviderId)
             : IconCatalog.StreamingColor;
+
+        if (!string.IsNullOrWhiteSpace(initialPrompt))
+        {
+            SetSearchNoUpdate(initialPrompt.Trim());
+        }
     }
 
     public override void UpdateSearchText(string oldSearch, string newSearch) => RaiseItemsChanged();
@@ -71,19 +87,25 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
         var query = SearchText?.Trim() ?? string.Empty;
         var items = new List<IListItem>();
 
-        var multilineFormPage = new FollowUpFormPage(_services, _sessionId, _onSubmitted, initialDraftPrompt: query);
+        var multilineFormPage = new FollowUpFormPage(
+            _services,
+            _sessionId,
+            _onSubmitted,
+            initialDraftPrompt: query,
+            editLastTurnMode: _editLastTurnMode);
 
         if (!string.IsNullOrWhiteSpace(query))
         {
             var sendDirectCmd = CreateSendCommand(query, attachClipboard: false);
             var sendWithClipCmd = CreateSendCommand(query, attachClipboard: true);
+            var actionVerb = _editLastTurnMode ? "保存修改并重新生成" : "发送追问";
 
             var primaryMore = new List<IContextItem>();
             if (clip.HasAny)
             {
                 primaryMore.Add(new CommandContextItem(sendWithClipCmd)
                 {
-                    Title = $"附带剪贴板发送（{clip.FormatSummary()}）",
+                    Title = $"附带剪贴板{actionVerb}（{clip.FormatSummary()}）",
                     Icon = IconCatalog.Clipboard,
                     RequestedShortcut = KeyboardShortcuts.SecondaryAction,
                 });
@@ -91,7 +113,7 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
             primaryMore.Add(new CommandContextItem(multilineFormPage)
             {
-                Title = "转入多行 / 附件追问表单",
+                Title = _editLastTurnMode ? "转入多行表单编辑上轮提问" : "转入多行 / 附件追问表单",
                 Subtitle = "保留当前已输入内容并补充换行、文件或图片",
                 Icon = IconCatalog.AttachFile,
                 RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
@@ -99,10 +121,10 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
             items.Add(new ListItem(sendDirectCmd)
             {
-                Section = "发送追问",
-                Title = $"发送追问：{IconCatalog.FormatShortTitle(query, 34)}",
+                Section = _editLastTurnMode ? "编辑并重新生成" : "发送追问",
+                Title = $"{actionVerb}：{IconCatalog.FormatShortTitle(query, 32)}",
                 Subtitle = $"{AiProviderMetadata.GetShortTagName(session.ProviderId)} · {session.Model}",
-                Icon = IconCatalog.FollowUp,
+                Icon = _editLastTurnMode ? IconCatalog.Edit : IconCatalog.FollowUp,
                 Tags = [IconCatalog.CreateModelTag(session.ProviderId, session.Model)],
                 Details = contextDetails,
                 MoreCommands = [.. primaryMore],
@@ -234,7 +256,15 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
         SetSearchNoUpdate(string.Empty);
         _services.TaskManager.MarkSessionViewing(_sessionId);
-        _services.TaskManager.StartPrompt(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null);
+        if (_editLastTurnMode)
+        {
+            _services.TaskManager.EditLastTurnAndRegenerate(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null);
+        }
+        else
+        {
+            _services.TaskManager.StartPrompt(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null);
+        }
+
         _onSubmitted?.Invoke();
     }
 

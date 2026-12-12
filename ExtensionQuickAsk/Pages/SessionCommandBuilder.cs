@@ -127,6 +127,25 @@ internal static partial class SessionCommandBuilder
             RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
         });
 
+        // Multi-code-block picker (Ctrl+Shift+B) when latest reply has >= 2 code blocks
+        var latestReplyText = services.TaskManager.GetLiveSnapshot(session.Id)?.CurrentContent;
+        if (string.IsNullOrWhiteSpace(latestReplyText))
+        {
+            latestReplyText = services.Repository.GetLastMessage(session.Id, ChatMessageRole.Assistant)?.Content;
+        }
+
+        var codeBlocks = MarkdownConversationFormatter.ExtractAllCodeBlocks(latestReplyText);
+        if (codeBlocks.Count >= 2 && !string.IsNullOrWhiteSpace(latestReplyText))
+        {
+            list.Add(new CommandContextItem(new CodeBlockPickerPage(services, latestReplyText, session.Title))
+            {
+                Title = $"选择代码块复制（共 {codeBlocks.Count} 段）",
+                Subtitle = "按语言/关键词筛选并预览每一段代码，回车即复制",
+                Icon = IconCatalog.CodeBlock,
+                RequestedShortcut = KeyboardShortcuts.PickCodeBlock,
+            });
+        }
+
         // Multiline & attachment follow-up form (Ctrl+L)
         list.Add(new CommandContextItem(new FollowUpFormPage(services, session.Id, refreshPage))
         {
@@ -135,6 +154,24 @@ internal static partial class SessionCommandBuilder
             Icon = IconCatalog.AttachFile,
             RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
         });
+
+        // Edit last user prompt & regenerate (Ctrl+E)
+        if (session.TurnCount > 0)
+        {
+            var lastUserPrompt = services.Repository.GetLastMessage(session.Id, ChatMessageRole.User)?.Content ?? string.Empty;
+            var hasNewlines = lastUserPrompt.Contains('\n', StringComparison.Ordinal);
+            ICommand editLastCmd = hasNewlines
+                ? new FollowUpFormPage(services, session.Id, refreshPage, initialDraftPrompt: lastUserPrompt, editLastTurnMode: true)
+                : new QuickFollowUpPage(services, session.Id, refreshPage, editLastTurnMode: true, initialPrompt: lastUserPrompt);
+
+            list.Add(new CommandContextItem(editLastCmd)
+            {
+                Title = "编辑上一条提问并重发",
+                Subtitle = "修改上轮提问内容并替换该轮回复，不污染上下文",
+                Icon = IconCatalog.Edit,
+                RequestedShortcut = KeyboardShortcuts.EditItem,
+            });
+        }
 
         // Toggle reasoning chain expand/collapse (Ctrl+Shift+T)
         if (hasReasoningContent && onToggleReasoning is not null)
@@ -223,6 +260,47 @@ internal static partial class SessionCommandBuilder
             Subtitle = "重置发送给 AI 的历史记忆，完整保留本地记录",
             RequestedShortcut = KeyboardShortcuts.NewContextDivider,
         });
+
+        // Smart context summary compression (Ctrl+Shift+U)
+        if (!isRunning && session.TurnCount >= 2)
+        {
+            list.Add(new CommandContextItem(new AnonymousCommand(() =>
+            {
+                var statusMsg = new StatusMessage
+                {
+                    Message = "正在调用模型压缩历史上下文为前情摘要…",
+                    State = MessageState.Info,
+                    Progress = new ProgressState { IsIndeterminate = true },
+                };
+                ExtensionHost.ShowStatus(statusMsg, StatusContext.Page);
+
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    var (ok, msg) = await services.TaskManager.CompressContextWithSummaryAsync(session.Id).ConfigureAwait(false);
+                    ExtensionHost.HideStatus(statusMsg);
+                    if (ok)
+                    {
+                        refreshPage();
+                    }
+
+                    new ToastStatusMessage(new StatusMessage
+                    {
+                        Message = msg,
+                        State = ok ? MessageState.Success : MessageState.Error,
+                    }).Show();
+                });
+            })
+            {
+                Name = "压缩历史为摘要并开启新上下文",
+                Icon = IconCatalog.SplitContext,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "智能压缩历史并开启新上下文",
+                Subtitle = "提炼前情摘要作为新上下文起点，既省 Token 又不失忆",
+                RequestedShortcut = KeyboardShortcuts.CompressContext,
+            });
+        }
 
         // Rename / Archive (F2)
         list.Add(new CommandContextItem(new RenameSessionPage(services, session.Id, refreshPage))

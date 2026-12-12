@@ -7,7 +7,21 @@ public sealed record ContextWindowStats(
     int MaxTurns,
     int ActiveMessages,
     int EstimatedChars,
-    int EstimatedTokens);
+    int EstimatedTokens,
+    int RealLastInputTokens = 0,
+    int RealLastOutputTokens = 0,
+    int CachedTokens = 0,
+    int ModelContextWindowTokens = 128_000)
+{
+    public int EffectiveContextTokens => RealLastInputTokens > 0 ? RealLastInputTokens : EstimatedTokens;
+
+    public double UsageRatio =>
+        ModelContextWindowTokens <= 0
+            ? 0.0
+            : Math.Min(1.0, (double)EffectiveContextTokens / ModelContextWindowTokens);
+
+    public bool IsNearCapacity => UsageRatio >= 0.80;
+}
 
 public sealed record ContextWindowBuildResult(
     AiChatRequest Request,
@@ -20,21 +34,38 @@ public static class ContextWindowBuilder
         IReadOnlyList<ChatMessage> eligibleMessages,
         GlobalChatSettings globalSettings,
         long? excludeMessageId = null,
-        IReadOnlyList<ChatAttachment>? latestUserAttachments = null)
+        IReadOnlyList<ChatAttachment>? latestUserAttachments = null,
+        Func<string?, IReadOnlyList<ChatAttachment>>? attachmentLoader = null,
+        int modelContextWindowTokens = 128_000)
     {
-        var systemPrompt = !string.IsNullOrWhiteSpace(session.SystemPrompt)
+        var baseSystemPrompt = !string.IsNullOrWhiteSpace(session.SystemPrompt)
             ? session.SystemPrompt.Trim()
             : globalSettings.DefaultSystemPrompt?.Trim();
 
+        var summaryBlocks = new List<string>();
         var filtered = new List<AiChatMessage>();
         var turnSet = new HashSet<int>();
-        var totalChars = systemPrompt?.Length ?? 0;
+        var totalChars = baseSystemPrompt?.Length ?? 0;
+        var lastInputTokens = 0;
+        var lastOutputTokens = 0;
+        var lastCachedTokens = 0;
 
         for (var i = 0; i < eligibleMessages.Count; i++)
         {
             var msg = eligibleMessages[i];
             if (excludeMessageId.HasValue && msg.Id == excludeMessageId.Value)
             {
+                continue;
+            }
+
+            if (string.Equals(msg.Role, ChatMessageRole.ContextSummary, StringComparison.Ordinal))
+            {
+                if (!string.IsNullOrWhiteSpace(msg.Content))
+                {
+                    summaryBlocks.Add(msg.Content.Trim());
+                    totalChars += msg.Content.Length;
+                }
+
                 continue;
             }
 
@@ -48,7 +79,30 @@ public static class ContextWindowBuilder
                 continue;
             }
 
-            filtered.Add(new AiChatMessage(msg.Role, msg.Content));
+            if (msg.InputTokens > 0)
+            {
+                lastInputTokens = msg.InputTokens;
+                lastCachedTokens = msg.CachedTokens;
+            }
+
+            if (msg.OutputTokens > 0)
+            {
+                lastOutputTokens = msg.OutputTokens;
+            }
+
+            IReadOnlyList<ChatAttachment>? restoredAttachments = null;
+            if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.Ordinal) &&
+                !string.IsNullOrWhiteSpace(msg.AttachmentsJson) &&
+                attachmentLoader is not null)
+            {
+                var loaded = attachmentLoader(msg.AttachmentsJson);
+                if (loaded.Count > 0)
+                {
+                    restoredAttachments = loaded;
+                }
+            }
+
+            filtered.Add(new AiChatMessage(msg.Role, msg.Content, restoredAttachments));
             turnSet.Add(msg.TurnIndex);
             totalChars += msg.Content.Length;
         }
@@ -65,9 +119,10 @@ public static class ContextWindowBuilder
             }
         }
 
+        var mergedSystemPrompt = MergeSystemPromptWithSummaries(baseSystemPrompt, summaryBlocks);
         var request = new AiChatRequest(
             Model: session.Model,
-            SystemPrompt: string.IsNullOrWhiteSpace(systemPrompt) ? null : systemPrompt,
+            SystemPrompt: mergedSystemPrompt,
             Messages: filtered,
             Temperature: globalSettings.Temperature);
 
@@ -76,7 +131,11 @@ public static class ContextWindowBuilder
             MaxTurns: Math.Clamp(globalSettings.MaxContextTurns, 1, 100),
             ActiveMessages: filtered.Count,
             EstimatedChars: totalChars,
-            EstimatedTokens: EstimateTokens(totalChars));
+            EstimatedTokens: EstimateTokens(totalChars),
+            RealLastInputTokens: lastInputTokens,
+            RealLastOutputTokens: lastOutputTokens,
+            CachedTokens: lastCachedTokens,
+            ModelContextWindowTokens: modelContextWindowTokens);
 
         return new ContextWindowBuildResult(request, stats);
     }
@@ -85,9 +144,17 @@ public static class ContextWindowBuilder
         ChatSession session,
         IReadOnlyList<ChatMessage> eligibleMessages,
         ChatMessage pausedAssistantMessage,
-        GlobalChatSettings globalSettings)
+        GlobalChatSettings globalSettings,
+        Func<string?, IReadOnlyList<ChatAttachment>>? attachmentLoader = null,
+        int modelContextWindowTokens = 128_000)
     {
-        var baseResult = BuildRequest(session, eligibleMessages, globalSettings, excludeMessageId: pausedAssistantMessage.Id);
+        var baseResult = BuildRequest(
+            session,
+            eligibleMessages,
+            globalSettings,
+            excludeMessageId: pausedAssistantMessage.Id,
+            attachmentLoader: attachmentLoader,
+            modelContextWindowTokens: modelContextWindowTokens);
         var messages = new List<AiChatMessage>(baseResult.Request.Messages);
 
         var partial = pausedAssistantMessage.Content?.TrimEnd() ?? string.Empty;
@@ -115,7 +182,8 @@ public static class ContextWindowBuilder
     public static ContextWindowStats ComputeStats(
         ChatSession session,
         IReadOnlyList<ChatMessage> eligibleMessages,
-        GlobalChatSettings globalSettings)
+        GlobalChatSettings globalSettings,
+        int modelContextWindowTokens = 128_000)
     {
         var systemPrompt = !string.IsNullOrWhiteSpace(session.SystemPrompt)
             ? session.SystemPrompt.Trim()
@@ -124,9 +192,18 @@ public static class ContextWindowBuilder
         var totalChars = systemPrompt?.Length ?? 0;
         var turnSet = new HashSet<int>();
         var msgCount = 0;
+        var lastInputTokens = 0;
+        var lastOutputTokens = 0;
+        var lastCachedTokens = 0;
 
         foreach (var msg in eligibleMessages)
         {
+            if (string.Equals(msg.Role, ChatMessageRole.ContextSummary, StringComparison.Ordinal))
+            {
+                totalChars += msg.Content?.Length ?? 0;
+                continue;
+            }
+
             if (msg.Role is not (ChatMessageRole.User or ChatMessageRole.Assistant))
             {
                 continue;
@@ -135,6 +212,17 @@ public static class ContextWindowBuilder
             if (msg.Status == MessageStatus.Error || string.IsNullOrWhiteSpace(msg.Content))
             {
                 continue;
+            }
+
+            if (msg.InputTokens > 0)
+            {
+                lastInputTokens = msg.InputTokens;
+                lastCachedTokens = msg.CachedTokens;
+            }
+
+            if (msg.OutputTokens > 0)
+            {
+                lastOutputTokens = msg.OutputTokens;
             }
 
             totalChars += msg.Content.Length;
@@ -147,9 +235,26 @@ public static class ContextWindowBuilder
             MaxTurns: Math.Clamp(globalSettings.MaxContextTurns, 1, 100),
             ActiveMessages: msgCount,
             EstimatedChars: totalChars,
-            EstimatedTokens: EstimateTokens(totalChars));
+            EstimatedTokens: EstimateTokens(totalChars),
+            RealLastInputTokens: lastInputTokens,
+            RealLastOutputTokens: lastOutputTokens,
+            CachedTokens: lastCachedTokens,
+            ModelContextWindowTokens: modelContextWindowTokens);
     }
 
     public static int EstimateTokens(int charCount) =>
         charCount <= 0 ? 0 : Math.Max(1, (int)Math.Ceiling(charCount * 0.55));
+
+    private static string? MergeSystemPromptWithSummaries(string? baseSystemPrompt, List<string> summaries)
+    {
+        if (summaries.Count == 0)
+        {
+            return string.IsNullOrWhiteSpace(baseSystemPrompt) ? null : baseSystemPrompt;
+        }
+
+        var summaryBlock = "【历史对话前情摘要（供延续上下文参考）】\n" + string.Join("\n\n", summaries);
+        return string.IsNullOrWhiteSpace(baseSystemPrompt)
+            ? summaryBlock
+            : $"{baseSystemPrompt}\n\n---\n\n{summaryBlock}";
+    }
 }

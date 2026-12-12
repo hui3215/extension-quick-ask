@@ -161,4 +161,96 @@ public sealed class MarkdownConversationFormatterTests
         Assert.Contains("上一轮提问", followUpPreview, StringComparison.Ordinal);
         Assert.Contains("上一轮回答参考", followUpPreview, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void ExtractAllCodeBlocks_ExtractsMultipleLanguagesLineCountsAndUnclosedBlock()
+    {
+        const string markdown = """
+            步骤一：安装依赖
+            ```bash
+            dotnet add package Microsoft.Web.WebView2
+            ```
+
+            步骤二：核心实现
+            ```csharp
+            public sealed class Demo
+            {
+                public int Value => 42;
+            }
+            ```
+
+            步骤三：未闭合的流式片段
+            ```json
+            {"status": "streaming"
+            """;
+
+        var blocks = MarkdownConversationFormatter.ExtractAllCodeBlocks(markdown);
+
+        Assert.Equal(3, blocks.Count);
+        Assert.Equal(1, blocks[0].Index);
+        Assert.Equal("bash", blocks[0].Language);
+        Assert.Equal(1, blocks[0].LineCount);
+        Assert.Equal("dotnet add package Microsoft.Web.WebView2", blocks[0].PreviewLine);
+
+        Assert.Equal(2, blocks[1].Index);
+        Assert.Equal("csharp", blocks[1].Language);
+        Assert.Equal(4, blocks[1].LineCount);
+        Assert.Equal("public sealed class Demo", blocks[1].PreviewLine);
+
+        Assert.Equal(3, blocks[2].Index);
+        Assert.Equal("json", blocks[2].Language);
+        Assert.Contains("\"status\": \"streaming\"", blocks[2].Code, StringComparison.Ordinal);
+
+        Assert.Equal(blocks[2].Code, MarkdownConversationFormatter.ExtractLastCodeBlock(markdown));
+    }
+
+    [Fact]
+    public void FormatConversation_RendersContextSummaryBannerAndRealTokenSpeed()
+    {
+        var messages = new List<ChatMessage>
+        {
+            new()
+            {
+                Id = 1,
+                SessionId = "s1",
+                TurnIndex = 1,
+                Role = ChatMessageRole.ContextSummary,
+                Content = "已确认采用 SQLite 存储与连接池复用。",
+            },
+            new()
+            {
+                Id = 2,
+                SessionId = "s1",
+                TurnIndex = 2,
+                Role = ChatMessageRole.User,
+                Content = "继续下一步",
+            },
+            new()
+            {
+                Id = 3,
+                SessionId = "s1",
+                TurnIndex = 2,
+                Role = ChatMessageRole.Assistant,
+                Model = "deepseek-reasoner",
+                Content = "下一步建议补充端到端单测。",
+                Status = MessageStatus.Complete,
+                ElapsedMs = 2000,
+                InputTokens = 1000,
+                OutputTokens = 120,
+            },
+        };
+
+        var md = MarkdownConversationFormatter.FormatConversation(
+            SampleSession,
+            messages,
+            liveSnapshot: null,
+            SampleStats,
+            maxRenderedTurns: 8,
+            options: ConversationFormatOptions.CleanCanvas);
+
+        Assert.Contains("前情摘要", md, StringComparison.Ordinal);
+        Assert.Contains("已确认采用 SQLite 存储与连接池复用。", md, StringComparison.Ordinal);
+        Assert.Contains("120 tok", md, StringComparison.Ordinal);
+        Assert.Contains("60 tok/s", md, StringComparison.Ordinal);
+    }
 }

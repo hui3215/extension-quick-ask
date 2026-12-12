@@ -9,9 +9,15 @@ public sealed record ChatRuntimeSnapshot(
     string CurrentContent,
     string? CurrentReasoning,
     string? ErrorMessage,
-    long ElapsedMs)
+    long ElapsedMs,
+    int InputTokens = 0,
+    int OutputTokens = 0,
+    int CachedTokens = 0)
 {
     public int TotalGeneratedChars => (CurrentContent?.Length ?? 0) + (CurrentReasoning?.Length ?? 0);
+
+    public double TokensPerSecond =>
+        OutputTokens > 0 && ElapsedMs >= 200 ? OutputTokens / (ElapsedMs / 1000.0) : 0.0;
 }
 
 public sealed record SessionUpdateInfo(

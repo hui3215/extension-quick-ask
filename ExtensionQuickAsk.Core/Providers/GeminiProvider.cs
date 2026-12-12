@@ -31,17 +31,26 @@ public sealed class GeminiProvider : AiProviderBase
         try
         {
             using var timeoutCts = CreateTimeoutTokenSource(globalSettings, cancellationToken);
-            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint)
-            {
-                Content = CreateJsonContent(jsonPayload),
-            };
-            httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-            httpRequest.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
-
             HttpResponseMessage response;
             try
             {
-                response = await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+                response = await SendWithRetryAsync(
+                    client,
+                    () =>
+                    {
+                        var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                        {
+                            Content = CreateJsonContent(jsonPayload),
+                        };
+                        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                        req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
+                        ApplyCustomHeaders(req, config);
+                        return req;
+                    },
+                    HttpCompletionOption.ResponseHeadersRead,
+                    timeoutCts.Token,
+                    maxRetries: 1,
+                    defaultRetryDelayMs: HttpClientFactory is null ? 1000 : 10).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -115,6 +124,7 @@ public sealed class GeminiProvider : AiProviderBase
                 using var timeoutCts = CreateTimeoutTokenSource(globalSettings with { TimeoutSeconds = Math.Clamp(globalSettings.TimeoutSeconds, 10, 30) }, cancellationToken);
                 using var req = new HttpRequestMessage(HttpMethod.Get, endpoint);
                 req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
+                ApplyCustomHeaders(req, config);
 
                 using var resp = await client.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
                 await EnsureSuccessStatusCodeAsync(resp, config.DisplayName, "models", timeoutCts.Token).ConfigureAwait(false);
@@ -143,7 +153,7 @@ public sealed class GeminiProvider : AiProviderBase
         }
     }
 
-    private static IReadOnlyList<AiModelInfo> ParseGeminiModelList(string json)
+    private static List<AiModelInfo> ParseGeminiModelList(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
         {
@@ -332,6 +342,17 @@ public sealed class GeminiProvider : AiProviderBase
             {
                 var detail = ExtractServerErrorMessage(json);
                 throw new AiProviderException($"[Gemini] 接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+            }
+
+            if (root.TryGetProperty("usageMetadata", out var usageMeta) && usageMeta.ValueKind == JsonValueKind.Object)
+            {
+                var inTok = usageMeta.TryGetProperty("promptTokenCount", out var p) && p.TryGetInt32(out var pv) && pv > 0 ? pv : 0;
+                var outTok = usageMeta.TryGetProperty("candidatesTokenCount", out var c) && c.TryGetInt32(out var cv) && cv > 0 ? cv : 0;
+                var cacheTok = usageMeta.TryGetProperty("cachedContentTokenCount", out var cc) && cc.TryGetInt32(out var ccv) && ccv > 0 ? ccv : 0;
+                if (inTok > 0 || outTok > 0)
+                {
+                    yield return new AiStreamChunk(AiChunkKind.Usage, string.Empty, inTok, outTok, cacheTok);
+                }
             }
 
             if (!root.TryGetProperty("candidates", out var candidates) ||

@@ -10,9 +10,15 @@ public enum AiChunkKind
 {
     Content = 0,
     Reasoning = 1,
+    Usage = 2,
 }
 
-public readonly record struct AiStreamChunk(AiChunkKind Kind, string Text);
+public readonly record struct AiStreamChunk(
+    AiChunkKind Kind,
+    string Text,
+    int InputTokens = 0,
+    int OutputTokens = 0,
+    int CachedTokens = 0);
 
 public sealed record AiChatMessage(
     string Role,

@@ -80,28 +80,42 @@ public class OpenAiCompatibleProvider : AiProviderBase
         var endpoint = ResolveEndpoint(config.BaseUrl, out var isResponsesApi);
         var jsonPayload = isResponsesApi
             ? BuildResponsesPayload(request)
-            : BuildChatCompletionsPayload(request);
+            : BuildChatCompletionsPayload(request, includeUsageOption: true);
 
         var client = CreateHttpClient(globalSettings, out var shouldDispose);
         try
         {
             using var timeoutCts = CreateTimeoutTokenSource(globalSettings, cancellationToken);
-            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint)
-            {
-                Content = CreateJsonContent(jsonPayload),
-            };
-            httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-            if (!string.IsNullOrWhiteSpace(apiKey))
-            {
-                httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
-            }
-
             HttpResponseMessage response;
             try
             {
-                response = await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+                response = await SendOpenAiPostAsync(client, endpoint, jsonPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+
+                // Auto-fallback for older OpenAI-compatible proxies that reject stream_options
+                if (!isResponsesApi && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                {
+                    var errBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                    if (errBody.Contains("stream_options", StringComparison.OrdinalIgnoreCase) ||
+                        errBody.Contains("include_usage", StringComparison.OrdinalIgnoreCase))
+                    {
+                        response.Dispose();
+                        var fallbackPayload = BuildChatCompletionsPayload(request, includeUsageOption: false);
+                        response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var detail = ExtractServerErrorMessage(errBody);
+                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
+                        response.Dispose();
+                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                    }
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (AiProviderException)
             {
                 throw;
             }
@@ -193,7 +207,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
                      uri.Host.Contains("bigmodel.cn", StringComparison.OrdinalIgnoreCase)))
                 {
                     var paasUrl = $"{uri.Scheme}://{uri.Authority}/api/paas/v4/models";
-                    var fallbackResult = await FetchOpenAiModelsFromUrlAsync(paasUrl, config.DisplayName, apiKey, globalSettings, cancellationToken).ConfigureAwait(false);
+                    var fallbackResult = await FetchOpenAiModelsFromUrlAsync(paasUrl, config, apiKey, globalSettings, cancellationToken).ConfigureAwait(false);
                     if (fallbackResult.Success && fallbackResult.Models.Count > 0)
                     {
                         return fallbackResult;
@@ -204,7 +218,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
             }
 
             var modelsUrl = ResolveModelsEndpoint(config.BaseUrl);
-            return await FetchOpenAiModelsFromUrlAsync(modelsUrl, config.DisplayName, apiKey, globalSettings, cancellationToken).ConfigureAwait(false);
+            return await FetchOpenAiModelsFromUrlAsync(modelsUrl, config, apiKey, globalSettings, cancellationToken).ConfigureAwait(false);
         }
         catch (AiProviderException ex)
         {
@@ -216,9 +230,38 @@ public class OpenAiCompatibleProvider : AiProviderBase
         }
     }
 
+    private Task<HttpResponseMessage> SendOpenAiPostAsync(
+        HttpClient client,
+        string endpoint,
+        string jsonPayload,
+        string apiKey,
+        ProviderConfig config,
+        CancellationToken cancellationToken) =>
+        SendWithRetryAsync(
+            client,
+            () =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Content = CreateJsonContent(jsonPayload),
+                };
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                if (!string.IsNullOrWhiteSpace(apiKey))
+                {
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+                }
+
+                ApplyCustomHeaders(req, config);
+                return req;
+            },
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken,
+            maxRetries: 1,
+            defaultRetryDelayMs: HttpClientFactory is null ? 1000 : 10);
+
     private async Task<ModelFetchResult> FetchOpenAiModelsFromUrlAsync(
         string modelsUrl,
-        string providerName,
+        ProviderConfig config,
         string apiKey,
         GlobalChatSettings globalSettings,
         CancellationToken cancellationToken)
@@ -233,14 +276,16 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
             }
 
+            ApplyCustomHeaders(req, config);
+
             using var resp = await client.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
-            await EnsureSuccessStatusCodeAsync(resp, providerName, "models", timeoutCts.Token).ConfigureAwait(false);
+            await EnsureSuccessStatusCodeAsync(resp, config.DisplayName, "models", timeoutCts.Token).ConfigureAwait(false);
 
             var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
             var models = ParseOpenAiModelList(body);
             return models.Count > 0
                 ? new ModelFetchResult(true, models, $"已自动获取 {models.Count} 个模型")
-                : new ModelFetchResult(false, [], $"[{providerName}] 接口未返回任何可用模型列表。");
+                : new ModelFetchResult(false, [], $"[{config.DisplayName}] 接口未返回任何可用模型列表。");
         }
         finally
         {
@@ -358,7 +403,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
         return null;
     }
 
-    private string BuildChatCompletionsPayload(AiChatRequest request)
+    private string BuildChatCompletionsPayload(AiChatRequest request, bool includeUsageOption = true)
     {
         var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
         if (!hasImages)
@@ -380,6 +425,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 Messages = messages,
                 Stream = true,
                 Temperature = SupportsTemperature(request.Model) ? Math.Clamp(request.Temperature, 0.0, 2.0) : null,
+                StreamOptions = includeUsageOption ? new OpenAiStreamOptionsDto { IncludeUsage = true } : null,
             };
 
             return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.OpenAiChatRequestDto);
@@ -390,6 +436,11 @@ public class OpenAiCompatibleProvider : AiProviderBase
             ["model"] = request.Model,
             ["stream"] = true,
         };
+        if (includeUsageOption)
+        {
+            root["stream_options"] = new JsonObject { ["include_usage"] = true };
+        }
+
         if (SupportsTemperature(request.Model))
         {
             root["temperature"] = Math.Clamp(request.Temperature, 0.0, 2.0);
@@ -489,6 +540,11 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 throw new AiProviderException($"接口返回错误：{SanitizeErrorText(errMsg ?? string.Empty)}");
             }
 
+            if (TryExtractUsageChunk(root, out var usageChunk))
+            {
+                yield return usageChunk;
+            }
+
             if (!root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
             {
                 yield break;
@@ -552,6 +608,11 @@ public class OpenAiCompatibleProvider : AiProviderBase
             {
                 var detail = ExtractServerErrorMessage(json);
                 throw new AiProviderException($"接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+            }
+
+            if (TryExtractUsageChunk(root, out var nonStreamUsage))
+            {
+                yield return nonStreamUsage;
             }
 
             // OpenAI standard Chat Completions non-streaming JSON
@@ -661,6 +722,13 @@ public class OpenAiCompatibleProvider : AiProviderBase
             {
                 yield return new AiStreamChunk(AiChunkKind.Reasoning, reasoningDelta);
             }
+            else if (string.Equals(type, "response.completed", StringComparison.Ordinal) &&
+                     root.TryGetProperty("response", out var respObj) &&
+                     respObj.ValueKind == JsonValueKind.Object &&
+                     TryExtractUsageChunk(respObj, out var respUsage))
+            {
+                yield return respUsage;
+            }
             else if (string.Equals(type, "error", StringComparison.Ordinal) ||
                      string.Equals(type, "response.failed", StringComparison.Ordinal))
             {
@@ -668,6 +736,40 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 throw new AiProviderException($"Responses API 返回错误：{(string.IsNullOrWhiteSpace(msg) ? "未知错误" : msg)}");
             }
         }
+    }
+
+    private static bool TryExtractUsageChunk(JsonElement root, out AiStreamChunk chunk)
+    {
+        chunk = default;
+        if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var input = TryGetPositiveInt(usage, "prompt_tokens") ?? TryGetPositiveInt(usage, "input_tokens") ?? 0;
+        var output = TryGetPositiveInt(usage, "completion_tokens") ?? TryGetPositiveInt(usage, "output_tokens") ?? 0;
+        var cached = 0;
+
+        if (usage.TryGetProperty("prompt_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object)
+        {
+            cached = TryGetPositiveInt(details, "cached_tokens") ?? 0;
+        }
+        else if (usage.TryGetProperty("input_tokens_details", out var inDetails) && inDetails.ValueKind == JsonValueKind.Object)
+        {
+            cached = TryGetPositiveInt(inDetails, "cached_tokens") ?? 0;
+        }
+        else
+        {
+            cached = TryGetPositiveInt(usage, "prompt_cache_hit_tokens") ?? 0;
+        }
+
+        if (input <= 0 && output <= 0)
+        {
+            return false;
+        }
+
+        chunk = new AiStreamChunk(AiChunkKind.Usage, string.Empty, input, output, cached);
+        return true;
     }
 
     private static bool TryGetNonEmptyString(JsonElement element, string propertyName, out string value)

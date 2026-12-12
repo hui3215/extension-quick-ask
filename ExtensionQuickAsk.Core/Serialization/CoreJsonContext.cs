@@ -9,8 +9,11 @@ namespace ExtensionQuickAsk.Core.Serialization;
     WriteIndented = false)]
 [JsonSerializable(typeof(List<string>))]
 [JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(List<AiModelInfo>))]
 [JsonSerializable(typeof(AiModelInfo))]
+[JsonSerializable(typeof(List<PersistedAttachmentMeta>))]
+[JsonSerializable(typeof(PersistedAttachmentMeta))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
 }

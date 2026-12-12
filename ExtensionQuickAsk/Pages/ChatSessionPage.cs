@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text;
 using System.Threading;
@@ -17,7 +18,8 @@ internal sealed record DeferredPromptRequest(
     string? Model = null,
     string? SystemPrompt = null,
     bool AttachClipboard = false,
-    IReadOnlyList<ChatAttachment>? Attachments = null);
+    IReadOnlyList<ChatAttachment>? Attachments = null,
+    string? FetchUrl = null);
 
 internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 {
@@ -31,16 +33,20 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     };
 
     private InlineFollowUpForm _followUpForm;
+    private IContent[] _contentItems;
     private string? _sessionId;
     private DeferredPromptRequest? _deferredRequest;
     private bool _subscribed;
     private bool _statusShown;
+    private bool _isWebFetching;
     private bool? _collapseReasoningOverride;
     private long _mermaidRevision;
 
-    // Stable historical prefix cache to avoid rescanning Mermaid regexes on every streaming tick
+    // Stable historical prefix cache to avoid rescanning Mermaid/code blocks on every streaming tick
     private string _cachedPrefixKey = string.Empty;
-    private string _cachedPrefixMarkdown = string.Empty;
+    private List<IContent> _cachedPrefixItems = [];
+    private bool _isStreamingLayoutActive;
+    private string _lastStaticMarkdown = string.Empty;
 
     private SessionRunStatus _lastBuiltCommandsStatus = (SessionRunStatus)(-1);
     private int _lastBuiltTurnCount = -1;
@@ -58,8 +64,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         Name = "打开会话";
 
         _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
+        _contentItems = [_markdownContent, _followUpForm];
         EnsureSubscribedLocked();
-        RefreshView(rebuildCommands: true);
+        RefreshView(rebuildCommands: true, suppressItemsChanged: true);
     }
 
     private ChatSessionPage(AppServices services, DeferredPromptRequest deferredRequest)
@@ -77,6 +84,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
         // Zero event subscriptions in constructor: discarded keystroke previews are immediately GC-eligible.
         _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
+        _contentItems = [_markdownContent, _followUpForm];
     }
 
     public static ChatSessionPage CreateForDeferredPrompt(AppServices services, DeferredPromptRequest request) =>
@@ -91,14 +99,20 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         if (!string.IsNullOrWhiteSpace(_sessionId))
         {
             _services.TaskManager.MarkSessionViewing(_sessionId);
-            RefreshView(rebuildCommands: true);
+            RefreshView(rebuildCommands: true, suppressItemsChanged: true);
         }
 
-        return [_markdownContent, _followUpForm];
+        lock (_refreshLock)
+        {
+            return _contentItems;
+        }
     }
 
-    public void RefreshView(bool rebuildCommands)
+    public void RefreshView(bool rebuildCommands, bool suppressItemsChanged = false)
     {
+        var shouldRaiseItemsChanged = false;
+        var itemCount = 0;
+
         lock (_refreshLock)
         {
             if (_disposed || string.IsNullOrWhiteSpace(_sessionId))
@@ -114,70 +128,96 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 IsLoading = false;
                 Details = null;
                 _markdownContent.Body = "该会话已被删除。";
+                _contentItems = [_markdownContent];
+                _isStreamingLayoutActive = false;
+                _lastStaticMarkdown = string.Empty;
                 Commands = [];
-                return;
+                shouldRaiseItemsChanged = !suppressItemsChanged;
+                itemCount = _contentItems.Length;
             }
-
-            var global = _services.SettingsManager.GetSnapshot();
-            var live = _services.TaskManager.GetLiveSnapshot(_sessionId);
-            var effectiveStatus = live?.Status ?? session.Status;
-            var collapseReasoning = _collapseReasoningOverride ?? global.CollapseReasoningWhenDone;
-
-            var recentMessages = _services.Repository.GetRecentMessagesForDisplay(_sessionId, global.MaxRenderedTurns);
-            var contextMessages = _services.Repository.GetMessagesForContext(_sessionId, session.ContextBoundaryId, global.MaxContextTurns);
-            var stats = ContextWindowBuilder.ComputeStats(session, contextMessages, global);
-
-            var hasReasoning = !string.IsNullOrWhiteSpace(live?.CurrentReasoning) ||
-                               recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
-
-            Title = session.Title;
-            Icon = IconCatalog.GetStatusOrProviderIcon(effectiveStatus, session.ProviderId);
-            AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId);
-            IsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
-
-            var formatOptions = new ConversationFormatOptions(
-                CollapseCompletedReasoning: collapseReasoning,
-                IncludeInlineHeader: false,
-                IncludeInlineStreamingStatus: false,
-                ShowMermaidSourceWhenRendered: false);
-
-            _markdownContent.Body = BuildConversationMarkdownLocked(
-                session,
-                recentMessages,
-                live,
-                stats,
-                global,
-                formatOptions);
-
-            UpdateStreamingStatusLocked(effectiveStatus, live);
-
-            var shouldRebuildCommands = rebuildCommands ||
-                                        _lastBuiltCommandsStatus != effectiveStatus ||
-                                        _lastBuiltTurnCount != session.TurnCount ||
-                                        !string.Equals(_lastBuiltModel, session.Model, StringComparison.Ordinal) ||
-                                        _lastBuiltPinned != session.IsPinned ||
-                                        _lastBuiltHasReasoning != hasReasoning ||
-                                        _lastBuiltReasoningCollapsed != collapseReasoning;
-
-            if (shouldRebuildCommands)
+            else
             {
-                _lastBuiltCommandsStatus = effectiveStatus;
-                _lastBuiltTurnCount = session.TurnCount;
-                _lastBuiltModel = session.Model;
-                _lastBuiltPinned = session.IsPinned;
-                _lastBuiltHasReasoning = hasReasoning;
-                _lastBuiltReasoningCollapsed = collapseReasoning;
+                var global = _services.SettingsManager.GetSnapshot();
+                var live = _services.TaskManager.GetLiveSnapshot(_sessionId);
+                var effectiveStatus = live?.Status ?? session.Status;
+                var collapseReasoning = _collapseReasoningOverride ?? global.CollapseReasoningWhenDone;
 
-                Details = BuildSessionDetails(session, effectiveStatus, live, stats, hasReasoning, collapseReasoning);
-                Commands = SessionCommandBuilder.BuildSessionCommands(
-                    _services,
+                var recentMessages = _services.Repository.GetRecentMessagesForDisplay(_sessionId, global.MaxRenderedTurns);
+                if (_isWebFetching && recentMessages.Count == 0 && live is null)
+                {
+                    return;
+                }
+
+                var contextMessages = _services.Repository.GetMessagesForContext(_sessionId, session.ContextBoundaryId, global.MaxContextTurns);
+                var providerCfg = _services.Repository.GetProviderConfig(session.ProviderId);
+                var modelCtxWindow = providerCfg.GetEffectiveModels()
+                    .FirstOrDefault(m => string.Equals(m.Id, session.Model, StringComparison.OrdinalIgnoreCase))
+                    ?.ContextWindowTokens ?? AiModelInfo.InferMetadata(session.Model).ContextWindowTokens;
+                var stats = ContextWindowBuilder.ComputeStats(session, contextMessages, global, modelCtxWindow);
+
+                var hasReasoning = !string.IsNullOrWhiteSpace(live?.CurrentReasoning) ||
+                                   recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
+
+                Title = session.Title;
+                Icon = IconCatalog.GetStatusOrProviderIcon(effectiveStatus, session.ProviderId);
+                AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId);
+                IsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+
+                var formatOptions = new ConversationFormatOptions(
+                    CollapseCompletedReasoning: collapseReasoning,
+                    IncludeInlineHeader: false,
+                    IncludeInlineStreamingStatus: false,
+                    ShowMermaidSourceWhenRendered: false);
+
+                var structureChanged = UpdateContentLocked(
                     session,
-                    effectiveStatus,
-                    () => RefreshView(rebuildCommands: true),
-                    hasReasoningContent: hasReasoning,
-                    isReasoningCollapsed: collapseReasoning,
-                    onToggleReasoning: ToggleReasoningExpanded);
+                    recentMessages,
+                    live,
+                    stats,
+                    global,
+                    formatOptions);
+
+                if (structureChanged && !suppressItemsChanged)
+                {
+                    shouldRaiseItemsChanged = true;
+                    itemCount = _contentItems.Length;
+                }
+
+                UpdateStreamingStatusLocked(effectiveStatus, live);
+
+                var shouldRebuildCommands = rebuildCommands ||
+                                            _lastBuiltCommandsStatus != effectiveStatus ||
+                                            _lastBuiltTurnCount != session.TurnCount ||
+                                            !string.Equals(_lastBuiltModel, session.Model, StringComparison.Ordinal) ||
+                                            _lastBuiltPinned != session.IsPinned ||
+                                            _lastBuiltHasReasoning != hasReasoning ||
+                                            _lastBuiltReasoningCollapsed != collapseReasoning;
+
+                if (shouldRebuildCommands)
+                {
+                    _lastBuiltCommandsStatus = effectiveStatus;
+                    _lastBuiltTurnCount = session.TurnCount;
+                    _lastBuiltModel = session.Model;
+                    _lastBuiltPinned = session.IsPinned;
+                    _lastBuiltHasReasoning = hasReasoning;
+                    _lastBuiltReasoningCollapsed = collapseReasoning;
+
+                    Details = BuildSessionDetails(session, effectiveStatus, live, stats, hasReasoning, collapseReasoning);
+                    Commands = SessionCommandBuilder.BuildSessionCommands(
+                        _services,
+                        session,
+                        effectiveStatus,
+                        () => RefreshView(rebuildCommands: true),
+                        hasReasoningContent: hasReasoning,
+                        isReasoningCollapsed: collapseReasoning,
+                        onToggleReasoning: ToggleReasoningExpanded);
+                }
             }
+        }
+
+        if (shouldRaiseItemsChanged)
+        {
+            RaiseItemsChanged(itemCount);
         }
     }
 
@@ -259,6 +299,60 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 }
             }
 
+            if (!string.IsNullOrWhiteSpace(req.FetchUrl) && Uri.TryCreate(req.FetchUrl, UriKind.Absolute, out var fetchUri))
+            {
+                var webSession = _services.TaskManager.CreateSession(
+                    providerId: req.ProviderId,
+                    model: req.Model,
+                    title: MarkdownConversationFormatter.GenerateAutoTitle(
+                        string.IsNullOrWhiteSpace(finalPrompt) ? $"网页总结：{fetchUri.Host}" : finalPrompt),
+                    systemPrompt: req.SystemPrompt,
+                    isTemporary: true);
+
+                _sessionId = webSession.Id;
+                Id = $"quickask.session.{webSession.Id}";
+                _services.PageRegistry.RegisterOrReplace(webSession.Id, this);
+                EnsureSubscribedLocked();
+
+                IsLoading = true;
+                _isWebFetching = true;
+                _markdownContent.Body = $"*正在抓取网页正文：`{fetchUri.AbsoluteUri}` …*";
+                _contentItems = [_markdownContent, _followUpForm];
+                var capturedSessionId = webSession.Id;
+                var capturedQuestion = finalPrompt;
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    var settings = _services.SettingsManager.GetSnapshot();
+                    var fetched = await WebPageContentFetcher.FetchReadableTextAsync(fetchUri, settings).ConfigureAwait(false);
+                    if (!fetched.Success)
+                    {
+                        lock (_refreshLock)
+                        {
+                            _isWebFetching = false;
+                            _markdownContent.Body = $"> **[网页抓取失败]** {fetched.ErrorMessage}\n\nURL：`{fetchUri.AbsoluteUri}`";
+                            IsLoading = false;
+                        }
+
+                        return;
+                    }
+
+                    lock (_refreshLock)
+                    {
+                        _isWebFetching = false;
+                    }
+
+                    var titleLine = string.IsNullOrWhiteSpace(fetched.Title) ? fetchUri.Host : fetched.Title;
+                    var combinedPrompt = string.IsNullOrWhiteSpace(capturedQuestion)
+                        ? $"请结构化总结以下网页的核心要点、关键结论与行动建议：\n\n**标题**：{titleLine}\n**链接**：{fetched.Url}\n\n---\n\n{fetched.Content}"
+                        : $"{capturedQuestion}\n\n---\n**参考网页**：{titleLine} ({fetched.Url})\n\n{fetched.Content}";
+
+                    _services.TaskManager.MarkSessionViewing(capturedSessionId);
+                    _services.TaskManager.StartPrompt(capturedSessionId, combinedPrompt);
+                });
+
+                return;
+            }
+
             if (string.IsNullOrWhiteSpace(finalPrompt) && attachments.Count == 0)
             {
                 finalPrompt = "你好，请问有什么我可以协助的？";
@@ -278,7 +372,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         }
     }
 
-    private string BuildConversationMarkdownLocked(
+    private bool UpdateContentLocked(
         ChatSession session,
         IReadOnlyList<ChatMessage> recentMessages,
         ChatRuntimeSnapshot? live,
@@ -286,38 +380,50 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         GlobalChatSettings global,
         ConversationFormatOptions formatOptions)
     {
-        // During active streaming, cache the formatted prefix of all older stable messages
-        // so we don't re-run Mermaid regex scans on every streaming delta tick.
-        if (live is not null && recentMessages.Count > 1 && recentMessages[^1].Id == live.ActiveMessageId)
+        // During active streaming, keep finalized historical turns as syntax-highlighted cards
+        // and mutate ONLY _markdownContent.Body in-place for the active turn (zero flicker/scroll reset).
+        if (live is not null && recentMessages.Count > 0 && recentMessages[^1].Id == live.ActiveMessageId)
         {
             var stableCount = recentMessages.Count - 1;
-            var lastStable = recentMessages[stableCount - 1];
-            var key = $"{session.Id}|{session.TurnCount}|{global.MaxRenderedTurns}|{stableCount}|{lastStable.Id}|{lastStable.UpdatedAtUtc}|{formatOptions.CollapseCompletedReasoning}|{_mermaidRevision}";
+            var prefixRebuilt = false;
 
-            if (!string.Equals(_cachedPrefixKey, key, StringComparison.Ordinal))
+            if (stableCount > 0)
             {
-                var prefixBuilder = new StringBuilder(1024);
-                if (session.TurnCount > global.MaxRenderedTurns)
+                var lastStable = recentMessages[stableCount - 1];
+                var key = $"{session.Id}|{session.TurnCount}|{global.MaxRenderedTurns}|{stableCount}|{lastStable.Id}|{lastStable.UpdatedAtUtc}|{formatOptions.CollapseCompletedReasoning}|{_mermaidRevision}";
+
+                if (!string.Equals(_cachedPrefixKey, key, StringComparison.Ordinal))
                 {
-                    prefixBuilder.Append("> *已显示最近 ").Append(global.MaxRenderedTurns).Append(" / ").Append(session.TurnCount)
-                        .Append(" 轮对话 · 按 `Ctrl+H` 检索完整历史*\n\n");
+                    var prefixBuilder = new StringBuilder(1024);
+                    if (session.TurnCount > global.MaxRenderedTurns)
+                    {
+                        prefixBuilder.Append("> *已显示最近 ").Append(global.MaxRenderedTurns).Append(" / ").Append(session.TurnCount)
+                            .Append(" 轮对话 · 按 `Ctrl+H` 检索完整历史*\n\n");
+                    }
+
+                    var stableSlice = new ChatMessage[stableCount];
+                    for (var i = 0; i < stableCount; i++)
+                    {
+                        stableSlice[i] = recentMessages[i];
+                    }
+
+                    prefixBuilder.Append(MarkdownConversationFormatter.FormatMessagesSegment(
+                        session,
+                        stableSlice,
+                        liveSnapshot: null,
+                        code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                        formatOptions));
+
+                    _cachedPrefixKey = key;
+                    _cachedPrefixItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, prefixBuilder.ToString());
+                    prefixRebuilt = true;
                 }
-
-                var stableSlice = new ChatMessage[stableCount];
-                for (var i = 0; i < stableCount; i++)
-                {
-                    stableSlice[i] = recentMessages[i];
-                }
-
-                prefixBuilder.Append(MarkdownConversationFormatter.FormatMessagesSegment(
-                    session,
-                    stableSlice,
-                    liveSnapshot: null,
-                    code => _services.MermaidRenderer.GetOrQueueRender(code, global),
-                    formatOptions));
-
-                _cachedPrefixKey = key;
-                _cachedPrefixMarkdown = prefixBuilder.ToString();
+            }
+            else if (_cachedPrefixItems.Count > 0)
+            {
+                _cachedPrefixKey = string.Empty;
+                _cachedPrefixItems = [];
+                prefixRebuilt = true;
             }
 
             var activeSegment = MarkdownConversationFormatter.FormatMessagesSegment(
@@ -327,10 +433,25 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 code => _services.MermaidRenderer.GetOrQueueRender(code, global),
                 formatOptions);
 
-            return _cachedPrefixMarkdown + activeSegment;
+            _markdownContent.Body = activeSegment;
+
+            if (!_isStreamingLayoutActive || prefixRebuilt)
+            {
+                var nextItems = new List<IContent>(_cachedPrefixItems.Count + 2);
+                nextItems.AddRange(_cachedPrefixItems);
+                nextItems.Add(_markdownContent);
+                nextItems.Add(_followUpForm);
+                _contentItems = [.. nextItems];
+                _isStreamingLayoutActive = true;
+                _lastStaticMarkdown = string.Empty;
+                return true;
+            }
+
+            return false;
         }
 
-        return MarkdownConversationFormatter.FormatConversation(
+        // Non-streaming / finalized state: split completed code blocks into syntax-highlighted Fluent 2 cards.
+        var fullMarkdown = MarkdownConversationFormatter.FormatConversation(
             session,
             recentMessages,
             live,
@@ -338,6 +459,37 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             global.MaxRenderedTurns,
             code => _services.MermaidRenderer.GetOrQueueRender(code, global),
             formatOptions);
+
+        if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, fullMarkdown, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        _lastStaticMarkdown = fullMarkdown;
+        var segments = MarkdownConversationFormatter.SplitIntoSegments(fullMarkdown);
+        var hasCodeCards = segments.Any(static s => s.IsCodeBlock);
+
+        if (!hasCodeCards)
+        {
+            _markdownContent.Body = fullMarkdown;
+            var alreadySimple = _contentItems.Length == 2 &&
+                                ReferenceEquals(_contentItems[0], _markdownContent) &&
+                                ReferenceEquals(_contentItems[1], _followUpForm);
+            _isStreamingLayoutActive = false;
+            if (alreadySimple)
+            {
+                return false;
+            }
+
+            _contentItems = [_markdownContent, _followUpForm];
+            return true;
+        }
+
+        var builtItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, fullMarkdown);
+        builtItems.Add(_followUpForm);
+        _contentItems = [.. builtItems];
+        _isStreamingLayoutActive = false;
+        return true;
     }
 
     private void UpdateStreamingStatusLocked(SessionRunStatus effectiveStatus, ChatRuntimeSnapshot? live)
@@ -414,6 +566,11 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         {
             bodySb.Append("> **[最近错误]** ").Append(session.LastError);
         }
+        else if (stats.IsNearCapacity)
+        {
+            var pct = (int)Math.Round(stats.UsageRatio * 100);
+            bodySb.Append(CultureInfo.InvariantCulture, $"> **[上下文占用达 {pct}%]** 建议按 `Ctrl+Shift+U` 将历史压缩为摘要并开启新上下文，避免截断或超额消耗。");
+        }
         else if (!string.IsNullOrWhiteSpace(session.SystemPrompt))
         {
             var promptPreview = session.SystemPrompt.Length <= 180
@@ -423,8 +580,15 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         }
         else
         {
-            bodySb.Append("按 `Enter` 极速追问，`Ctrl+Shift+C` 复制完整回复，`Ctrl+Shift+K` 复制代码块，`Ctrl+M` 切换模型。");
+            bodySb.Append("按 `Enter` 极速追问，`Ctrl+E` 编辑上轮提问，`Ctrl+Shift+C` 复制完整回复，`Ctrl+Shift+B` 选择代码块。");
         }
+
+        var pctText = stats.ModelContextWindowTokens > 0
+            ? $" · {(int)Math.Round(stats.UsageRatio * 100)}%"
+            : string.Empty;
+        var ctxLabel = stats.RealLastInputTokens > 0
+            ? $"{stats.ActiveTurns}/{stats.MaxTurns} 轮 · {stats.RealLastInputTokens:N0} in / {stats.RealLastOutputTokens:N0} out{pctText}"
+            : $"{stats.ActiveTurns}/{stats.MaxTurns} 轮 · ~{stats.EstimatedTokens:N0} tokens{pctText}";
 
         var metadata = new List<IDetailsElement>
         {
@@ -435,8 +599,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             },
             new DetailsElement
             {
-                Key = "上下文窗口",
-                Data = new DetailsLink { Text = $"{stats.ActiveTurns}/{stats.MaxTurns} 轮 · ~{stats.EstimatedTokens} tokens" },
+                Key = "上下文与用量",
+                Data = new DetailsLink { Text = ctxLabel },
             },
             new DetailsElement
             {
@@ -444,6 +608,15 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 Data = new DetailsLink { Text = $"共 {session.TurnCount} 轮（{session.MessageCount} 条消息）" },
             },
         };
+
+        if (stats.CachedTokens > 0)
+        {
+            metadata.Add(new DetailsElement
+            {
+                Key = "提示词缓存命中",
+                Data = new DetailsLink { Text = $"{stats.CachedTokens:N0} tokens" },
+            });
+        }
 
         if (hasReasoning)
         {
@@ -489,9 +662,21 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
     private void OnFollowUpSubmitted()
     {
-        _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
-        RefreshView(rebuildCommands: true);
-        RaiseItemsChanged();
+        lock (_refreshLock)
+        {
+            _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
+            _isStreamingLayoutActive = false;
+            _lastStaticMarkdown = string.Empty;
+        }
+
+        RefreshView(rebuildCommands: true, suppressItemsChanged: true);
+        int count;
+        lock (_refreshLock)
+        {
+            count = _contentItems.Length;
+        }
+
+        RaiseItemsChanged(count);
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)

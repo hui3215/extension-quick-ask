@@ -96,11 +96,24 @@ public static class AiProviderMetadata
         _ => ["gpt-4.1-mini"],
     };
 
+    public static bool IsBuiltInProviderId(string? providerId) => providerId?.Trim().ToLowerInvariant() switch
+    {
+        OpenAiId or AnthropicId or DeepSeekId or GeminiId or ZhipuId => true,
+        _ => false,
+    };
+
     public static ProviderConfig CreateDefaultConfig(AiProviderType provider) => new()
     {
         ProviderId = provider.ToProviderId(),
         DisplayName = GetDefaultDisplayName(provider),
         Enabled = true,
+        Protocol = provider switch
+        {
+            AiProviderType.Anthropic => ProviderProtocols.Anthropic,
+            AiProviderType.Gemini => ProviderProtocols.Gemini,
+            _ => ProviderProtocols.OpenAi,
+        },
+        IsCustom = false,
         BaseUrl = GetDefaultBaseUrl(provider),
         DefaultModel = GetDefaultModel(provider),
         PresetModels = [.. GetDefaultPresetModels(provider)],

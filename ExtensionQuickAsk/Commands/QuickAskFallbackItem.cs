@@ -34,7 +34,9 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
             return;
         }
 
-        var parsed = QuickPromptParser.Parse(trimmed);
+        var templates = _services.Repository.GetAllPromptTemplates();
+        var providers = _services.Repository.GetAllProviderConfigs();
+        var parsed = QuickPromptParser.Parse(trimmed, templates, providers);
         var actualPrompt = string.IsNullOrWhiteSpace(parsed.CleanPrompt) && !parsed.ForceAttachClipboard
             ? trimmed
             : parsed.CleanPrompt;
@@ -42,7 +44,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
         var global = _services.SettingsManager.GetSnapshot();
         var providerId = parsed.ProviderIdOverride ?? global.DefaultProviderId;
         var cfg = _services.Repository.GetProviderConfig(providerId);
-        var providerShort = AiProviderMetadata.GetShortTagName(cfg.ProviderId);
+        var model = !string.IsNullOrWhiteSpace(parsed.ModelIdOverride) ? parsed.ModelIdOverride : cfg.DefaultModel;
+        var providerShort = cfg.GetShortDisplayTag();
 
         var titlePrefix = !string.IsNullOrWhiteSpace(parsed.PresetTitle)
             ? $"[{parsed.PresetTitle}] "
@@ -52,7 +55,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
         var displayPrompt = string.IsNullOrWhiteSpace(actualPrompt) ? "分析当前剪贴板内容" : actualPrompt;
 
         Title = $"向 AI 提问：{titlePrefix}{IconCatalog.FormatShortTitle(displayPrompt, 30)}";
-        Subtitle = $"{providerShort} · {cfg.DefaultModel} · Enter 立即回答 · Ctrl+Enter 附带剪贴板";
+        Subtitle = $"{providerShort} · {model} · Enter 立即回答 · Ctrl+Enter 附带剪贴板";
         Icon = IconCatalog.GetProviderIcon(cfg.ProviderId);
 
         // CreateForDeferredPrompt subscribes to ZERO events until actually opened (GetContent),
@@ -62,7 +65,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
             new DeferredPromptRequest(
                 Prompt: actualPrompt,
                 ProviderId: cfg.ProviderId,
-                Model: cfg.DefaultModel,
+                Model: model,
                 SystemPrompt: parsed.SystemPromptOverride,
                 AttachClipboard: parsed.ForceAttachClipboard));
 
@@ -74,7 +77,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
                 new DeferredPromptRequest(
                     Prompt: actualPrompt,
                     ProviderId: cfg.ProviderId,
-                    Model: cfg.DefaultModel,
+                    Model: model,
                     SystemPrompt: parsed.SystemPromptOverride,
                     AttachClipboard: true));
 

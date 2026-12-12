@@ -162,6 +162,63 @@ public sealed class SqliteRepositoryPerformanceTests : IDisposable
         }
     }
 
+    [Fact]
+    public void CustomProviders_AndPromptTemplates_CrudAndResetPersistProperly()
+    {
+        // 1. Custom provider CRUD
+        var orPreset = ProviderConfig.CustomPresets.First(p => p.PresetId == "openrouter");
+        var customProvider = ProviderConfig.CreateFromCustomPreset(orPreset);
+        customProvider.CustomHeaders["X-Custom-Org"] = "acme";
+        _repo.SaveProviderConfig(customProvider);
+
+        var loadedProvider = _repo.GetProviderConfig(customProvider.ProviderId);
+        Assert.True(loadedProvider.IsCustom);
+        Assert.Equal(ProviderProtocols.OpenAi, loadedProvider.Protocol);
+        Assert.Equal("or", loadedProvider.Alias);
+        Assert.Equal("acme", loadedProvider.CustomHeaders["X-Custom-Org"]);
+        Assert.Contains(_repo.GetAllProviderConfigs(), p => p.ProviderId == customProvider.ProviderId);
+
+        Assert.False(_repo.DeleteCustomProvider(AiProviderMetadata.OpenAiId)); // built-in cannot be deleted
+        Assert.True(_repo.DeleteCustomProvider(customProvider.ProviderId));
+        Assert.DoesNotContain(_repo.GetAllProviderConfigs(), p => p.ProviderId == customProvider.ProviderId);
+
+        // 2. Prompt templates CRUD + reset
+        var initialTemplates = _repo.GetAllPromptTemplates();
+        Assert.True(initialTemplates.Count >= 6);
+
+        var customTmpl = new PromptTemplate
+        {
+            Command = "sql",
+            Title = "SQL 优化",
+            Subtitle = "分析索引与执行计划",
+            SystemPrompt = "你是数据库专家，请优化以下 SQL。",
+            DefaultProviderId = AiProviderMetadata.DeepSeekId,
+            DefaultModel = "deepseek-chat",
+            AttachClipboard = false,
+            SortOrder = 200,
+        };
+        _repo.SavePromptTemplate(customTmpl);
+
+        var reloaded = _repo.GetAllPromptTemplates().Single(t => t.Id == customTmpl.Id);
+        Assert.Equal("/sql", reloaded.Command);
+        Assert.Equal(AiProviderMetadata.DeepSeekId, reloaded.DefaultProviderId);
+        Assert.Equal("deepseek-chat", reloaded.DefaultModel);
+
+        // Edit a built-in template, then verify reset restores defaults without deleting custom template
+        var builtInTr = _repo.GetAllPromptTemplates().Single(t => t.Id == "builtin.tr");
+        builtInTr.Title = "已修改的翻译标题";
+        _repo.SavePromptTemplate(builtInTr);
+        Assert.Equal("已修改的翻译标题", _repo.GetAllPromptTemplates().Single(t => t.Id == "builtin.tr").Title);
+
+        _repo.ResetBuiltInPromptTemplates();
+        Assert.NotEqual("已修改的翻译标题", _repo.GetAllPromptTemplates().Single(t => t.Id == "builtin.tr").Title);
+        Assert.Contains(_repo.GetAllPromptTemplates(), t => t.Id == customTmpl.Id);
+
+        Assert.False(_repo.DeletePromptTemplate("builtin.tr"));
+        Assert.True(_repo.DeletePromptTemplate(customTmpl.Id));
+        Assert.DoesNotContain(_repo.GetAllPromptTemplates(), t => t.Id == customTmpl.Id);
+    }
+
     public void Dispose()
     {
         _repo.Dispose();

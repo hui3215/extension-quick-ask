@@ -91,25 +91,41 @@ internal static class IconCatalog
     public static OptionalColor GeminiAccent { get; } = ColorHelpers.FromRgb(66, 133, 244);
     public static OptionalColor ZhipuAccent { get; } = ColorHelpers.FromRgb(94, 106, 210);
 
-    public static IconInfo GetProviderIcon(string? providerId) => AiProviderMetadata.ParseProviderId(providerId) switch
+    public static IconInfo GetProviderIcon(string? providerId)
     {
-        AiProviderType.OpenAI => OpenAiBrand,
-        AiProviderType.Anthropic => AnthropicBrand,
-        AiProviderType.DeepSeek => DeepSeekBrand,
-        AiProviderType.Gemini => GeminiBrand,
-        AiProviderType.Zhipu => ZhipuBrand,
-        _ => AppBrand,
-    };
+        if (!AiProviderMetadata.IsBuiltInProviderId(providerId) && !string.IsNullOrWhiteSpace(providerId))
+        {
+            return ProviderConfig;
+        }
 
-    public static OptionalColor GetProviderAccentColor(string? providerId) => AiProviderMetadata.ParseProviderId(providerId) switch
+        return AiProviderMetadata.ParseProviderId(providerId) switch
+        {
+            AiProviderType.OpenAI => OpenAiBrand,
+            AiProviderType.Anthropic => AnthropicBrand,
+            AiProviderType.DeepSeek => DeepSeekBrand,
+            AiProviderType.Gemini => GeminiBrand,
+            AiProviderType.Zhipu => ZhipuBrand,
+            _ => AppBrand,
+        };
+    }
+
+    public static OptionalColor GetProviderAccentColor(string? providerId)
     {
-        AiProviderType.OpenAI => OpenAiAccent,
-        AiProviderType.Anthropic => AnthropicAccent,
-        AiProviderType.DeepSeek => DeepSeekAccent,
-        AiProviderType.Gemini => GeminiAccent,
-        AiProviderType.Zhipu => ZhipuAccent,
-        _ => StreamingColor,
-    };
+        if (!AiProviderMetadata.IsBuiltInProviderId(providerId) && !string.IsNullOrWhiteSpace(providerId))
+        {
+            return StreamingColor;
+        }
+
+        return AiProviderMetadata.ParseProviderId(providerId) switch
+        {
+            AiProviderType.OpenAI => OpenAiAccent,
+            AiProviderType.Anthropic => AnthropicAccent,
+            AiProviderType.DeepSeek => DeepSeekAccent,
+            AiProviderType.Gemini => GeminiAccent,
+            AiProviderType.Zhipu => ZhipuAccent,
+            _ => StreamingColor,
+        };
+    }
 
     public static OptionalColor GetPageAccentColor(SessionRunStatus status, string? providerId) => status switch
     {

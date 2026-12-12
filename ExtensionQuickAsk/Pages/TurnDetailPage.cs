@@ -12,7 +12,7 @@ internal sealed partial class TurnDetailPage : ContentPage
     private readonly AppServices _services;
     private readonly string _sessionId;
     private readonly int _turnIndex;
-    private readonly MarkdownContent _content = new(string.Empty);
+    private IContent[] _contentItems = [];
     private bool _collapseReasoning;
     private bool _hasPendingMermaidRender;
 
@@ -44,8 +44,8 @@ internal sealed partial class TurnDetailPage : ContentPage
 
         AccentColor = IconCatalog.GetProviderAccentColor(turn.AssistantMessage?.ProviderId ?? session.ProviderId);
         BuildCommandsAndDetails(session, turn);
-        RefreshBody(registerWeakMermaidRefresh: true);
-        return [_content];
+        RefreshBody(registerWeakMermaidRefresh: true, raiseItemsChanged: false);
+        return _contentItems;
     }
 
     private void BuildCommandsAndDetails(Core.Models.ChatSession session, Core.Models.ChatTurn turn)
@@ -64,15 +64,25 @@ internal sealed partial class TurnDetailPage : ContentPage
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             });
 
-            var code = MarkdownConversationFormatter.ExtractLastCodeBlock(assistantText);
-            if (!string.IsNullOrWhiteSpace(code))
+            var blocks = MarkdownConversationFormatter.ExtractAllCodeBlocks(assistantText);
+            if (blocks.Count > 0)
             {
-                commands.Add(new CommandContextItem(new CopyTurnTextCommand(_services, code, $"已复制第 {_turnIndex} 轮代码块"))
+                commands.Add(new CommandContextItem(new CopyTurnTextCommand(_services, blocks[^1].Code, $"已复制第 {_turnIndex} 轮代码块"))
                 {
                     Title = "复制本轮最后一个代码块",
                     Icon = IconCatalog.CodeBlock,
                     RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
                 });
+
+                if (blocks.Count >= 2)
+                {
+                    commands.Add(new CommandContextItem(new CodeBlockPickerPage(_services, assistantText, $"第 {_turnIndex} 轮"))
+                    {
+                        Title = $"选择本轮代码块复制（共 {blocks.Count} 段）",
+                        Icon = IconCatalog.CodeBlock,
+                        RequestedShortcut = KeyboardShortcuts.PickCodeBlock,
+                    });
+                }
             }
         }
 
@@ -157,7 +167,7 @@ internal sealed partial class TurnDetailPage : ContentPage
         };
     }
 
-    private void RefreshBody(bool registerWeakMermaidRefresh)
+    private void RefreshBody(bool registerWeakMermaidRefresh, bool raiseItemsChanged = true)
     {
         var session = _services.Repository.GetSession(_sessionId);
         var turn = _services.Repository.GetTurn(_sessionId, _turnIndex);
@@ -168,7 +178,7 @@ internal sealed partial class TurnDetailPage : ContentPage
 
         var global = _services.SettingsManager.GetSnapshot();
         var sawRendering = false;
-        _content.Body = MarkdownConversationFormatter.FormatTurnDetail(
+        var markdown = MarkdownConversationFormatter.FormatTurnDetail(
             session,
             turn,
             code =>
@@ -183,6 +193,8 @@ internal sealed partial class TurnDetailPage : ContentPage
             },
             collapseCompletedReasoning: _collapseReasoning);
 
+        _contentItems = [.. RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, markdown)];
+
         if (registerWeakMermaidRefresh && sawRendering && !_hasPendingMermaidRender)
         {
             _hasPendingMermaidRender = true;
@@ -191,6 +203,11 @@ internal sealed partial class TurnDetailPage : ContentPage
         else if (!sawRendering)
         {
             _hasPendingMermaidRender = false;
+        }
+
+        if (raiseItemsChanged)
+        {
+            RaiseItemsChanged(_contentItems.Length);
         }
     }
 

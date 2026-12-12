@@ -5,6 +5,20 @@ using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
 
+public sealed record ExtractedCodeBlock(
+    int Index,
+    string Language,
+    string Code,
+    int LineCount,
+    string PreviewLine);
+
+public sealed record MarkdownContentSegment(
+    bool IsCodeBlock,
+    string Content,
+    string Language = "",
+    int LineCount = 0,
+    int CodeBlockIndex = 0);
+
 public sealed record ConversationFormatOptions(
     bool CollapseCompletedReasoning = true,
     bool IncludeInlineHeader = false,
@@ -311,35 +325,212 @@ public static partial class MarkdownConversationFormatter
         });
     }
 
-    public static string? ExtractLastCodeBlock(string? markdown)
+    public static IReadOnlyList<ExtractedCodeBlock> ExtractAllCodeBlocks(string? markdown)
     {
         if (string.IsNullOrWhiteSpace(markdown))
         {
-            return null;
+            return [];
         }
 
-        var matches = ClosedCodeBlockRegex().Matches(markdown);
-        if (matches.Count > 0)
-        {
-            return matches[^1].Groups[1].Value.Trim('\r', '\n');
-        }
+        var result = new List<ExtractedCodeBlock>();
+        var matches = ClosedCodeBlockWithLangRegex().Matches(markdown);
+        var lastMatchEnd = 0;
 
-        var openIdx = markdown.LastIndexOf("```", StringComparison.Ordinal);
-        if (openIdx >= 0)
+        foreach (Match match in matches)
         {
-            var afterFence = markdown[(openIdx + 3)..];
-            var nl = afterFence.IndexOf('\n');
-            if (nl >= 0 && nl + 1 < afterFence.Length)
+            var lang = match.Groups[1].Value.Trim();
+            var code = match.Groups[2].Value.Trim('\r', '\n');
+            lastMatchEnd = match.Index + match.Length;
+            if (string.IsNullOrWhiteSpace(code))
             {
-                var candidate = afterFence[(nl + 1)..].Trim('\r', '\n');
-                if (!string.IsNullOrWhiteSpace(candidate))
+                continue;
+            }
+
+            result.Add(BuildExtractedCodeBlock(result.Count + 1, lang, code));
+        }
+
+        // Also handle an unclosed trailing code fence (e.g. during active streaming)
+        if (lastMatchEnd < markdown.Length)
+        {
+            var tail = markdown[lastMatchEnd..];
+            var openIdx = tail.IndexOf("```", StringComparison.Ordinal);
+            if (openIdx >= 0)
+            {
+                var afterFence = tail[(openIdx + 3)..];
+                var nl = afterFence.IndexOf('\n');
+                if (nl >= 0 && nl + 1 < afterFence.Length)
                 {
-                    return candidate;
+                    var lang = afterFence[..nl].Trim('\r', ' ', '\t');
+                    var candidate = afterFence[(nl + 1)..].Trim('\r', '\n');
+                    if (!string.IsNullOrWhiteSpace(candidate))
+                    {
+                        result.Add(BuildExtractedCodeBlock(result.Count + 1, lang, candidate));
+                    }
                 }
             }
         }
 
-        return null;
+        return result;
+    }
+
+    public static string? ExtractLastCodeBlock(string? markdown)
+    {
+        var blocks = ExtractAllCodeBlocks(markdown);
+        return blocks.Count > 0 ? blocks[^1].Code : null;
+    }
+
+    public static IReadOnlyList<MarkdownContentSegment> SplitIntoSegments(string? markdown, int maxCodeCardChars = 20_000)
+    {
+        if (string.IsNullOrEmpty(markdown))
+        {
+            return [];
+        }
+
+        if (!markdown.Contains("```", StringComparison.Ordinal) && !markdown.Contains("~~~", StringComparison.Ordinal))
+        {
+            return [new MarkdownContentSegment(false, markdown)];
+        }
+
+        var normalized = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var segments = new List<MarkdownContentSegment>();
+        var proseStart = 0;
+        var pos = 0;
+        var len = normalized.Length;
+        var codeBlockIndex = 0;
+
+        var inFence = false;
+        var fenceChar = '\0';
+        var fenceLen = 0;
+        var fenceOpenLineStart = 0;
+        var codeBodyStart = 0;
+        var fenceLang = string.Empty;
+
+        while (pos < len)
+        {
+            var lineStart = pos;
+            var nlIndex = normalized.IndexOf('\n', pos);
+            var lineEnd = nlIndex >= 0 ? nlIndex : len;
+            var nextPos = nlIndex >= 0 ? nlIndex + 1 : len;
+
+            // Count up to 3 leading spaces (CommonMark fenced code block indentation rule)
+            var scan = lineStart;
+            var spaces = 0;
+            while (scan < lineEnd && normalized[scan] == ' ' && spaces < 4)
+            {
+                scan++;
+                spaces++;
+            }
+
+            if (!inFence)
+            {
+                if (spaces <= 3 && scan < lineEnd && normalized[scan] is '`' or '~')
+                {
+                    var ch = normalized[scan];
+                    var count = 0;
+                    while (scan + count < lineEnd && normalized[scan + count] == ch)
+                    {
+                        count++;
+                    }
+
+                    if (count >= 3)
+                    {
+                        var infoSpan = normalized.AsSpan(scan + count, lineEnd - (scan + count));
+                        // CommonMark: backtick fence info string cannot contain backticks
+                        if (ch != '`' || infoSpan.IndexOf('`') < 0)
+                        {
+                            inFence = true;
+                            fenceChar = ch;
+                            fenceLen = count;
+                            fenceOpenLineStart = lineStart;
+                            codeBodyStart = nextPos;
+                            var trimmedInfo = infoSpan.Trim().ToString();
+                            fenceLang = string.IsNullOrEmpty(trimmedInfo)
+                                ? string.Empty
+                                : trimmedInfo.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries)[0];
+                        }
+                    }
+                }
+            }
+            else
+            {
+                if (spaces <= 3 && scan < lineEnd && normalized[scan] == fenceChar)
+                {
+                    var count = 0;
+                    while (scan + count < lineEnd && normalized[scan + count] == fenceChar)
+                    {
+                        count++;
+                    }
+
+                    if (count >= fenceLen && normalized.AsSpan(scan + count, lineEnd - (scan + count)).IsWhiteSpace())
+                    {
+                        // Found matching closing fence
+                        var codeBodyLen = Math.Max(0, lineStart - codeBodyStart);
+                        var rawCode = codeBodyLen > 0
+                            ? normalized.Substring(codeBodyStart, codeBodyLen).TrimEnd('\n')
+                            : string.Empty;
+
+                        var isMermaid = string.Equals(fenceLang, "mermaid", StringComparison.OrdinalIgnoreCase);
+                        var shouldEmitCodeCard = !isMermaid &&
+                                                 !string.IsNullOrWhiteSpace(rawCode) &&
+                                                 rawCode.Length <= maxCodeCardChars;
+
+                        if (shouldEmitCodeCard)
+                        {
+                            if (fenceOpenLineStart > proseStart)
+                            {
+                                var prose = normalized[proseStart..fenceOpenLineStart].Trim('\n');
+                                if (!string.IsNullOrWhiteSpace(prose))
+                                {
+                                    segments.Add(new MarkdownContentSegment(false, prose));
+                                }
+                            }
+
+                            var lineCount = rawCode.Count(static c => c == '\n') + 1;
+                            segments.Add(new MarkdownContentSegment(
+                                IsCodeBlock: true,
+                                Content: rawCode,
+                                Language: fenceLang,
+                                LineCount: lineCount,
+                                CodeBlockIndex: ++codeBlockIndex));
+                            proseStart = nextPos;
+                        }
+
+                        inFence = false;
+                    }
+                }
+            }
+
+            pos = nextPos;
+        }
+
+        if (segments.Count == 0)
+        {
+            return [new MarkdownContentSegment(false, markdown)];
+        }
+
+        if (proseStart < len)
+        {
+            var trailingProse = normalized[proseStart..].Trim('\n');
+            if (!string.IsNullOrWhiteSpace(trailingProse))
+            {
+                segments.Add(new MarkdownContentSegment(false, trailingProse));
+            }
+        }
+
+        return segments;
+    }
+
+    private static ExtractedCodeBlock BuildExtractedCodeBlock(int index, string rawLang, string code)
+    {
+        var lang = string.IsNullOrWhiteSpace(rawLang) ? "text" : rawLang.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+        var lines = code.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var preview = lines.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim() ?? string.Empty;
+        if (preview.Length > 72)
+        {
+            preview = preview[..71] + "…";
+        }
+
+        return new ExtractedCodeBlock(index, lang, code, lines.Length, preview);
     }
 
     public static string FormatRelativeTime(long unixMs)
@@ -430,6 +621,18 @@ public static partial class MarkdownConversationFormatter
                 continue;
             }
 
+            if (string.Equals(msg.Role, ChatMessageRole.ContextSummary, StringComparison.Ordinal))
+            {
+                sb.Append("> **前情摘要**（已自动压缩历史上下文）\n>\n");
+                foreach (var line in msg.Content.Trim().Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+                {
+                    sb.Append("> ").Append(line).Append('\n');
+                }
+
+                sb.Append("\n---\n\n");
+                continue;
+            }
+
             if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.Ordinal))
             {
                 sb.Append("### 提问  `#").Append(msg.TurnIndex).Append("`\n\n");
@@ -443,9 +646,10 @@ public static partial class MarkdownConversationFormatter
             var msgStatus = isLiveTarget ? MapRunStatusToMessageStatus(liveSnapshot!.Status) : msg.Status;
             var errorMsg = isLiveTarget ? liveSnapshot!.ErrorMessage : msg.ErrorMessage;
             var elapsedMs = isLiveTarget ? liveSnapshot!.ElapsedMs : msg.ElapsedMs;
+            var outputTokens = isLiveTarget ? liveSnapshot!.OutputTokens : msg.OutputTokens;
             var modelLabel = string.IsNullOrWhiteSpace(msg.Model) ? session.Model : msg.Model;
 
-            AppendAssistantMessage(sb, modelLabel, content, reasoning, msgStatus, errorMsg, elapsedMs, mermaidResolver, opts);
+            AppendAssistantMessage(sb, modelLabel, content, reasoning, msgStatus, errorMsg, elapsedMs, mermaidResolver, opts, outputTokens);
         }
     }
 
@@ -458,12 +662,25 @@ public static partial class MarkdownConversationFormatter
         string? errorMsg,
         long elapsedMs,
         Func<string, MermaidCacheEntry>? mermaidResolver,
-        ConversationFormatOptions opts)
+        ConversationFormatOptions opts,
+        int outputTokens = 0)
     {
         sb.Append("### ").Append(modelLabel);
         if (elapsedMs > 0 && status != MessageStatus.Streaming)
         {
-            sb.Append(" · `").Append((elapsedMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture)).Append("s`");
+            var secVal = elapsedMs / 1000.0;
+            sb.Append(" · `").Append(secVal.ToString("F1", CultureInfo.InvariantCulture)).Append("s`");
+            if (outputTokens > 0)
+            {
+                var tps = secVal >= 0.2 ? outputTokens / secVal : 0;
+                sb.Append(" · `").Append(outputTokens).Append(" tok");
+                if (tps >= 1)
+                {
+                    sb.Append(" · ").Append(tps.ToString("F0", CultureInfo.InvariantCulture)).Append(" tok/s");
+                }
+
+                sb.Append('`');
+            }
         }
 
         sb.Append("\n\n");
@@ -561,8 +778,8 @@ public static partial class MarkdownConversationFormatter
     private static string EscapeInline(string text) =>
         text.Replace("*", "\\*", StringComparison.Ordinal).Replace("`", "\\`", StringComparison.Ordinal);
 
-    [GeneratedRegex(@"```[^\r\n]*\r?\n([\s\S]*?)```", RegexOptions.Compiled)]
-    private static partial Regex ClosedCodeBlockRegex();
+    [GeneratedRegex(@"```([^\r\n]*)\r?\n([\s\S]*?)```", RegexOptions.Compiled)]
+    private static partial Regex ClosedCodeBlockWithLangRegex();
 
     [GeneratedRegex(@"```mermaid\s*\r?\n([\s\S]*?)```", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex ClosedMermaidBlockRegex();

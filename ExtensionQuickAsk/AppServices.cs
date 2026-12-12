@@ -24,18 +24,29 @@ internal sealed partial class AppServices : IDisposable
         SettingsManager = new GlobalSettingsManager();
         ProviderFactory = new AiProviderFactory();
         ExportService = new SessionExportService();
-        MermaidRenderer = new MermaidDiagramRenderer(Path.Combine(basePath, "MermaidCache"));
+        _webView2MermaidRenderer = new WebView2MermaidRenderer(Path.Combine(basePath, "WebView2Cache"));
+        MermaidRenderer = new MermaidDiagramRenderer(
+            Path.Combine(basePath, "MermaidCache"),
+            httpClientFactory: null,
+            localRenderer: _webView2MermaidRenderer.RenderPngAsync,
+            isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme);
+
+        AttachmentStorage = new AttachmentStorageService(Path.Combine(basePath, "Attachments"));
 
         TaskManager = new ChatTaskManager(
             Repository,
             SecretProtector,
             ProviderFactory,
             () => SettingsManager.GetSnapshot(),
-            DesktopNotificationService.IsCommandPaletteForeground);
+            DesktopNotificationService.IsCommandPaletteForeground,
+            AttachmentStorage);
 
-        TaskManager.BackgroundNotificationRequested += DesktopNotificationService.NotifyBackgroundCompletion;
+        TaskManager.BackgroundNotificationRequested += info =>
+            DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
         PageRegistry = new SessionPageRegistry(this);
     }
+
+    private readonly WebView2MermaidRenderer _webView2MermaidRenderer;
 
     public SqliteChatRepository Repository { get; }
 
@@ -49,15 +60,17 @@ internal sealed partial class AppServices : IDisposable
 
     public SessionExportService ExportService { get; }
 
+    public AttachmentStorageService AttachmentStorage { get; }
+
     public MermaidDiagramRenderer MermaidRenderer { get; }
 
     public SessionPageRegistry PageRegistry { get; }
 
     public void Dispose()
     {
-        TaskManager.BackgroundNotificationRequested -= DesktopNotificationService.NotifyBackgroundCompletion;
         PageRegistry.Dispose();
         TaskManager.Dispose();
+        _webView2MermaidRenderer.Dispose();
         Repository.Dispose();
     }
 }

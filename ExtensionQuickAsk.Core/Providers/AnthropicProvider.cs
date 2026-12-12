@@ -33,18 +33,27 @@ public sealed class AnthropicProvider : AiProviderBase
         try
         {
             using var timeoutCts = CreateTimeoutTokenSource(globalSettings, cancellationToken);
-            using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint)
-            {
-                Content = CreateJsonContent(jsonPayload),
-            };
-            httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-            httpRequest.Headers.TryAddWithoutValidation("x-api-key", apiKey.Trim());
-            httpRequest.Headers.TryAddWithoutValidation("anthropic-version", AnthropicApiVersion);
-
             HttpResponseMessage response;
             try
             {
-                response = await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token).ConfigureAwait(false);
+                response = await SendWithRetryAsync(
+                    client,
+                    () =>
+                    {
+                        var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                        {
+                            Content = CreateJsonContent(jsonPayload),
+                        };
+                        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                        req.Headers.TryAddWithoutValidation("x-api-key", apiKey.Trim());
+                        req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicApiVersion);
+                        ApplyCustomHeaders(req, config);
+                        return req;
+                    },
+                    HttpCompletionOption.ResponseHeadersRead,
+                    timeoutCts.Token,
+                    maxRetries: 1,
+                    defaultRetryDelayMs: HttpClientFactory is null ? 1000 : 10).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -120,6 +129,7 @@ public sealed class AnthropicProvider : AiProviderBase
                 using var req = new HttpRequestMessage(HttpMethod.Get, endpoint);
                 req.Headers.TryAddWithoutValidation("x-api-key", apiKey.Trim());
                 req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicApiVersion);
+                ApplyCustomHeaders(req, config);
 
                 using var resp = await client.SendAsync(req, timeoutCts.Token).ConfigureAwait(false);
                 await EnsureSuccessStatusCodeAsync(resp, config.DisplayName, "models", timeoutCts.Token).ConfigureAwait(false);
@@ -317,6 +327,37 @@ public sealed class AnthropicProvider : AiProviderBase
                 throw new AiProviderException($"[Anthropic] 流式返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
             }
 
+            if (string.Equals(type, "message_start", StringComparison.Ordinal) &&
+                root.TryGetProperty("message", out var msgObj) &&
+                msgObj.ValueKind == JsonValueKind.Object &&
+                msgObj.TryGetProperty("usage", out var startUsage) &&
+                startUsage.ValueKind == JsonValueKind.Object)
+            {
+                var inTok = ReadIntProp(startUsage, "input_tokens");
+                var outTok = ReadIntProp(startUsage, "output_tokens");
+                var cacheTok = ReadIntProp(startUsage, "cache_read_input_tokens");
+                if (inTok > 0 || outTok > 0 || cacheTok > 0)
+                {
+                    yield return new AiStreamChunk(AiChunkKind.Usage, string.Empty, inTok, outTok, cacheTok);
+                }
+
+                yield break;
+            }
+
+            if (string.Equals(type, "message_delta", StringComparison.Ordinal) &&
+                root.TryGetProperty("usage", out var deltaUsage) &&
+                deltaUsage.ValueKind == JsonValueKind.Object)
+            {
+                var inTok = ReadIntProp(deltaUsage, "input_tokens");
+                var outTok = ReadIntProp(deltaUsage, "output_tokens");
+                if (inTok > 0 || outTok > 0)
+                {
+                    yield return new AiStreamChunk(AiChunkKind.Usage, string.Empty, inTok, outTok, 0);
+                }
+
+                yield break;
+            }
+
             if (string.Equals(type, "content_block_start", StringComparison.Ordinal) &&
                 root.TryGetProperty("content_block", out var startBlock) &&
                 startBlock.ValueKind == JsonValueKind.Object)
@@ -406,6 +447,17 @@ public sealed class AnthropicProvider : AiProviderBase
                 throw new AiProviderException($"[Anthropic] 接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
             }
 
+            if (root.TryGetProperty("usage", out var nonStreamUsage) && nonStreamUsage.ValueKind == JsonValueKind.Object)
+            {
+                var inTok = ReadIntProp(nonStreamUsage, "input_tokens");
+                var outTok = ReadIntProp(nonStreamUsage, "output_tokens");
+                var cacheTok = ReadIntProp(nonStreamUsage, "cache_read_input_tokens");
+                if (inTok > 0 || outTok > 0)
+                {
+                    yield return new AiStreamChunk(AiChunkKind.Usage, string.Empty, inTok, outTok, cacheTok);
+                }
+            }
+
             if (!root.TryGetProperty("content", out var contentArr) || contentArr.ValueKind != JsonValueKind.Array)
             {
                 yield break;
@@ -438,4 +490,9 @@ public sealed class AnthropicProvider : AiProviderBase
             }
         }
     }
+
+    private static int ReadIntProp(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out var val) && val > 0
+            ? val
+            : 0;
 }

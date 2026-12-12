@@ -24,6 +24,7 @@
     <Content Include="Assets\StoreLogo.png" />
     <Content Include="Assets\Wide310x150Logo.scale-200.png" />
     <Content Include="Assets\Icons\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Mermaid\**\*" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
@@ -44,6 +45,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.CommandPalette.Extensions" />
+    <PackageReference Include="Microsoft.Web.WebView2" />
     <PackageReference Include="Microsoft.Windows.CsWinRT" />
     <PackageReference Include="Shmuelie.WinRTServer" />
 
@@ -97,6 +99,18 @@
     <!-- In release, also ignore the aforementioned ILLink warning -->
     <ILLinkTreatWarningsAsErrors>false</ILLinkTreatWarningsAsErrors>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(Configuration)'!='Debug'">
+    <!-- Preserve COM interop interfaces in Microsoft.Web.WebView2.Core under PublishTrimmed=true -->
+    <TrimmerRootAssembly Include="Microsoft.Web.WebView2.Core" />
+  </ItemGroup>
+
+  <!-- Only Microsoft.Web.WebView2.Core is used (headless Win32 host); drop WPF/WinForms refs to avoid WindowsBase conflicts and trim bloat -->
+  <Target Name="RemoveUnusedWebView2UiReferences" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf' Or '%(Filename)' == 'Microsoft.Web.WebView2.WinForms'" />
+    </ItemGroup>
+  </Target>
 
   <!-- Automatically stop lingering out-of-process COM server before Debug build/clean to prevent bin/ file locks -->
   <Target Name="StopRunningExtensionBeforeBuild" BeforeTargets="PrepareForBuild;BeforeClean" Condition="'$(Configuration)'=='Debug'">

@@ -35,4 +35,24 @@ public sealed class AiProviderFactory
 
     public IAiChatProvider GetProvider(string providerId) =>
         GetProvider(AiProviderMetadata.ParseProviderId(providerId));
+
+    public IAiChatProvider GetProvider(ProviderConfig config)
+    {
+        if (config is null)
+        {
+            return _providers[AiProviderType.OpenAI];
+        }
+
+        if (!config.IsCustom && AiProviderMetadata.IsBuiltInProviderId(config.ProviderId))
+        {
+            return GetProvider(AiProviderMetadata.ParseProviderId(config.ProviderId));
+        }
+
+        return ProviderProtocols.Normalize(config.Protocol, config.ProviderId) switch
+        {
+            ProviderProtocols.Anthropic => GetProvider(AiProviderType.Anthropic),
+            ProviderProtocols.Gemini => GetProvider(AiProviderType.Gemini),
+            _ => GetProvider(AiProviderType.OpenAI),
+        };
+    }
 }

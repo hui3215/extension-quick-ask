@@ -1,0 +1,32 @@
+using ExtensionQuickAsk.Core.Services;
+using Microsoft.CommandPalette.Extensions;
+using Microsoft.CommandPalette.Extensions.Toolkit;
+
+namespace ExtensionQuickAsk.Pages;
+
+internal sealed partial class CodeBlockFormContent : FormContent
+{
+    private readonly AppServices _services;
+    private readonly string _rawCode;
+    private readonly string _languageLabel;
+    private readonly int _lineCount;
+
+    public CodeBlockFormContent(AppServices services, string rawCode, string? language, int lineCount)
+    {
+        _services = services;
+        _rawCode = rawCode;
+
+        var payload = CodeBlockCardBuilder.Build(rawCode, language, lineCount);
+        _languageLabel = payload.LanguageLabel;
+        _lineCount = payload.LineCount;
+
+        TemplateJson = payload.TemplateJson;
+        DataJson = payload.DataJson;
+    }
+
+    public override ICommandResult SubmitForm(string inputs, string data) =>
+        SessionCommandBuilder.CopyTextWithSettingsFeedback(
+            _services,
+            _rawCode,
+            $"已复制 {_languageLabel} 代码块（{_lineCount} 行）");
+}

@@ -12,7 +12,8 @@ public sealed record ChatRuntimeSnapshot(
     long ElapsedMs,
     int InputTokens = 0,
     int OutputTokens = 0,
-    int CachedTokens = 0)
+    int CachedTokens = 0,
+    string? ActiveToolStatus = null)
 {
     public int TotalGeneratedChars => (CurrentContent?.Length ?? 0) + (CurrentReasoning?.Length ?? 0);
 

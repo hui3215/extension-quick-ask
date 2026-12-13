@@ -170,9 +170,12 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
                 : string.Empty;
         var displayPrompt = string.IsNullOrWhiteSpace(actualPrompt) ? "分析当前剪贴板内容" : actualPrompt;
 
+        var webHint = parsed.ForceWebSearch
+            ? $" · 联网：{WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)}"
+            : string.Empty;
         Title = $"向 AI 提问：{titlePrefix}{IconCatalog.FormatShortTitle(displayPrompt, 30)}";
-        Subtitle = $"{providerShort} · {model} · Enter 立即回答 · Ctrl+Enter 附带剪贴板";
-        Icon = IconCatalog.GetProviderIcon(cfg.ProviderId);
+        Subtitle = $"{providerShort} · {model}{webHint} · Enter 立即回答 · Ctrl+Enter 附带剪贴板";
+        Icon = parsed.ForceWebSearch ? IconCatalog.WebSearch : IconCatalog.GetProviderIcon(cfg.ProviderId);
 
         // CreateForDeferredPrompt subscribes to ZERO events until actually opened (GetContent),
         // eliminating per-keystroke event leaks and registering into PageRegistry upon launch.
@@ -183,7 +186,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
                 ProviderId: cfg.ProviderId,
                 Model: model,
                 SystemPrompt: parsed.SystemPromptOverride,
-                AttachClipboard: parsed.ForceAttachClipboard));
+                AttachClipboard: parsed.ForceAttachClipboard,
+                ForceWebSearch: parsed.ForceWebSearch));
 
         var more = new List<IContextItem>();
         if (!parsed.ForceAttachClipboard)
@@ -195,7 +199,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
                     ProviderId: cfg.ProviderId,
                     Model: model,
                     SystemPrompt: parsed.SystemPromptOverride,
-                    AttachClipboard: true));
+                    AttachClipboard: true,
+                    ForceWebSearch: parsed.ForceWebSearch));
 
             more.Add(new CommandContextItem(clipPage)
             {

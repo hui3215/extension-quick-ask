@@ -5,6 +5,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -34,6 +35,10 @@ internal sealed partial class ProviderConfigListPage : ListPage
         var items = new List<IListItem>(configs.Count + 4);
         var addCustomPage = new AddCustomProviderPage(_services, () => RaiseItemsChanged());
         var templatesPage = new PromptTemplatesListPage(_services);
+        var toolsListPage = new ToolsListPage(_services, () => RaiseItemsChanged());
+        var (enabledToolsCount, totalToolsCount) = AiToolRegistry.CountEffectiveEnabled(
+            _services.Repository.GetAllAiToolConfigs(),
+            global);
 
         foreach (var cfg in configs)
         {
@@ -223,9 +228,42 @@ internal sealed partial class ProviderConfigListPage : ListPage
             });
         }
 
+        items.Add(new ListItem(toolsListPage)
+        {
+            Section = "扩展设置与工具管理",
+            Title = "AI 工具管理（Tools）",
+            Subtitle = $"已启用 {enabledToolsCount}/{totalToolsCount} 个工具 · 独立开关与配置 web_search / fetch_webpage / Todo 工具",
+            Icon = IconCatalog.Tools,
+            Tags =
+            [
+                IconCatalog.CreateSemanticTag(
+                    $"{enabledToolsCount}/{totalToolsCount} 启用",
+                    enabledToolsCount > 0 ? IconCatalog.UnreadColor : IconCatalog.MutedColor,
+                    enabledToolsCount > 0 ? IconCatalog.UnreadBackground : IconCatalog.MutedBackground),
+                IconCatalog.CreateSemanticTag(
+                    global.EnableWebSearchToolsInChat ? WebSearchEngineMetadata.GetShortName(global.WebSearchEngine) : "联网关闭",
+                    global.EnableWebSearchToolsInChat ? IconCatalog.WebSearchAccent : IconCatalog.MutedColor,
+                    global.EnableWebSearchToolsInChat ? IconCatalog.StreamingBackground : IconCatalog.MutedBackground),
+            ],
+            Details = new Details
+            {
+                Title = "AI 工具管理（Function Calling）",
+                Body = $"集中查看全部 **{totalToolsCount}** 个内置 AI Tool，支持单个工具启用/停用（`Ctrl+D`）、按分组批量开关，以及针对 `web_search`（8 种搜索引擎与 DPAPI 密钥）、`fetch_webpage`（字数/超时/SSRF 防护）和 Todo 工具的参数配置。\n\n- **当前已启用**：{enabledToolsCount} / {totalToolsCount}\n- **默认搜索引擎**：{WebSearchEngineMetadata.GetDisplayName(global.WebSearchEngine)}",
+                Size = ContentSize.Small,
+            },
+            MoreCommands =
+            [
+                new CommandContextItem(new WebSearchConfigListPage(_services))
+                {
+                    Title = $"直达联网搜索引擎与 API Key 配置（{WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)}）",
+                    Icon = IconCatalog.WebSearch,
+                },
+            ],
+        });
+
         items.Add(new ListItem(addCustomPage)
         {
-            Section = "扩展与模板管理",
+            Section = "扩展设置与工具管理",
             Title = "添加自定义服务商（Ollama / OpenRouter / 兼容网关）",
             Subtitle = "无限添加本地模型、聚合路由或私有网关，支持 @别名与自定义 Headers",
             Icon = IconCatalog.NewSession,
@@ -233,7 +271,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
         items.Add(new ListItem(templatesPage)
         {
-            Section = "扩展与模板管理",
+            Section = "扩展设置与工具管理",
             Title = "管理快捷提示词模板库（Slash Commands）",
             Subtitle = "自定义 /pr /sql /commit 等斜杠指令与专属模型绑定",
             Icon = IconCatalog.TemplateSlash,

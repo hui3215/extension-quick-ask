@@ -57,6 +57,12 @@ public sealed record GlobalChatSettings
 
     public bool EnableTodoToolsInChat { get; init; } = true;
 
+    public bool EnableWebSearchToolsInChat { get; init; } = true;
+
+    public string WebSearchEngine { get; init; } = WebSearchEngineIds.Auto;
+
+    public int WebSearchMaxResults { get; init; } = 5;
+
     public bool ShowEstimatedCostInTokenStats { get; init; } = true;
 
     public static GlobalChatSettings Default { get; } = new();

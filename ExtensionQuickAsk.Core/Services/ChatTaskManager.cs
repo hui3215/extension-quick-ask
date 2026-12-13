@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json.Nodes;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
@@ -20,6 +21,8 @@ public sealed class ChatTaskManager : IDisposable
     private readonly Func<GlobalChatSettings> _settingsAccessor;
     private readonly Func<bool> _isHostForegroundChecker;
     private readonly AttachmentStorageService? _attachmentStorage;
+    private readonly WebSearchService _webSearchService;
+    private readonly HttpClient? _overrideWebFetchClient;
     private readonly ConcurrentDictionary<string, ActiveTaskEntry> _activeTasks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _lastViewedTimestamps = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (int Count, int Chars)> _lastSessionMemoryHits = new(StringComparer.Ordinal);
@@ -32,7 +35,9 @@ public sealed class ChatTaskManager : IDisposable
         AiProviderFactory providerFactory,
         Func<GlobalChatSettings> settingsAccessor,
         Func<bool>? isHostForegroundChecker = null,
-        AttachmentStorageService? attachmentStorage = null)
+        AttachmentStorageService? attachmentStorage = null,
+        WebSearchService? webSearchService = null,
+        HttpClient? overrideWebFetchClient = null)
     {
         _repository = repository;
         _secretProtector = secretProtector;
@@ -40,6 +45,8 @@ public sealed class ChatTaskManager : IDisposable
         _settingsAccessor = settingsAccessor;
         _isHostForegroundChecker = isHostForegroundChecker ?? (() => true);
         _attachmentStorage = attachmentStorage;
+        _webSearchService = webSearchService ?? new WebSearchService();
+        _overrideWebFetchClient = overrideWebFetchClient;
     }
 
     public event Action<SessionUpdateInfo>? SessionUpdated;
@@ -63,7 +70,8 @@ public sealed class ChatTaskManager : IDisposable
         string? model = null,
         string? title = null,
         string? systemPrompt = null,
-        bool isTemporary = false)
+        bool isTemporary = false,
+        bool useWebSearch = true)
     {
         var global = _settingsAccessor();
         var resolvedProviderId = string.IsNullOrWhiteSpace(providerId) ? global.DefaultProviderId : providerId;
@@ -80,6 +88,7 @@ public sealed class ChatTaskManager : IDisposable
             ProviderId = providerConfig.ProviderId,
             Model = resolvedModel,
             SystemPrompt = string.IsNullOrWhiteSpace(systemPrompt) ? null : systemPrompt.Trim(),
+            UseWebSearch = useWebSearch,
             Status = SessionRunStatus.Idle,
             CreatedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             UpdatedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
@@ -95,14 +104,20 @@ public sealed class ChatTaskManager : IDisposable
         string? providerId = null,
         string? model = null,
         string? systemPrompt = null,
-        IReadOnlyList<ChatAttachment>? attachments = null)
+        IReadOnlyList<ChatAttachment>? attachments = null,
+        bool useWebSearch = true,
+        bool forceWebSearch = false)
     {
-        var session = CreateSession(providerId, model, title: null, systemPrompt: systemPrompt, isTemporary: true);
-        StartPrompt(session.Id, prompt, attachments);
+        var session = CreateSession(providerId, model, title: null, systemPrompt: systemPrompt, isTemporary: true, useWebSearch: useWebSearch || forceWebSearch);
+        StartPrompt(session.Id, prompt, attachments, forceWebSearch: forceWebSearch);
         return session;
     }
 
-    public void StartPrompt(string sessionId, string prompt, IReadOnlyList<ChatAttachment>? attachments = null)
+    public void StartPrompt(
+        string sessionId,
+        string prompt,
+        IReadOnlyList<ChatAttachment>? attachments = null,
+        bool forceWebSearch = false)
     {
         var trimmedPrompt = prompt?.Trim() ?? string.Empty;
         var hasAttachments = attachments is { Count: > 0 };
@@ -161,7 +176,7 @@ public sealed class ChatTaskManager : IDisposable
             UpdatedAtUtc = now + 1,
         });
 
-        LaunchGenerationTask(session, assistantMsg, isContinuation: false, usageSource: TokenUsageSources.Chat, attachments);
+        LaunchGenerationTask(session, assistantMsg, isContinuation: false, usageSource: TokenUsageSources.Chat, attachments, forceWebSearch);
     }
 
     public bool ContinueGeneration(string sessionId)
@@ -444,6 +459,18 @@ public sealed class ChatTaskManager : IDisposable
             _lastSessionMemoryHits.TryRemove(sessionId, out _);
         }
 
+        NotifySessionUpdated(sessionId, GetEffectiveStatus(sessionId), isContentDelta: false, requiresListRefresh: false);
+    }
+
+    public void SetSessionUseWebSearch(string sessionId, bool useWebSearch)
+    {
+        var session = _repository.GetSession(sessionId);
+        if (session is null)
+        {
+            return;
+        }
+
+        _repository.SetSessionUseWebSearch(sessionId, useWebSearch);
         NotifySessionUpdated(sessionId, GetEffectiveStatus(sessionId), isContentDelta: false, requiresListRefresh: false);
     }
 
@@ -1022,7 +1049,8 @@ public sealed class ChatTaskManager : IDisposable
         ChatMessage assistantMsg,
         bool isContinuation,
         string usageSource,
-        IReadOnlyList<ChatAttachment>? attachments = null)
+        IReadOnlyList<ChatAttachment>? attachments = null,
+        bool forceWebSearch = false)
     {
         var entry = new ActiveTaskEntry(
             session.Id,
@@ -1036,7 +1064,7 @@ public sealed class ChatTaskManager : IDisposable
         _repository.UpdateSessionState(session.Id, SessionRunStatus.Pending, null, 0, now);
         NotifySessionUpdated(session.Id, SessionRunStatus.Pending, isContentDelta: false, requiresListRefresh: true);
 
-        entry.RunningTask = Task.Run(() => RunStreamingLoopAsync(session.Id, assistantMsg, isContinuation, usageSource, entry, attachments));
+        entry.RunningTask = Task.Run(() => RunStreamingLoopAsync(session.Id, assistantMsg, isContinuation, usageSource, entry, attachments, forceWebSearch));
     }
 
     private async Task RunStreamingLoopAsync(
@@ -1045,7 +1073,8 @@ public sealed class ChatTaskManager : IDisposable
         bool isContinuation,
         string usageSource,
         ActiveTaskEntry entry,
-        IReadOnlyList<ChatAttachment>? attachments)
+        IReadOnlyList<ChatAttachment>? attachments,
+        bool forceWebSearch)
     {
         var sw = Stopwatch.StartNew();
         long lastCheckpointMs = 0;
@@ -1120,16 +1149,29 @@ public sealed class ChatTaskManager : IDisposable
                     injectedMemoryBlock: memoryResult.FormattedPromptBlock,
                     injectedMemoryCount: memoryResult.SelectedMemories.Count);
 
-            var enableTodoTools = settings.EnableTodoToolsInChat;
+            var storedToolConfigs = _repository.GetAllAiToolConfigs();
+            var activeToolsResolution = AiToolRegistry.ResolveActiveTools(settings, freshSession, storedToolConfigs, forceWebSearch);
             var effectiveSystemPrompt = buildResult.Request.SystemPrompt;
-            if (enableTodoTools)
+
+            if (activeToolsResolution.ActiveTodoToolNames.Count > 0)
             {
-                var toolHint = TodoAiToolExecutor.BuildToolSystemHint();
+                var todoHint = TodoAiToolExecutor.BuildToolSystemHint(enabledToolNames: activeToolsResolution.ActiveTodoToolNames);
                 effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
-                    ? toolHint
-                    : $"{effectiveSystemPrompt}\n\n---\n\n{toolHint}";
+                    ? todoHint
+                    : $"{effectiveSystemPrompt}\n\n---\n\n{todoHint}";
             }
 
+            if (activeToolsResolution.ActiveWebToolNames.Count > 0)
+            {
+                var webHint = WebSearchAiToolExecutor.BuildToolSystemHint(
+                    forceWebSearch: forceWebSearch,
+                    enabledToolNames: activeToolsResolution.ActiveWebToolNames);
+                effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
+                    ? webHint
+                    : $"{effectiveSystemPrompt}\n\n---\n\n{webHint}";
+            }
+
+            var hasActiveTools = activeToolsResolution.Definitions.Count > 0;
             var workingMessages = new List<AiChatMessage>(buildResult.Request.Messages);
             var provider = _providerFactory.GetProvider(providerConfig);
             entry.SetStatus(SessionRunStatus.Streaming);
@@ -1138,12 +1180,12 @@ public sealed class ChatTaskManager : IDisposable
 
             for (var round = 0; round <= MaxToolRounds; round++)
             {
-                var attachToolsThisRound = enableTodoTools && round < MaxToolRounds;
+                var attachToolsThisRound = hasActiveTools && round < MaxToolRounds;
                 var roundRequest = buildResult.Request with
                 {
                     SystemPrompt = effectiveSystemPrompt,
                     Messages = workingMessages,
-                    Tools = attachToolsThisRound ? TodoAiToolExecutor.ToolDefinitions : null,
+                    Tools = attachToolsThisRound ? activeToolsResolution.Definitions : null,
                 };
 
                 currentRoundStartMs = sw.ElapsedMilliseconds;
@@ -1271,7 +1313,60 @@ public sealed class ChatTaskManager : IDisposable
                 var anyMutated = false;
                 foreach (var tc in roundToolCalls)
                 {
-                    var execResult = TodoAiToolExecutor.Execute(tc, _repository, freshSession.Id);
+                    entry.CancellationToken.ThrowIfCancellationRequested();
+
+                    var normalizedToolName = tc.Name?.Trim() ?? string.Empty;
+                    if (!activeToolsResolution.ActiveToolNames.Contains(normalizedToolName))
+                    {
+                        var errJson = new JsonObject
+                        {
+                            ["ok"] = false,
+                            ["error"] = $"工具 {normalizedToolName} 当前未启用或不受支持。",
+                        }.ToJsonString();
+                        notesSb.Append("> **工具调用** · 已拦截未启用工具 `").Append(normalizedToolName).Append("`\n\n");
+                        workingMessages.Add(new AiChatMessage(
+                            ChatMessageRole.Tool,
+                            errJson,
+                            ToolCallId: tc.CallId,
+                            ToolName: tc.Name));
+                        continue;
+                    }
+
+                    activeToolsResolution.ConfigMap.TryGetValue(normalizedToolName, out var toolCfg);
+
+                    if (WebSearchAiToolExecutor.IsWebSearchTool(normalizedToolName))
+                    {
+                        entry.SetToolStatus(WebSearchAiToolExecutor.FormatRunningStatusText(tc), sw.ElapsedMilliseconds);
+                        NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
+
+                        WebSearchToolExecutionResult webResult;
+                        try
+                        {
+                            webResult = await WebSearchAiToolExecutor.ExecuteAsync(
+                                tc,
+                                _webSearchService,
+                                _repository,
+                                _secretProtector,
+                                settings,
+                                _overrideWebFetchClient,
+                                toolCfg,
+                                entry.CancellationToken).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            entry.SetToolStatus(null, sw.ElapsedMilliseconds);
+                        }
+
+                        notesSb.Append(webResult.DisplayNote).Append("\n\n");
+                        workingMessages.Add(new AiChatMessage(
+                            ChatMessageRole.Tool,
+                            webResult.ResultJson,
+                            ToolCallId: tc.CallId,
+                            ToolName: tc.Name));
+                        continue;
+                    }
+
+                    var execResult = TodoAiToolExecutor.Execute(tc, _repository, freshSession.Id, nowLocal: null, toolConfig: toolCfg);
                     if (execResult.MutatedTodos)
                     {
                         anyMutated = true;
@@ -1598,6 +1693,7 @@ public sealed class ChatTaskManager : IDisposable
         private readonly CancellationTokenSource _cts = new();
         private SessionRunStatus _status = SessionRunStatus.Pending;
         private string? _error;
+        private string? _activeToolStatus;
         private long _currentElapsedMs;
         private int _inputTokens;
         private int _outputTokens;
@@ -1661,11 +1757,21 @@ public sealed class ChatTaskManager : IDisposable
             }
         }
 
+        public void SetToolStatus(string? status, long deltaMs)
+        {
+            lock (_lock)
+            {
+                _activeToolStatus = status;
+                _currentElapsedMs = _baseElapsedMs + deltaMs;
+            }
+        }
+
         public void SetError(string error)
         {
             lock (_lock)
             {
                 _status = SessionRunStatus.Error;
+                _activeToolStatus = null;
                 _error = error;
             }
         }
@@ -1732,7 +1838,8 @@ public sealed class ChatTaskManager : IDisposable
                     _currentElapsedMs,
                     _inputTokens,
                     _outputTokens,
-                    _cachedTokens);
+                    _cachedTokens,
+                    _activeToolStatus);
             }
         }
 

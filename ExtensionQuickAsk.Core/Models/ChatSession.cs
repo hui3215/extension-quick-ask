@@ -45,6 +45,8 @@ public sealed class ChatSession
 
     public bool UseMemory { get; set; } = true;
 
+    public bool UseWebSearch { get; set; } = true;
+
     public long CreatedAtUtc { get; set; }
 
     public long UpdatedAtUtc { get; set; }

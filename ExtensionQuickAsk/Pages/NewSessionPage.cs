@@ -33,6 +33,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private int _lastCmdTurns = -1;
     private bool _lastCmdHasReasoning;
     private bool _lastCmdReasoningCollapsed;
+    private bool _lastCmdUseWebSearch = true;
     private SessionRunStatus _lastScrollTrackedStatus = (SessionRunStatus)(-1);
     private long _lastScrollTrackedMessageId = -1;
     private bool _disposed;
@@ -282,12 +283,14 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _lastCmdStatus != effectiveStatus ||
             _lastCmdTurns != session.TurnCount ||
             _lastCmdHasReasoning != hasReasoning ||
-            _lastCmdReasoningCollapsed != collapseReasoning)
+            _lastCmdReasoningCollapsed != collapseReasoning ||
+            _lastCmdUseWebSearch != session.UseWebSearch)
         {
             _lastCmdStatus = effectiveStatus;
             _lastCmdTurns = session.TurnCount;
             _lastCmdHasReasoning = hasReasoning;
             _lastCmdReasoningCollapsed = collapseReasoning;
+            _lastCmdUseWebSearch = session.UseWebSearch;
 
             var statusTag = IconCatalog.CreateStatusTag(effectiveStatus, live);
             var tags = new List<ITag>();

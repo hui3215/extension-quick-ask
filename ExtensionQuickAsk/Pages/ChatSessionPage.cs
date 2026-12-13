@@ -19,7 +19,8 @@ internal sealed record DeferredPromptRequest(
     string? SystemPrompt = null,
     bool AttachClipboard = false,
     IReadOnlyList<ChatAttachment>? Attachments = null,
-    string? FetchUrl = null);
+    string? FetchUrl = null,
+    bool ForceWebSearch = false);
 
 internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 {
@@ -53,6 +54,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private string _lastBuiltModel = string.Empty;
     private bool _lastBuiltPinned;
     private bool _lastBuiltUseMemory = true;
+    private bool _lastBuiltUseWebSearch = true;
     private int _lastBuiltMemoryHitCount = -1;
     private bool _lastBuiltHasReasoning;
     private bool _lastBuiltReasoningCollapsed;
@@ -246,6 +248,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                                             !string.Equals(_lastBuiltModel, session.Model, StringComparison.Ordinal) ||
                                             _lastBuiltPinned != session.IsPinned ||
                                             _lastBuiltUseMemory != session.UseMemory ||
+                                            _lastBuiltUseWebSearch != session.UseWebSearch ||
                                             _lastBuiltMemoryHitCount != memHitCount ||
                                             _lastBuiltHasReasoning != hasReasoning ||
                                             _lastBuiltReasoningCollapsed != collapseReasoning;
@@ -257,6 +260,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     _lastBuiltModel = session.Model;
                     _lastBuiltPinned = session.IsPinned;
                     _lastBuiltUseMemory = session.UseMemory;
+                    _lastBuiltUseWebSearch = session.UseWebSearch;
                     _lastBuiltMemoryHitCount = memHitCount;
                     _lastBuiltHasReasoning = hasReasoning;
                     _lastBuiltReasoningCollapsed = collapseReasoning;
@@ -409,7 +413,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         : $"{capturedQuestion}\n\n---\n**参考网页**：{titleLine} ({fetched.Url})\n\n{fetched.Content}";
 
                     _services.TaskManager.MarkSessionViewing(capturedSessionId);
-                    _services.TaskManager.StartPrompt(capturedSessionId, combinedPrompt);
+                    _services.TaskManager.StartPrompt(capturedSessionId, combinedPrompt, forceWebSearch: req.ForceWebSearch);
                 });
 
                 return;
@@ -425,7 +429,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 req.ProviderId,
                 req.Model,
                 req.SystemPrompt,
-                attachments.Count > 0 ? attachments : null);
+                attachments.Count > 0 ? attachments : null,
+                useWebSearch: true,
+                forceWebSearch: req.ForceWebSearch);
 
             _sessionId = session.Id;
             Id = $"quickask.session.{session.Id}";
@@ -561,9 +567,20 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
         if (isStreaming && isViewingThis)
         {
-            var text = effectiveStatus == SessionRunStatus.Pending || live is null
-                ? "正在连接模型并等待首字返回…"
-                : $"生成中 · 已输出 {live.TotalGeneratedChars} 字 · {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)} · 按 Esc 转后台 / Enter 停止";
+            string text;
+            if (effectiveStatus == SessionRunStatus.Pending || live is null)
+            {
+                text = "正在连接模型并等待首字返回…";
+            }
+            else if (!string.IsNullOrWhiteSpace(live.ActiveToolStatus))
+            {
+                text = $"{live.ActiveToolStatus} · {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)} · 按 Esc 转后台 / Enter 停止";
+            }
+            else
+            {
+                text = $"生成中 · 已输出 {live.TotalGeneratedChars} 字 · {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)} · 按 Esc 转后台 / Enter 停止";
+            }
+
             _streamingStatusMessage.Message = text;
 
             if (!_statusShown)
@@ -685,6 +702,19 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         {
             Key = "长期记忆",
             Data = new DetailsLink { Text = memoryStatusText },
+        });
+
+        var engineShort = WebSearchEngineMetadata.GetShortName(global.WebSearchEngine);
+        var webSearchStatusText = !global.EnableWebSearchToolsInChat
+            ? "全局已关闭（/web 可单次触发）"
+            : !session.UseWebSearch
+                ? "本会话已关闭（Ctrl+Shift+W 开启）"
+                : $"已启用 · {engineShort}";
+
+        metadata.Add(new DetailsElement
+        {
+            Key = "联网搜索",
+            Data = new DetailsLink { Text = webSearchStatusText },
         });
 
         if (stats.CachedTokens > 0)

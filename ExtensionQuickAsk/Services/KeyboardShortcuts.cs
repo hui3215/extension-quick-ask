@@ -78,6 +78,9 @@ internal static class KeyboardShortcuts
     public static KeyChord ExtractTodo { get; } =
         KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.L);
 
+    public static KeyChord ToggleWebSearch { get; } =
+        KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.W);
+
     public static KeyChord DeleteSession { get; } =
         KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.Delete);
 }

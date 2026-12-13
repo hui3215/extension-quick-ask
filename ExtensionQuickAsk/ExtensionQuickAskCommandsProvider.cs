@@ -24,6 +24,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
     private readonly ActiveTasksPage _activeTasksPage;
     private readonly ClearSessionPickerPage _clearSessionPickerPage;
     private readonly ProviderConfigListPage _providerConfigPage;
+    private readonly ToolsListPage _toolsListPage;
     private readonly TokenUsageStatsPage _tokenUsageStatsPage;
     private readonly MemoriesListPage _memoriesListPage;
     private readonly TodoListPage _todoListPage;
@@ -59,6 +60,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         _activeTasksPage = new ActiveTasksPage(_services);
         _clearSessionPickerPage = new ClearSessionPickerPage(_services);
         _providerConfigPage = new ProviderConfigListPage(_services);
+        _toolsListPage = new ToolsListPage(_services);
         _tokenUsageStatsPage = new TokenUsageStatsPage(_services, RefreshTokenUsageItem, subscribeLiveEvents: true);
         _memoriesListPage = new MemoriesListPage(_services, RefreshMemoriesItem, subscribeLiveEvents: true);
         _todoListPage = new TodoListPage(_services, RefreshTodoItem, subscribeLiveEvents: true);
@@ -141,6 +143,11 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                         Title = "模型与 API 配置",
                         Icon = IconCatalog.ProviderConfig,
                     },
+                    new CommandContextItem(_toolsListPage)
+                    {
+                        Title = "AI 工具管理（Tools）",
+                        Icon = IconCatalog.Tools,
+                    },
                     new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
                     {
                         Title = "打开扩展全局设置",
@@ -201,6 +208,11 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                         Title = "快捷切换默认模型",
                         Icon = IconCatalog.SwitchModel,
                         RequestedShortcut = KeyboardShortcuts.SwitchModel,
+                    },
+                    new CommandContextItem(_toolsListPage)
+                    {
+                        Title = "AI 工具管理（Tools）",
+                        Icon = IconCatalog.Tools,
                     },
                     new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
                     {

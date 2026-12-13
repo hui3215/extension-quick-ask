@@ -73,6 +73,8 @@ internal static class IconCatalog
     public static IconInfo Import { get; } = new("\uE8B5");          // Import
     public static IconInfo AiSparkle { get; } = new("\uEA80");       // Lightbulb / AI Extract
     public static IconInfo Clock { get; } = new("\uE823");           // Recent / Clock
+    public static IconInfo WebSearch { get; } = new("\uE774");       // Globe / Web Search
+    public static IconInfo Tools { get; } = new("\uEC7A");           // DeveloperTools / AI Tools
 
     // Unified status icons (Segoe Fluent Icons)
     public static IconInfo StatusStreaming { get; } = new("\uE895"); // Sync / Generating
@@ -107,6 +109,7 @@ internal static class IconCatalog
     public static OptionalColor TokenUsageAccent { get; } = ColorHelpers.FromRgb(0, 130, 114);
     public static OptionalColor MemoryAccent { get; } = ColorHelpers.FromRgb(135, 100, 184);
     public static OptionalColor TodoAccent { get; } = ColorHelpers.FromRgb(0, 120, 212);
+    public static OptionalColor WebSearchAccent { get; } = ColorHelpers.FromRgb(14, 138, 168);
 
     public static IconInfo GetProviderIcon(string? providerId)
     {

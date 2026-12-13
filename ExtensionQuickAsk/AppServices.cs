@@ -23,6 +23,7 @@ internal sealed partial class AppServices : IDisposable
         SecretProtector = new DpapiSecretProtector();
         SettingsManager = new GlobalSettingsManager();
         ProviderFactory = new AiProviderFactory();
+        WebSearchService = new WebSearchService();
         ExportService = new SessionExportService();
         _webView2MermaidRenderer = new WebView2MermaidRenderer(Path.Combine(basePath, "WebView2Cache"));
         MermaidRenderer = new MermaidDiagramRenderer(
@@ -43,7 +44,8 @@ internal sealed partial class AppServices : IDisposable
             ProviderFactory,
             () => SettingsManager.GetSnapshot(),
             DesktopNotificationService.IsCommandPaletteForeground,
-            AttachmentStorage);
+            AttachmentStorage,
+            WebSearchService);
 
         TaskManager.BackgroundNotificationRequested += info =>
             DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
@@ -67,6 +69,8 @@ internal sealed partial class AppServices : IDisposable
     public GlobalSettingsManager SettingsManager { get; }
 
     public AiProviderFactory ProviderFactory { get; }
+
+    public WebSearchService WebSearchService { get; }
 
     public ChatTaskManager TaskManager { get; }
 

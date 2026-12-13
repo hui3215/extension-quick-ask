@@ -81,7 +81,31 @@ public interface ITodoRepository
     (int Added, int Skipped) ImportTodosDeduplicated(IReadOnlyList<TodoItem> incoming);
 }
 
-public interface IChatRepository : ITokenUsageRepository, IMemoryRepository, ITodoRepository, IDisposable
+public interface IWebSearchConfigRepository
+{
+    IReadOnlyList<WebSearchEngineConfig> GetAllWebSearchEngineConfigs();
+
+    WebSearchEngineConfig GetWebSearchEngineConfig(string engineId);
+
+    void SaveWebSearchEngineConfig(WebSearchEngineConfig config);
+}
+
+public interface IAiToolConfigRepository
+{
+    IReadOnlyList<AiToolConfig> GetAllAiToolConfigs();
+
+    AiToolConfig GetAiToolConfig(string toolId);
+
+    void SaveAiToolConfig(AiToolConfig config);
+
+    void SetAiToolEnabled(string toolId, bool enabled);
+
+    void SetAiToolGroupEnabled(string groupId, bool enabled);
+
+    void ResetAllAiToolConfigs();
+}
+
+public interface IChatRepository : ITokenUsageRepository, IMemoryRepository, ITodoRepository, IWebSearchConfigRepository, IAiToolConfigRepository, IDisposable
 {
     void Initialize();
 
@@ -132,6 +156,8 @@ public interface IChatRepository : ITokenUsageRepository, IMemoryRepository, ITo
     void SetContextBoundary(string sessionId, long boundaryMessageId);
 
     void SetSessionUseMemory(string sessionId, bool useMemory);
+
+    void SetSessionUseWebSearch(string sessionId, bool useWebSearch);
 
     void ClearSessionMessages(string sessionId);
 

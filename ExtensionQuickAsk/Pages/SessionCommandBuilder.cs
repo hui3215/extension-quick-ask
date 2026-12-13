@@ -427,6 +427,29 @@ internal static partial class SessionCommandBuilder
             Subtitle = session.UseMemory ? "当前会话已开启记忆召回，点击可临时隔离" : "当前会话已隔离历史记忆，点击重新开启",
         });
 
+        // Toggle web search tools for this session (Ctrl+Shift+W)
+        list.Add(new CommandContextItem(new AnonymousCommand(() =>
+        {
+            services.TaskManager.SetSessionUseWebSearch(session.Id, !session.UseWebSearch);
+            refreshPage();
+        })
+        {
+            Name = session.UseWebSearch ? "本会话停用联网搜索" : "本会话启用联网搜索",
+            Icon = IconCatalog.WebSearch,
+            Result = CommandResult.ShowToast(new ToastArgs
+            {
+                Message = session.UseWebSearch ? "已在本会话停用联网搜索工具（/web 仍可单次触发）" : "已在本会话启用联网搜索工具（web_search / fetch_webpage）",
+                Result = CommandResult.KeepOpen(),
+            }),
+        })
+        {
+            Title = session.UseWebSearch ? "本会话停用联网搜索" : "本会话启用联网搜索",
+            Subtitle = session.UseWebSearch
+                ? $"当前会话允许 AI 联网检索（{WebSearchEngineMetadata.GetShortName(services.SettingsManager.GetSnapshot().WebSearchEngine)}）"
+                : "当前会话已禁用联网搜索，点击或按 Ctrl+Shift+W 重新开启",
+            RequestedShortcut = KeyboardShortcuts.ToggleWebSearch,
+        });
+
         // Rename / Archive (F2)
         list.Add(new CommandContextItem(new RenameSessionPage(services, session.Id, refreshPage))
         {

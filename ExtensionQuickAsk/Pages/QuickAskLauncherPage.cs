@@ -86,6 +86,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         });
         var multilinePage = new QuickAskPage(_services);
         var providerConfigPage = new ProviderConfigListPage(_services);
+        var webSearchConfigPage = new WebSearchConfigListPage(_services);
         var templatesPage = new PromptTemplatesListPage(_services);
 
         // 0. Zero-config onboarding when no provider has a key and no local Ollama/localhost is configured
@@ -295,7 +296,45 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             });
         }
 
-        // 3. Dynamic Slash templates from SQLite with Tab TextToSuggest autocomplete
+        // 3. Built-in /web search shortcut + Dynamic Slash templates from SQLite with Tab TextToSuggest autocomplete
+        var activeSearchEngineShort = WebSearchEngineMetadata.GetShortName(global.WebSearchEngine);
+        items.Add(new ListItem(new AnonymousCommand(() => SearchText = "/web ")
+        {
+            Name = "填入 /web",
+            Icon = IconCatalog.WebSearch,
+            Result = CommandResult.KeepOpen(),
+        })
+        {
+            Section = "快捷模板（按 Tab 补全）",
+            Title = "/web  联网搜索并回答",
+            Subtitle = $"强制联网检索最新资料并附来源链接 · 当前引擎：{activeSearchEngineShort}",
+            Icon = IconCatalog.WebSearch,
+            Tags =
+            [
+                IconCatalog.CreateSemanticTag(activeSearchEngineShort, IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground),
+            ],
+            TextToSuggest = "/web ",
+            Details = new Details
+            {
+                Title = "/web · 实时联网搜索",
+                Body = $"按 `Tab` 补全 `/web ` 后输入问题（支持组合如 `@ds /web .NET 10 新特性`），模型将优先调用 `web_search` 与 `fetch_webpage` 核实最新公开资料并附上引用链接。\n\n- **当前搜索引擎**：{WebSearchEngineMetadata.GetDisplayName(global.WebSearchEngine)}",
+                Size = ContentSize.Small,
+            },
+            MoreCommands =
+            [
+                new CommandContextItem(webSearchConfigPage)
+                {
+                    Title = "配置联网搜索引擎与 API Key",
+                    Icon = IconCatalog.WebSearch,
+                },
+                new CommandContextItem(new ToolsListPage(_services))
+                {
+                    Title = "管理全部 AI 工具（Tools）",
+                    Icon = IconCatalog.Tools,
+                },
+            ],
+        });
+
         foreach (var tmpl in allTemplates)
         {
             var tmplPrefix = tmpl.NormalizedCommandWithSpace;
@@ -460,6 +499,34 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 });
             }
 
+            if (token.StartsWith('/') &&
+                ("/web".StartsWith(token, StringComparison.OrdinalIgnoreCase) ||
+                 "/search".StartsWith(token, StringComparison.OrdinalIgnoreCase)))
+            {
+                var engineShort = WebSearchEngineMetadata.GetShortName(global.WebSearchEngine);
+                items.Add(new ListItem(new AnonymousCommand(() => SearchText = "/web ")
+                {
+                    Name = "使用 /web 联网搜索",
+                    Icon = IconCatalog.WebSearch,
+                    Result = CommandResult.KeepOpen(),
+                })
+                {
+                    Section = "指令补全（按 Tab 或 Enter）",
+                    Title = "/web  联网搜索并回答",
+                    Subtitle = $"按 Tab 补全 /web 后输入问题 · 当前引擎：{engineShort}（支持与 @服务商 组合）",
+                    Icon = IconCatalog.WebSearch,
+                    TextToSuggest = "/web ",
+                    MoreCommands =
+                    [
+                        new CommandContextItem(new WebSearchConfigListPage(_services))
+                        {
+                            Title = "配置联网搜索引擎",
+                            Icon = IconCatalog.WebSearch,
+                        },
+                    ],
+                });
+            }
+
             foreach (var tmpl in allTemplates)
             {
                 if (token.StartsWith('/') && tmpl.Command.StartsWith(token, StringComparison.OrdinalIgnoreCase))
@@ -530,7 +597,18 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 ProviderId: targetCfg.ProviderId,
                 Model: resolvedModel,
                 SystemPrompt: parsed.SystemPromptOverride,
-                AttachClipboard: attachClipPrimary));
+                AttachClipboard: attachClipPrimary,
+                ForceWebSearch: parsed.ForceWebSearch));
+
+        var forceWebPage = ChatSessionPage.CreateForDeferredPrompt(
+            _services,
+            new DeferredPromptRequest(
+                Prompt: promptText,
+                ProviderId: targetCfg.ProviderId,
+                Model: resolvedModel,
+                SystemPrompt: parsed.SystemPromptOverride,
+                AttachClipboard: attachClipPrimary,
+                ForceWebSearch: true));
 
         var withClipboardPage = ChatSessionPage.CreateForDeferredPrompt(
             _services,
@@ -540,7 +618,8 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 Model: resolvedModel,
                 SystemPrompt: parsed.SystemPromptOverride,
                 AttachClipboard: !hasClipUrl,
-                FetchUrl: hasClipUrl ? clipUrl!.AbsoluteUri : null));
+                FetchUrl: hasClipUrl ? clipUrl!.AbsoluteUri : null,
+                ForceWebSearch: parsed.ForceWebSearch));
 
         var multilineWithDraftPage = new QuickAskPage(_services, initialDraftPrompt: promptText);
         var switchModelPage = new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () =>
@@ -560,6 +639,11 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         {
             IconCatalog.CreateModelTag(targetCfg.ProviderId, resolvedModel),
         };
+        if (parsed.ForceWebSearch)
+        {
+            primaryTags.Insert(0, IconCatalog.CreateSemanticTag("联网搜索", IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground, IconCatalog.WebSearch));
+        }
+
         if (!targetCfg.HasApiKey && !IsLocalBaseUrl(targetCfg.BaseUrl))
         {
             primaryTags.Add(new Tag("未配密钥")
@@ -580,6 +664,17 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 Subtitle = hasClipUrl ? "自动抓取链接正文作为背景参考" : "自动附带当前剪贴板文本或截图一起发送",
                 Icon = IconCatalog.Clipboard,
                 RequestedShortcut = KeyboardShortcuts.SecondaryAction,
+            });
+        }
+
+        if (!parsed.ForceWebSearch)
+        {
+            primaryMore.Add(new CommandContextItem(forceWebPage)
+            {
+                Title = $"联网搜索并提问（{WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)}）",
+                Subtitle = "显式要求 AI 先联网查证最新公开资料再作答",
+                Icon = IconCatalog.WebSearch,
+                RequestedShortcut = KeyboardShortcuts.ToggleWebSearch,
             });
         }
 
@@ -605,12 +700,16 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             RequestedShortcut = KeyboardShortcuts.OpenProviderConfig,
         });
 
+        var webSuffix = parsed.ForceWebSearch
+            ? $" · 联网引擎：{WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)}"
+            : string.Empty;
+
         items.Add(new ListItem(directPage)
         {
             Section = "立即提问",
             Title = $"{titlePrefix}{IconCatalog.FormatShortTitle(titlePrompt, 36)}",
-            Subtitle = $"{providerShort} · {resolvedModel}{(attachClipPrimary && clip.HasAny ? $" · 附带 {clip.FormatSummary()}" : string.Empty)}",
-            Icon = IconCatalog.GetProviderIcon(targetCfg.ProviderId),
+            Subtitle = $"{providerShort} · {resolvedModel}{webSuffix}{(attachClipPrimary && clip.HasAny ? $" · 附带 {clip.FormatSummary()}" : string.Empty)}",
+            Icon = parsed.ForceWebSearch ? IconCatalog.WebSearch : IconCatalog.GetProviderIcon(targetCfg.ProviderId),
             Tags = [.. primaryTags],
             Details = BuildPromptPreviewDetails(targetCfg, resolvedModel, promptText, parsed, attachClipPrimary ? clip : null),
             MoreCommands = [.. primaryMore],

@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using ExtensionQuickAsk.Core.Models;
@@ -49,10 +50,101 @@ public static partial class WebPageContentFetcher
         return true;
     }
 
-    public static async Task<WebPageFetchResult> FetchReadableTextAsync(
+    public static bool IsPrivateOrLocalUri(Uri? uri)
+    {
+        if (uri is null || uri.Scheme is not ("http" or "https") || string.IsNullOrWhiteSpace(uri.Host))
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrEmpty(uri.UserInfo))
+        {
+            return true;
+        }
+
+        var host = uri.DnsSafeHost.Trim().Trim('[', ']').TrimEnd('.').ToLowerInvariant();
+        if (string.IsNullOrEmpty(host) ||
+            string.Equals(host, "localhost", StringComparison.Ordinal) ||
+            host.EndsWith(".localhost", StringComparison.Ordinal) ||
+            host.EndsWith(".local", StringComparison.Ordinal) ||
+            host.EndsWith(".internal", StringComparison.Ordinal) ||
+            host.EndsWith(".home.arpa", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (IPAddress.TryParse(host, out var ip))
+        {
+            return IsPrivateOrLocalIp(ip);
+        }
+
+        return false;
+    }
+
+    public static bool IsPrivateOrLocalIp(IPAddress address)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        if (address.IsIPv4MappedToIPv6)
+        {
+            address = address.MapToIPv4();
+        }
+
+        if (IPAddress.IsLoopback(address))
+        {
+            return true;
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = address.GetAddressBytes();
+            return b[0] == 0 ||                                      // 0.0.0.0/8
+                   b[0] == 10 ||                                     // 10.0.0.0/8
+                   (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||     // 100.64.0.0/10 (CGNAT)
+                   b[0] == 127 ||                                    // 127.0.0.0/8
+                   (b[0] == 169 && b[1] == 254) ||                   // 169.254.0.0/16 (Link-local / Cloud metadata)
+                   (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||      // 172.16.0.0/12
+                   (b[0] == 192 && b[1] == 168) ||                   // 192.168.0.0/16
+                   b[0] >= 224;                                      // Multicast & Reserved
+        }
+
+        if (address.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (address.IsIPv6LinkLocal ||
+                address.IsIPv6SiteLocal ||
+                address.IsIPv6Multicast ||
+                address.Equals(IPAddress.IPv6Any) ||
+                address.Equals(IPAddress.IPv6None))
+            {
+                return true;
+            }
+
+            var b = address.GetAddressBytes();
+            return (b[0] & 0xFE) == 0xFC; // fc00::/7 Unique Local Address
+        }
+
+        return true;
+    }
+
+    public static Task<WebPageFetchResult> FetchReadableTextAsync(
         Uri url,
         GlobalChatSettings settings,
         HttpClient? overrideClient = null,
+        CancellationToken cancellationToken = default) =>
+        FetchReadableTextAsync(
+            url,
+            settings,
+            MaxExtractedChars,
+            blockPrivateNetwork: false,
+            overrideClient: overrideClient,
+            cancellationToken: cancellationToken);
+
+    public static async Task<WebPageFetchResult> FetchReadableTextAsync(
+        Uri url,
+        GlobalChatSettings settings,
+        int maxExtractedChars,
+        bool blockPrivateNetwork,
+        HttpClient? overrideClient = null,
+        int timeoutSeconds = 12,
         CancellationToken cancellationToken = default)
     {
         if (url.Scheme is not ("http" or "https"))
@@ -60,9 +152,43 @@ public static partial class WebPageContentFetcher
             return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "仅支持抓取 http/https 网页链接。");
         }
 
+        var effectiveMaxChars = Math.Clamp(maxExtractedChars, 1000, 15_000);
+        if (blockPrivateNetwork)
+        {
+            if (IsPrivateOrLocalUri(url))
+            {
+                return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "安全限制：AI 工具禁止访问本机或内网/保留网段地址。");
+            }
+
+            if (overrideClient is null &&
+                string.IsNullOrWhiteSpace(settings.HttpProxy) &&
+                !IPAddress.TryParse(url.DnsSafeHost.Trim('[', ']'), out _))
+            {
+                try
+                {
+                    using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    dnsCts.CancelAfter(TimeSpan.FromSeconds(4));
+                    var resolvedIps = await Dns.GetHostAddressesAsync(url.DnsSafeHost, dnsCts.Token).ConfigureAwait(false);
+                    if (resolvedIps.Any(IsPrivateOrLocalIp))
+                    {
+                        return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "安全限制：目标域名解析到本机或内网地址，已拒绝抓取。");
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Let HttpClient handle or report connectivity/DNS errors cleanly
+                }
+            }
+        }
+
+        var effectiveTimeoutSeconds = Math.Clamp(timeoutSeconds, 5, 30);
         var client = overrideClient ?? AiProviderBase.GetPooledHttpClient(settings);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(10));
+        cts.CancelAfter(TimeSpan.FromSeconds(effectiveTimeoutSeconds));
 
         try
         {
@@ -71,9 +197,15 @@ public static partial class WebPageContentFetcher
             req.Headers.TryAddWithoutValidation("Accept", "text/html,text/plain,application/xhtml+xml,application/json;q=0.8,*/*;q=0.5");
 
             using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            var finalUri = resp.RequestMessage?.RequestUri ?? url;
+            if (blockPrivateNetwork && IsPrivateOrLocalUri(finalUri))
+            {
+                return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "安全限制：目标链接重定向到了本机或内网地址，已拦截。");
+            }
+
             if (!resp.IsSuccessStatusCode)
             {
-                return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, $"网页返回 HTTP {(int)resp.StatusCode}。");
+                return new WebPageFetchResult(false, finalUri.AbsoluteUri, string.Empty, string.Empty, $"网页返回 HTTP {(int)resp.StatusCode}。");
             }
 
             await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
@@ -85,20 +217,20 @@ public static partial class WebPageContentFetcher
                 var (title, extracted) = ExtractFromHtml(rawText);
                 if (string.IsNullOrWhiteSpace(extracted))
                 {
-                    return new WebPageFetchResult(false, url.AbsoluteUri, title, string.Empty, "未能从该网页提取到有效正文（可能是纯前端动态渲染页面）。");
+                    return new WebPageFetchResult(false, finalUri.AbsoluteUri, title, string.Empty, "未能从该网页提取到有效正文（可能是纯前端动态渲染页面）。");
                 }
 
-                return new WebPageFetchResult(true, url.AbsoluteUri, title, Truncate(extracted, MaxExtractedChars));
+                return new WebPageFetchResult(true, finalUri.AbsoluteUri, title, Truncate(extracted, effectiveMaxChars));
             }
 
             var plain = NormalizeWhitespace(rawText);
             return string.IsNullOrWhiteSpace(plain)
-                ? new WebPageFetchResult(false, url.AbsoluteUri, url.Host, string.Empty, "目标页面正文为空。")
-                : new WebPageFetchResult(true, url.AbsoluteUri, url.Host, Truncate(plain, MaxExtractedChars));
+                ? new WebPageFetchResult(false, finalUri.AbsoluteUri, finalUri.Host, string.Empty, "目标页面正文为空。")
+                : new WebPageFetchResult(true, finalUri.AbsoluteUri, finalUri.Host, Truncate(plain, effectiveMaxChars));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "抓取网页超时（10 秒）。");
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, $"抓取网页超时（{effectiveTimeoutSeconds} 秒）。");
         }
         catch (Exception ex)
         {

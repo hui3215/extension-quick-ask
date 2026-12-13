@@ -96,9 +96,11 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
         if (!string.IsNullOrWhiteSpace(query))
         {
-            var sendDirectCmd = CreateSendCommand(query, attachClipboard: false);
-            var sendWithClipCmd = CreateSendCommand(query, attachClipboard: true);
-            var actionVerb = _editLastTurnMode ? "保存修改并重新生成" : "发送追问";
+            var (cleanFollowUp, forceWeb) = ParseFollowUpWebPrefix(query);
+            var effectivePrompt = string.IsNullOrWhiteSpace(cleanFollowUp) ? query : cleanFollowUp;
+            var sendDirectCmd = CreateSendCommand(effectivePrompt, attachClipboard: false, forceWebSearch: forceWeb);
+            var sendWithClipCmd = CreateSendCommand(effectivePrompt, attachClipboard: true, forceWebSearch: forceWeb);
+            var actionVerb = _editLastTurnMode ? "保存修改并重新生成" : (forceWeb ? "联网搜索并追问" : "发送追问");
 
             var primaryMore = new List<IContextItem>();
             if (clip.HasAny)
@@ -111,6 +113,17 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
                 });
             }
 
+            if (!forceWeb && !_editLastTurnMode)
+            {
+                primaryMore.Add(new CommandContextItem(CreateSendCommand(effectivePrompt, attachClipboard: false, forceWebSearch: true))
+                {
+                    Title = "联网搜索并发送追问",
+                    Subtitle = "显式引导 AI 本轮调用 web_search 核实最新资料",
+                    Icon = IconCatalog.WebSearch,
+                    RequestedShortcut = KeyboardShortcuts.ToggleWebSearch,
+                });
+            }
+
             primaryMore.Add(new CommandContextItem(multilineFormPage)
             {
                 Title = _editLastTurnMode ? "转入多行表单编辑上轮提问" : "转入多行 / 附件追问表单",
@@ -119,13 +132,19 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
                 RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
             });
 
+            var primaryTags = new List<ITag> { IconCatalog.CreateModelTag(session.ProviderId, session.Model) };
+            if (forceWeb)
+            {
+                primaryTags.Insert(0, IconCatalog.CreateSemanticTag("联网搜索", IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground, IconCatalog.WebSearch));
+            }
+
             items.Add(new ListItem(sendDirectCmd)
             {
                 Section = _editLastTurnMode ? "编辑并重新生成" : "发送追问",
-                Title = $"{actionVerb}：{IconCatalog.FormatShortTitle(query, 32)}",
+                Title = $"{actionVerb}：{IconCatalog.FormatShortTitle(effectivePrompt, 32)}",
                 Subtitle = $"{AiProviderMetadata.GetShortTagName(session.ProviderId)} · {session.Model}",
-                Icon = _editLastTurnMode ? IconCatalog.Edit : IconCatalog.FollowUp,
-                Tags = [IconCatalog.CreateModelTag(session.ProviderId, session.Model)],
+                Icon = _editLastTurnMode ? IconCatalog.Edit : (forceWeb ? IconCatalog.WebSearch : IconCatalog.FollowUp),
+                Tags = [.. primaryTags],
                 Details = contextDetails,
                 MoreCommands = [.. primaryMore],
             });
@@ -220,15 +239,15 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
         return [.. items];
     }
 
-    private AnonymousCommand CreateSendCommand(string prompt, bool attachClipboard) =>
-        new(() => SendAndReturn(prompt, attachClipboard))
+    private AnonymousCommand CreateSendCommand(string prompt, bool attachClipboard, bool forceWebSearch = false) =>
+        new(() => SendAndReturn(prompt, attachClipboard, forceWebSearch))
         {
-            Name = attachClipboard ? "附带剪贴板发送追问" : "发送追问",
-            Icon = attachClipboard ? IconCatalog.Clipboard : IconCatalog.FollowUp,
+            Name = attachClipboard ? "附带剪贴板发送追问" : (forceWebSearch ? "联网搜索并追问" : "发送追问"),
+            Icon = attachClipboard ? IconCatalog.Clipboard : (forceWebSearch ? IconCatalog.WebSearch : IconCatalog.FollowUp),
             Result = CommandResult.GoBack(),
         };
 
-    private void SendAndReturn(string prompt, bool attachClipboard)
+    private void SendAndReturn(string prompt, bool attachClipboard, bool forceWebSearch)
     {
         var finalPrompt = prompt?.Trim() ?? string.Empty;
         var attachments = new List<ChatAttachment>();
@@ -262,10 +281,26 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
         }
         else
         {
-            _services.TaskManager.StartPrompt(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null);
+            _services.TaskManager.StartPrompt(_sessionId, finalPrompt, attachments.Count > 0 ? attachments : null, forceWebSearch: forceWebSearch);
         }
 
         _onSubmitted?.Invoke();
+    }
+
+    private static (string CleanPrompt, bool ForceWebSearch) ParseFollowUpWebPrefix(string input)
+    {
+        var trimmed = input.Trim();
+        if (trimmed.StartsWith("/web ", StringComparison.OrdinalIgnoreCase))
+        {
+            return (trimmed[5..].Trim(), true);
+        }
+
+        if (trimmed.StartsWith("/search ", StringComparison.OrdinalIgnoreCase))
+        {
+            return (trimmed[8..].Trim(), true);
+        }
+
+        return (trimmed, false);
     }
 
     private static Details BuildContextDetails(

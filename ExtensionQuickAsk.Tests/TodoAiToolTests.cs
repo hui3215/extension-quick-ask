@@ -100,7 +100,7 @@ public sealed class TodoAiToolTests : IDisposable
             _repo,
             _protector,
             factory,
-            () => GlobalChatSettings.Default with { EnableTodoToolsInChat = true, StreamThrottleMs = 50 },
+            () => GlobalChatSettings.Default with { EnableTodoToolsInChat = true, EnableWebSearchToolsInChat = false, StreamThrottleMs = 50 },
             () => true);
 
         var todosChangedCount = 0;

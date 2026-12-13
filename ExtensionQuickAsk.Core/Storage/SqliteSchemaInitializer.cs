@@ -94,6 +94,7 @@ internal static class SqliteSchemaInitializer
         EnsureColumnExists(connection, "Messages", "AttachmentsJson", "TEXT NULL");
 
         EnsureColumnExists(connection, "Sessions", "UseMemory", "INTEGER NOT NULL DEFAULT 1");
+        EnsureColumnExists(connection, "Sessions", "UseWebSearch", "INTEGER NOT NULL DEFAULT 1");
 
         ExecuteNonQuery(connection, """
             CREATE TABLE IF NOT EXISTS PromptTemplates (
@@ -186,6 +187,21 @@ internal static class SqliteSchemaInitializer
             CREATE INDEX IF NOT EXISTS IX_TodoItems_Remind
                 ON TodoItems(IsReminded, Status, RemindAtUtc);
 
+            CREATE TABLE IF NOT EXISTS WebSearchEngineConfigs (
+                EngineId TEXT PRIMARY KEY,
+                BaseUrl TEXT NOT NULL DEFAULT '',
+                EncryptedApiKey TEXT NULL,
+                ApiKeyHint TEXT NULL,
+                UpdatedAtUtc INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS AiToolConfigs (
+                ToolId TEXT PRIMARY KEY,
+                Enabled INTEGER NOT NULL DEFAULT 1,
+                ConfigJson TEXT NULL,
+                UpdatedAtUtc INTEGER NOT NULL
+            );
+
             UPDATE ProviderConfigs SET Protocol = 'anthropic' WHERE ProviderId = 'anthropic' AND Protocol = 'openai';
             UPDATE ProviderConfigs SET Protocol = 'gemini' WHERE ProviderId = 'gemini' AND Protocol = 'openai';
             """);
@@ -260,6 +276,8 @@ internal static class SqliteSchemaInitializer
 
         SeedDefaultProviders(connection);
         SeedDefaultPromptTemplates(connection);
+        SeedDefaultWebSearchEngines(connection);
+        SeedDefaultAiTools(connection);
         BackfillHistoricalTokenUsageIfNeeded(connection);
         return hasTrigramFts;
     }
@@ -482,6 +500,46 @@ internal static class SqliteSchemaInitializer
             cmd.Parameters.AddWithValue("$attachClip", tmpl.AttachClipboard ? 1 : 0);
             cmd.Parameters.AddWithValue("$sortOrder", tmpl.SortOrder);
             cmd.Parameters.AddWithValue("$updated", tmpl.UpdatedAtUtc);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private static void SeedDefaultWebSearchEngines(SqliteConnection connection)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var descriptor in WebSearchEngineMetadata.AllEngines)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT OR IGNORE INTO WebSearchEngineConfigs
+                    (EngineId, BaseUrl, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
+                VALUES
+                    ($engineId, $baseUrl, NULL, NULL, $updated);
+                """;
+            cmd.Parameters.AddWithValue("$engineId", descriptor.EngineId);
+            cmd.Parameters.AddWithValue("$baseUrl", descriptor.DefaultBaseUrl);
+            cmd.Parameters.AddWithValue("$updated", now);
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    private static void SeedDefaultAiTools(SqliteConnection connection)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        foreach (var descriptor in AiToolRegistry.AllTools)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT OR IGNORE INTO AiToolConfigs
+                    (ToolId, Enabled, ConfigJson, UpdatedAtUtc)
+                VALUES
+                    ($toolId, $enabled, $configJson, $updated);
+                """;
+            var defaultJson = AiToolRegistry.GetDefaultConfigJson(descriptor.ToolId);
+            cmd.Parameters.AddWithValue("$toolId", descriptor.ToolId);
+            cmd.Parameters.AddWithValue("$enabled", descriptor.DefaultEnabled ? 1 : 0);
+            cmd.Parameters.AddWithValue("$configJson", string.IsNullOrWhiteSpace(defaultJson) ? DBNull.Value : defaultJson);
+            cmd.Parameters.AddWithValue("$updated", now);
             cmd.ExecuteNonQuery();
         }
     }

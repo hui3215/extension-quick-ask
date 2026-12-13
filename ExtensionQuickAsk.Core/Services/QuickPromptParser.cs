@@ -35,7 +35,8 @@ public sealed record ParsedQuickPrompt(
     bool ForceAttachClipboard,
     bool IsIncompleteTrigger,
     string? ModelIdOverride = null,
-    QuickActionKind ActionKind = QuickActionKind.Chat);
+    QuickActionKind ActionKind = QuickActionKind.Chat,
+    bool ForceWebSearch = false);
 
 public static class QuickPromptParser
 {
@@ -187,9 +188,10 @@ public static class QuickPromptParser
         string? providerId = null;
         QuickPromptTemplate? matchedTemplate = null;
         var attachClipboard = false;
+        var forceWebSearch = false;
         var consumedAnyDirective = false;
 
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < 4; i++)
         {
             var token = ExtractLeadingToken(working, out var remainder);
             if (string.IsNullOrEmpty(token))
@@ -199,6 +201,16 @@ public static class QuickPromptParser
 
             if (PassThroughTokens.Contains(token))
             {
+                consumedAnyDirective = true;
+                working = remainder;
+                continue;
+            }
+
+            if (!forceWebSearch &&
+                (string.Equals(token, "/web", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(token, "/search", StringComparison.OrdinalIgnoreCase)))
+            {
+                forceWebSearch = true;
                 consumedAnyDirective = true;
                 working = remainder;
                 continue;
@@ -243,7 +255,9 @@ public static class QuickPromptParser
                                  providerShortcuts.Any(p => p.Token.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase)) ||
                                  "/mem".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
                                  "/remember".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
-                                 "/todo".StartsWith(working, StringComparison.OrdinalIgnoreCase);
+                                 "/todo".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
+                                 "/web".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
+                                 "/search".StartsWith(working, StringComparison.OrdinalIgnoreCase);
             if (matchesPartial)
             {
                 isIncomplete = true;
@@ -251,7 +265,8 @@ public static class QuickPromptParser
         }
 
         var cleanPrompt = working.Trim();
-        var presetKey = matchedTemplate?.Prefix.Trim();
+        var presetKey = matchedTemplate?.Prefix.Trim() ?? (forceWebSearch ? "/web" : null);
+        var presetTitle = matchedTemplate?.Title ?? (forceWebSearch ? "联网搜索" : null);
         var sysPrompt = string.IsNullOrWhiteSpace(matchedTemplate?.SystemPrompt) ? null : matchedTemplate.SystemPrompt;
 
         // Explicit @provider beats template's default provider
@@ -265,11 +280,12 @@ public static class QuickPromptParser
             CleanPrompt: cleanPrompt,
             ProviderIdOverride: resolvedProviderId,
             PresetKey: presetKey,
-            PresetTitle: matchedTemplate?.Title,
+            PresetTitle: presetTitle,
             SystemPromptOverride: sysPrompt,
             ForceAttachClipboard: attachClipboard,
             IsIncompleteTrigger: isIncomplete,
-            ModelIdOverride: resolvedModelId);
+            ModelIdOverride: resolvedModelId,
+            ForceWebSearch: forceWebSearch);
     }
 
     private static string ExtractLeadingToken(string text, out string remainder)

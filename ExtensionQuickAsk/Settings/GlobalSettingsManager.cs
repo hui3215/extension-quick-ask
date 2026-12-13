@@ -30,6 +30,9 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly TextSetting _memoryMaxInjectChars;
     private readonly ToggleSetting _enableTodoReminders;
     private readonly ToggleSetting _enableTodoToolsInChat;
+    private readonly ToggleSetting _enableWebSearchToolsInChat;
+    private readonly ChoiceSetSetting _webSearchEngine;
+    private readonly TextSetting _webSearchMaxResults;
     private readonly ToggleSetting _showEstimatedCostInTokenStats;
 
     public GlobalSettingsManager()
@@ -205,8 +208,41 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         _enableTodoToolsInChat = new ToggleSetting(
             Namespaced("enableTodoToolsInChat"),
             "在 AI 对话中启用 Todo 工具调用（Function Calling）",
-            "允许 AI 在自然对话中直接创建、完成、检索和更新本地待办事项（对不支持工具的模型自动降级）",
+            "全局允许 AI 调用本地待办工具（单个工具的独立开关与默认参数可在「模型与 API 配置 → AI 工具管理」中细调）",
             true);
+
+        _enableWebSearchToolsInChat = new ToggleSetting(
+            Namespaced("enableWebSearchToolsInChat"),
+            "在 AI 对话中启用联网搜索工具（web_search / fetch_webpage）",
+            "全局允许 AI 联网检索并精读网页正文（单个工具开关、搜索引擎与抓取参数可在「模型与 API 配置 → AI 工具管理」中细调）",
+            true);
+
+        _webSearchEngine = new ChoiceSetSetting(
+            Namespaced("webSearchEngine"),
+            "默认联网搜索引擎",
+            "默认免 Key 开箱即用；Tavily / Brave / Serper / 博查 / SearXNG 请在「模型与 API 配置 → 联网搜索引擎配置」中安全设置密钥或地址",
+            [
+                new ChoiceSetSetting.Choice("自动（免 Key · Bing RSS 优先，DuckDuckGo 回退）", WebSearchEngineIds.Auto),
+                new ChoiceSetSetting.Choice("Bing RSS（免 Key）", WebSearchEngineIds.Bing),
+                new ChoiceSetSetting.Choice("DuckDuckGo HTML（免 Key）", WebSearchEngineIds.DuckDuckGo),
+                new ChoiceSetSetting.Choice("Tavily Search API（需配 Key）", WebSearchEngineIds.Tavily),
+                new ChoiceSetSetting.Choice("Brave Search API（需配 Key）", WebSearchEngineIds.Brave),
+                new ChoiceSetSetting.Choice("Serper / Google Search API（需配 Key）", WebSearchEngineIds.Serper),
+                new ChoiceSetSetting.Choice("博查 Bocha AI Search（中文友好 · 需配 Key）", WebSearchEngineIds.Bocha),
+                new ChoiceSetSetting.Choice("自建 SearXNG 实例（需配 URL）", WebSearchEngineIds.SearXng),
+            ])
+        {
+            Value = WebSearchEngineIds.Auto,
+        };
+
+        _webSearchMaxResults = new TextSetting(
+            Namespaced("webSearchMaxResults"),
+            "单次联网搜索默认返回条数",
+            "控制 web_search 工具默认返回给模型的搜索结果数量（1 ~ 10，默认 5）",
+            "5")
+        {
+            Placeholder = "5",
+        };
 
         _showEstimatedCostInTokenStats = new ToggleSetting(
             Namespaced("showEstimatedCostInTokenStats"),
@@ -234,6 +270,9 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_memoryMaxInjectChars);
         Settings.Add(_enableTodoReminders);
         Settings.Add(_enableTodoToolsInChat);
+        Settings.Add(_enableWebSearchToolsInChat);
+        Settings.Add(_webSearchEngine);
+        Settings.Add(_webSearchMaxResults);
         Settings.Add(_showEstimatedCostInTokenStats);
 
         LoadSettings();
@@ -252,6 +291,44 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             ? providerId.Trim().ToLowerInvariant()
             : providerId.Trim();
         _defaultProvider.Value = normalized;
+        SaveSettings();
+        Changed?.Invoke();
+    }
+
+    public void SetWebSearchEngine(string engineId)
+    {
+        _webSearchEngine.Value = WebSearchEngineMetadata.NormalizeEngineId(engineId);
+        SaveSettings();
+        Changed?.Invoke();
+    }
+
+    public void SetWebSearchMaxResults(int maxResults)
+    {
+        _webSearchMaxResults.Value = Math.Clamp(maxResults, 1, 10).ToString(CultureInfo.InvariantCulture);
+        SaveSettings();
+        Changed?.Invoke();
+    }
+
+    public void SetTodoToolsEnabled(bool enabled)
+    {
+        if (_enableTodoToolsInChat.Value == enabled)
+        {
+            return;
+        }
+
+        _enableTodoToolsInChat.Value = enabled;
+        SaveSettings();
+        Changed?.Invoke();
+    }
+
+    public void SetWebSearchToolsEnabled(bool enabled)
+    {
+        if (_enableWebSearchToolsInChat.Value == enabled)
+        {
+            return;
+        }
+
+        _enableWebSearchToolsInChat.Value = enabled;
         SaveSettings();
         Changed?.Invoke();
     }
@@ -307,6 +384,12 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             ? Math.Clamp(parsedMemChars, 200, 6000)
             : GlobalChatSettings.Default.MemoryMaxInjectChars;
 
+        var webSearchMaxResults = int.TryParse(_webSearchMaxResults.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedWebMax)
+            ? Math.Clamp(parsedWebMax, 1, 10)
+            : GlobalChatSettings.Default.WebSearchMaxResults;
+
+        var webSearchEngine = WebSearchEngineMetadata.NormalizeEngineId(_webSearchEngine.Value);
+
         return new GlobalChatSettings
         {
             DefaultProviderId = providerId,
@@ -329,6 +412,9 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             MemoryMaxInjectChars = memoryMaxChars,
             EnableTodoReminders = _enableTodoReminders.Value,
             EnableTodoToolsInChat = _enableTodoToolsInChat.Value,
+            EnableWebSearchToolsInChat = _enableWebSearchToolsInChat.Value,
+            WebSearchEngine = webSearchEngine,
+            WebSearchMaxResults = webSearchMaxResults,
             ShowEstimatedCostInTokenStats = _showEstimatedCostInTokenStats.Value,
         };
     }

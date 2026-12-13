@@ -86,7 +86,9 @@ public static class TodoAiToolExecutor
                 """),
     ];
 
-    public static string BuildToolSystemHint(DateTimeOffset? nowLocal = null)
+    public static string BuildToolSystemHint(
+        DateTimeOffset? nowLocal = null,
+        IReadOnlyCollection<string>? enabledToolNames = null)
     {
         var now = nowLocal ?? DateTimeOffset.Now;
         var weekday = now.DayOfWeek switch
@@ -99,16 +101,20 @@ public static class TodoAiToolExecutor
             DayOfWeek.Saturday => "周六",
             _ => "周日",
         };
+        var names = enabledToolNames is { Count: > 0 }
+            ? string.Join(" / ", enabledToolNames)
+            : $"{CreateTodoToolName} / {SearchTodosToolName} / {CompleteTodoToolName} / {UpdateTodoToolName}";
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"【内置 Todo 待办工具（当前本地时间：{now:yyyy-MM-dd HH:mm} {weekday}）】\n当用户请求创建、查看/搜索、勾选完成或修改待办事项时，请直接调用对应的 Todo 工具（create_todo / search_todos / complete_todo / update_todo）执行真实操作，并基于工具返回的准确结果简洁回复用户；普通问答无需调用工具。");
+            $"【内置 Todo 待办工具（当前本地时间：{now:yyyy-MM-dd HH:mm} {weekday}）】\n当用户请求对应的待办操作时，请直接调用当前可用的 Todo 工具（{names}）执行真实操作，并基于工具返回的准确结果简洁回复用户；普通问答无需调用工具。");
     }
 
     public static TodoToolExecutionResult Execute(
         AiToolCall call,
         ITodoRepository repository,
         string? sourceSessionId = null,
-        DateTimeOffset? nowLocal = null)
+        DateTimeOffset? nowLocal = null,
+        AiToolConfig? toolConfig = null)
     {
         ArgumentNullException.ThrowIfNull(call);
         ArgumentNullException.ThrowIfNull(repository);
@@ -130,10 +136,10 @@ public static class TodoAiToolExecutor
 
         return name switch
         {
-            CreateTodoToolName => ExecuteCreateTodo(call.CallId, argsObj, repository, sourceSessionId, referenceNow),
-            CompleteTodoToolName => ExecuteCompleteTodo(call.CallId, argsObj, repository, referenceNow),
-            SearchTodosToolName => ExecuteSearchTodos(call.CallId, argsObj, repository, referenceNow),
-            UpdateTodoToolName => ExecuteUpdateTodo(call.CallId, argsObj, repository, referenceNow),
+            CreateTodoToolName => ExecuteCreateTodo(call.CallId, argsObj, repository, sourceSessionId, referenceNow, CreateTodoToolOptions.Parse(toolConfig?.ConfigJson)),
+            CompleteTodoToolName => ExecuteCompleteTodo(call.CallId, argsObj, repository, referenceNow, TodoMatchToolOptions.Parse(toolConfig?.ConfigJson)),
+            SearchTodosToolName => ExecuteSearchTodos(call.CallId, argsObj, repository, referenceNow, SearchTodosToolOptions.Parse(toolConfig?.ConfigJson)),
+            UpdateTodoToolName => ExecuteUpdateTodo(call.CallId, argsObj, repository, referenceNow, TodoMatchToolOptions.Parse(toolConfig?.ConfigJson)),
             _ => new TodoToolExecutionResult(
                 call.CallId,
                 call.Name ?? string.Empty,
@@ -148,7 +154,8 @@ public static class TodoAiToolExecutor
         JsonObject args,
         ITodoRepository repository,
         string? sourceSessionId,
-        DateTimeOffset nowLocal)
+        DateTimeOffset nowLocal,
+        CreateTodoToolOptions options)
     {
         var rawTitle = GetStringArg(args, "title")?.Trim();
         if (string.IsNullOrWhiteSpace(rawTitle))
@@ -165,16 +172,21 @@ public static class TodoAiToolExecutor
         var inlineParsed = TodoQuickInputParser.Parse(rawTitle, nowLocal);
         var title = inlineParsed.Title;
         var notes = GetStringArg(args, "notes")?.Trim() ?? string.Empty;
+        var defaultPriority = TodoMetadata.ParsePriority(options.DefaultPriority, TodoPriority.Medium);
         var priorityStr = GetStringArg(args, "priority");
         var priority = !string.IsNullOrWhiteSpace(priorityStr)
-            ? TodoMetadata.ParsePriority(priorityStr, inlineParsed.Priority)
-            : inlineParsed.Priority;
+            ? TodoMetadata.ParsePriority(priorityStr, inlineParsed.HasExplicitPriority ? inlineParsed.Priority : defaultPriority)
+            : (inlineParsed.HasExplicitPriority ? inlineParsed.Priority : defaultPriority);
 
         var categoryArg = GetStringArg(args, "category")?.Trim().TrimStart('#');
-        var category = !string.IsNullOrWhiteSpace(categoryArg) ? categoryArg : inlineParsed.Category;
+        var category = !string.IsNullOrWhiteSpace(categoryArg)
+            ? categoryArg
+            : (!string.IsNullOrWhiteSpace(inlineParsed.Category)
+                ? inlineParsed.Category
+                : (string.IsNullOrWhiteSpace(options.DefaultCategory) ? null : options.DefaultCategory.Trim().TrimStart('#')));
 
         var dueAtUtc = inlineParsed.DueAtUtc;
-        var remindAtUtc = inlineParsed.RemindAtUtc;
+        var remindAtUtc = options.AutoRemindOnExplicitTime ? inlineParsed.RemindAtUtc : null;
 
         var dueArg = GetStringArg(args, "due")?.Trim();
         if (!string.IsNullOrWhiteSpace(dueArg) &&
@@ -183,7 +195,7 @@ public static class TodoAiToolExecutor
         {
             dueAtUtc = parsedDue;
             var hasExplicitTime = dueArg.Contains(':', StringComparison.Ordinal) || dueArg.Contains('：', StringComparison.Ordinal);
-            if (hasExplicitTime)
+            if (hasExplicitTime && options.AutoRemindOnExplicitTime)
             {
                 remindAtUtc = parsedDue;
             }
@@ -236,13 +248,14 @@ public static class TodoAiToolExecutor
         string callId,
         JsonObject args,
         ITodoRepository repository,
-        DateTimeOffset nowLocal)
+        DateTimeOffset nowLocal,
+        TodoMatchToolOptions options)
     {
         var completed = GetBoolArg(args, "completed") ?? true;
         var targetStatus = completed ? TodoStatus.Completed : TodoStatus.Pending;
         var searchFilter = completed ? "open" : "completed";
 
-        var resolution = ResolveSingleTodo(args, repository, defaultFilter: searchFilter, nowLocal);
+        var resolution = ResolveSingleTodo(args, repository, defaultFilter: searchFilter, nowLocal, options.AllowFuzzyQueryMatch);
         if (resolution.ErrorResult is not null)
         {
             return new TodoToolExecutionResult(
@@ -277,16 +290,17 @@ public static class TodoAiToolExecutor
         string callId,
         JsonObject args,
         ITodoRepository repository,
-        DateTimeOffset nowLocal)
+        DateTimeOffset nowLocal,
+        SearchTodosToolOptions options)
     {
         var query = GetStringArg(args, "query")?.Trim();
         var filter = GetStringArg(args, "filter")?.Trim().ToLowerInvariant();
         if (string.IsNullOrWhiteSpace(filter))
         {
-            filter = "open";
+            filter = options.DefaultFilter;
         }
 
-        var limit = Math.Clamp(GetIntArg(args, "limit") ?? 20, 1, 50);
+        var limit = Math.Clamp(GetIntArg(args, "limit") ?? options.DefaultLimit, 1, 50);
         var items = repository.QueryTodos(query, filter, limit);
         var summary = repository.GetTodoSummaryCounts(nowLocal);
 
@@ -331,9 +345,10 @@ public static class TodoAiToolExecutor
         string callId,
         JsonObject args,
         ITodoRepository repository,
-        DateTimeOffset nowLocal)
+        DateTimeOffset nowLocal,
+        TodoMatchToolOptions options)
     {
-        var resolution = ResolveSingleTodo(args, repository, defaultFilter: "all", nowLocal);
+        var resolution = ResolveSingleTodo(args, repository, defaultFilter: "all", nowLocal, options.AllowFuzzyQueryMatch);
         if (resolution.ErrorResult is not null)
         {
             return new TodoToolExecutionResult(
@@ -428,7 +443,8 @@ public static class TodoAiToolExecutor
         JsonObject args,
         ITodoRepository repository,
         string defaultFilter,
-        DateTimeOffset nowLocal)
+        DateTimeOffset nowLocal,
+        bool allowFuzzyQueryMatch)
     {
         var todoId = GetStringArg(args, "todo_id")?.Trim();
         if (!string.IsNullOrWhiteSpace(todoId))
@@ -440,6 +456,11 @@ public static class TodoAiToolExecutor
             }
 
             return (null, BuildErrorJson($"未找到 ID 为 {todoId} 的待办事项。"), $"未找到待办 `{todoId}`");
+        }
+
+        if (!allowFuzzyQueryMatch)
+        {
+            return (null, BuildErrorJson("当前工具已开启严格匹配模式：请先调用 search_todos 获取准确 todo_id 后再执行此操作。"), "严格模式要求提供精确 todo_id");
         }
 
         var query = GetStringArg(args, "query")?.Trim();

@@ -109,6 +109,57 @@ public sealed class WebPageContentFetcherTests
         Assert.Contains("404", errRes.ErrorMessage ?? string.Empty, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("http://localhost:8080/secret", true)]
+    [InlineData("http://127.0.0.1/admin", true)]
+    [InlineData("http://10.0.0.1/internal", true)]
+    [InlineData("http://172.16.0.5/status", true)]
+    [InlineData("http://192.168.1.1/", true)]
+    [InlineData("http://169.254.169.254/latest/meta-data/", true)]
+    [InlineData("http://[::1]:5000/", true)]
+    [InlineData("http://service.local/api", true)]
+    [InlineData("https://learn.microsoft.com/en-us/dotnet/", false)]
+    public void IsPrivateOrLocalUri_DetectsSsrfTargets(string url, bool expectedPrivate)
+    {
+        Assert.Equal(expectedPrivate, WebPageContentFetcher.IsPrivateOrLocalUri(new Uri(url)));
+    }
+
+    [Fact]
+    public async Task FetchReadableTextAsync_BlocksPrivateNetworkAndRespectsMaxChars()
+    {
+        var called = false;
+        using var stub = new HttpClient(new StubHandler(_ =>
+        {
+            called = true;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(new string('A', 5000), Encoding.UTF8, "text/plain"),
+            };
+        }));
+
+        var blocked = await WebPageContentFetcher.FetchReadableTextAsync(
+            new Uri("http://169.254.169.254/latest/meta-data/"),
+            GlobalChatSettings.Default,
+            maxExtractedChars: 8000,
+            blockPrivateNetwork: true,
+            overrideClient: stub);
+
+        Assert.False(blocked.Success);
+        Assert.False(called);
+
+        var truncated = await WebPageContentFetcher.FetchReadableTextAsync(
+            new Uri("https://docs.example.com/long.txt"),
+            GlobalChatSettings.Default,
+            maxExtractedChars: 1200,
+            blockPrivateNetwork: true,
+            overrideClient: stub);
+
+        Assert.True(truncated.Success);
+        Assert.True(called);
+        Assert.Contains("[正文已截断]", truncated.Content, StringComparison.Ordinal);
+        Assert.True(truncated.Content.Length <= 1220);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

@@ -132,4 +132,28 @@ public sealed class QuickPromptParserTests
         Assert.True(QuickPromptParser.Parse("/m").IsIncompleteTrigger);
         Assert.True(QuickPromptParser.Parse("/to").IsIncompleteTrigger);
     }
+
+    [Fact]
+    public void WebSearchSlashDirective_ParsesAndCombinesWithProviders()
+    {
+        var p1 = QuickPromptParser.Parse("/web .NET 10 新特性");
+        Assert.True(p1.ForceWebSearch);
+        Assert.Equal("/web", p1.PresetKey);
+        Assert.Equal("联网搜索", p1.PresetTitle);
+        Assert.Equal(".NET 10 新特性", p1.CleanPrompt);
+        Assert.False(p1.IsIncompleteTrigger);
+
+        var p2 = QuickPromptParser.Parse("@ds /search 最新 DeepSeek 版本");
+        Assert.True(p2.ForceWebSearch);
+        Assert.Equal(AiProviderMetadata.DeepSeekId, p2.ProviderIdOverride);
+        Assert.Equal("最新 DeepSeek 版本", p2.CleanPrompt);
+
+        var p3 = QuickPromptParser.Parse("/web @claude React 19 发布说明");
+        Assert.True(p3.ForceWebSearch);
+        Assert.Equal(AiProviderMetadata.AnthropicId, p3.ProviderIdOverride);
+        Assert.Equal("React 19 发布说明", p3.CleanPrompt);
+
+        Assert.True(QuickPromptParser.Parse("/w").IsIncompleteTrigger);
+        Assert.True(QuickPromptParser.Parse("/web").IsIncompleteTrigger);
+    }
 }

@@ -47,6 +47,9 @@ internal sealed partial class AppServices : IDisposable
 
         TaskManager.BackgroundNotificationRequested += info =>
             DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
+        AutoScrollService = new CommandPaletteAutoScrollService(
+            () => SettingsManager.GetSnapshot(),
+            () => TaskManager.CurrentlyViewingSessionId);
         PageRegistry = new SessionPageRegistry(this);
         _todoReminderService = new TodoReminderService(
             Repository,
@@ -77,10 +80,13 @@ internal sealed partial class AppServices : IDisposable
 
     public SessionPageRegistry PageRegistry { get; }
 
+    public CommandPaletteAutoScrollService AutoScrollService { get; }
+
     public void Dispose()
     {
         _todoReminderService.Dispose();
         PageRegistry.Dispose();
+        AutoScrollService.Dispose();
         TaskManager.Dispose();
         _webView2MermaidRenderer.Dispose();
         Repository.Dispose();

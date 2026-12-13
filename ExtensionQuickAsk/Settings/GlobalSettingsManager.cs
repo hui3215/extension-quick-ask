@@ -23,6 +23,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly ToggleSetting _silentDesktopNotifications;
     private readonly ToggleSetting _hideAfterCopy;
     private readonly ToggleSetting _collapseReasoningWhenDone;
+    private readonly ToggleSetting _autoScrollDuringStreaming;
     private readonly ChoiceSetSetting _mermaidRenderMode;
     private readonly ToggleSetting _enableLongTermMemory;
     private readonly TextSetting _memoryMaxInjectItems;
@@ -151,6 +152,12 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             "正文开始输出或完成后自动将思考过程折叠为单行摘要，按 Ctrl+Shift+T 可随时展开/收起",
             true);
 
+        _autoScrollDuringStreaming = new ToggleSetting(
+            Namespaced("autoScrollDuringStreaming"),
+            "流式回复时自动滚动到底部",
+            "AI 流式输出时自动跟随最新内容；若手动向上滚动阅读前文则自动暂停跟随，滚回底部或发起新追问后恢复",
+            true);
+
         _mermaidRenderMode = new ChoiceSetSetting(
             Namespaced("mermaidRenderMode"),
             "Mermaid 图表渲染隐私策略",
@@ -220,6 +227,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_silentDesktopNotifications);
         Settings.Add(_hideAfterCopy);
         Settings.Add(_collapseReasoningWhenDone);
+        Settings.Add(_autoScrollDuringStreaming);
         Settings.Add(_mermaidRenderMode);
         Settings.Add(_enableLongTermMemory);
         Settings.Add(_memoryMaxInjectItems);
@@ -314,6 +322,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             SilentDesktopNotifications = _silentDesktopNotifications.Value,
             HideAfterCopy = _hideAfterCopy.Value,
             CollapseReasoningWhenDone = _collapseReasoningWhenDone.Value,
+            AutoScrollDuringStreaming = _autoScrollDuringStreaming.Value,
             MermaidRenderMode = mermaidMode,
             EnableLongTermMemory = _enableLongTermMemory.Value,
             MemoryMaxInjectItems = memoryMaxItems,

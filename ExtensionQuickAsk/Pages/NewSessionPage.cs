@@ -33,6 +33,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private int _lastCmdTurns = -1;
     private bool _lastCmdHasReasoning;
     private bool _lastCmdReasoningCollapsed;
+    private SessionRunStatus _lastScrollTrackedStatus = (SessionRunStatus)(-1);
+    private long _lastScrollTrackedMessageId = -1;
     private bool _disposed;
 
     public NewSessionPage(AppServices services)
@@ -51,6 +53,10 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
     public override IContent[] GetContent()
     {
+        IContent[] result;
+        string? streamingSessionId = null;
+        string? streamingTitle = null;
+
         lock (_lock)
         {
             if (_activeSessionId is null)
@@ -74,19 +80,37 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             }
 
             _services.TaskManager.MarkSessionViewing(_activeSessionId);
-            RefreshActiveSessionLocked(rebuildCommands: true);
-            return [_markdownContent, _followUpForm];
+            _ = RefreshActiveSessionLocked(rebuildCommands: true);
+            var live = _services.TaskManager.GetLiveSnapshot(_activeSessionId);
+            if (live is not null && live.Status is SessionRunStatus.Pending or SessionRunStatus.Streaming)
+            {
+                streamingSessionId = _activeSessionId;
+                streamingTitle = Title;
+            }
+
+            result = [_markdownContent, _followUpForm];
         }
+
+        if (streamingSessionId is not null)
+        {
+            _services.AutoScrollService.NotifyStreamStartedOrOpened(streamingSessionId, streamingTitle);
+        }
+
+        return result;
     }
 
     public void ResetToCreateForm()
     {
+        string? previousSessionId;
         lock (_lock)
         {
+            previousSessionId = _activeSessionId;
             _activeSessionId = null;
             _collapseReasoningOverride = null;
             _lastCmdStatus = (SessionRunStatus)(-1);
             _lastCmdTurns = -1;
+            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
+            _lastScrollTrackedMessageId = -1;
             _createForm = new NewSessionCardForm(_services, OnSessionCreated);
             Title = "新建 AI 会话";
             Icon = IconCatalog.NewSession;
@@ -94,6 +118,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             Details = null;
         }
 
+        _services.AutoScrollService.ClearSession(previousSessionId);
         RaiseItemsChanged();
     }
 
@@ -114,51 +139,75 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
     private void ToggleReasoningExpanded()
     {
+        StreamScrollNotice scrollNotice;
         lock (_lock)
         {
             var current = _collapseReasoningOverride ?? _services.SettingsManager.GetSnapshot().CollapseReasoningWhenDone;
             _collapseReasoningOverride = !current;
-            RefreshActiveSessionLocked(rebuildCommands: true);
+            scrollNotice = RefreshActiveSessionLocked(rebuildCommands: true);
         }
+
+        _services.AutoScrollService.Dispatch(scrollNotice);
     }
 
     private void OnDiagramRendered()
     {
+        var scrollNotice = default(StreamScrollNotice);
         lock (_lock)
         {
             if (!_disposed && _activeSessionId is not null)
             {
-                RefreshActiveSessionLocked(rebuildCommands: false);
+                scrollNotice = RefreshActiveSessionLocked(rebuildCommands: false);
             }
         }
+
+        _services.AutoScrollService.Dispatch(scrollNotice);
     }
 
     private void OnSessionCreated(string sessionId)
     {
+        string? pageTitle;
+        bool isRunning;
         lock (_lock)
         {
             _activeSessionId = sessionId;
+            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
+            _lastScrollTrackedMessageId = -1;
             _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
             _services.TaskManager.MarkSessionViewing(sessionId);
-            RefreshActiveSessionLocked(rebuildCommands: true);
+            _ = RefreshActiveSessionLocked(rebuildCommands: true);
+            pageTitle = Title;
+            isRunning = _services.TaskManager.IsSessionRunning(sessionId);
         }
 
         RaiseItemsChanged();
+        if (isRunning)
+        {
+            _services.AutoScrollService.NotifyStreamStartedOrOpened(sessionId, pageTitle);
+        }
     }
 
     private void OnFollowUpSubmitted()
     {
+        string? sessionId;
+        string? pageTitle;
         lock (_lock)
         {
+            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
+            _lastScrollTrackedMessageId = -1;
             _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
-            RefreshActiveSessionLocked(rebuildCommands: true);
+            _ = RefreshActiveSessionLocked(rebuildCommands: true);
+            sessionId = _activeSessionId;
+            pageTitle = Title;
         }
 
         RaiseItemsChanged();
+        _services.AutoScrollService.NotifyStreamStartedOrOpened(sessionId, pageTitle);
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)
     {
+        var scrollNotice = default(StreamScrollNotice);
         lock (_lock)
         {
             if (_disposed || _activeSessionId is null)
@@ -172,25 +221,30 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 return;
             }
 
-            RefreshActiveSessionLocked(rebuildCommands: !info.IsContentDelta);
+            scrollNotice = RefreshActiveSessionLocked(rebuildCommands: !info.IsContentDelta);
         }
+
+        _services.AutoScrollService.Dispatch(scrollNotice);
     }
 
-    private void RefreshActiveSessionLocked(bool rebuildCommands)
+    private StreamScrollNotice RefreshActiveSessionLocked(bool rebuildCommands)
     {
         if (_activeSessionId is null)
         {
-            return;
+            return default;
         }
 
         var session = _services.Repository.GetSession(_activeSessionId);
         if (session is null)
         {
+            var deletedId = _activeSessionId;
             _activeSessionId = null;
+            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
+            _lastScrollTrackedMessageId = -1;
             Title = "新建 AI 会话";
             IsLoading = false;
             Details = null;
-            return;
+            return new StreamScrollNotice(StreamScrollEventKind.ClearSession, deletedId);
         }
 
         var global = _services.SettingsManager.GetSnapshot();
@@ -272,10 +326,13 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 effectiveStatus,
                 () =>
                 {
+                    StreamScrollNotice notice;
                     lock (_lock)
                     {
-                        RefreshActiveSessionLocked(rebuildCommands: true);
+                        notice = RefreshActiveSessionLocked(rebuildCommands: true);
                     }
+
+                    _services.AutoScrollService.Dispatch(notice);
                 },
                 onDeleted: ResetToCreateForm,
                 newQuickAskCommand: newSessionCmd,
@@ -283,6 +340,37 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 isReasoningCollapsed: collapseReasoning,
                 onToggleReasoning: ToggleReasoningExpanded);
         }
+
+        var isViewingThis = string.Equals(_services.TaskManager.CurrentlyViewingSessionId, _activeSessionId, StringComparison.Ordinal);
+        var wasStreaming = _lastScrollTrackedStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+        var isNowStreaming = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+        var activeMessageId = live?.ActiveMessageId ?? -1;
+        var scrollNotice = default(StreamScrollNotice);
+
+        if (isViewingThis)
+        {
+            if (isNowStreaming)
+            {
+                var isNewTurnOrStream = !wasStreaming ||
+                                        (activeMessageId > 0 && activeMessageId != _lastScrollTrackedMessageId);
+                scrollNotice = new StreamScrollNotice(
+                    isNewTurnOrStream ? StreamScrollEventKind.StartedOrOpened : StreamScrollEventKind.ContentUpdated,
+                    session.Id,
+                    session.Title);
+            }
+            else if (wasStreaming)
+            {
+                scrollNotice = new StreamScrollNotice(
+                    StreamScrollEventKind.Completed,
+                    session.Id,
+                    session.Title,
+                    LayoutRebuilt: false);
+            }
+        }
+
+        _lastScrollTrackedStatus = effectiveStatus;
+        _lastScrollTrackedMessageId = activeMessageId;
+        return scrollNotice;
     }
 
     private sealed partial class NewSessionCardForm : FormContent

@@ -43,6 +43,8 @@ public sealed record GlobalChatSettings
 
     public bool CollapseReasoningWhenDone { get; init; } = true;
 
+    public bool AutoScrollDuringStreaming { get; init; } = true;
+
     public MermaidRenderMode MermaidRenderMode { get; init; } = MermaidRenderMode.LocalOnly;
 
     public bool EnableLongTermMemory { get; init; } = true;

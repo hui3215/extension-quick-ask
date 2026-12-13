@@ -573,6 +573,7 @@ internal static partial class SessionCommandBuilder
                 {
                     services.TaskManager.DeleteSession(session.Id);
                     services.PageRegistry.Remove(session.Id);
+                    services.AutoScrollService.ClearSession(session.Id);
                     afterDelete?.Invoke();
                 })
                 {

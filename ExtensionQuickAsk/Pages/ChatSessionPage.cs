@@ -56,6 +56,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private int _lastBuiltMemoryHitCount = -1;
     private bool _lastBuiltHasReasoning;
     private bool _lastBuiltReasoningCollapsed;
+    private SessionRunStatus _lastScrollTrackedStatus = (SessionRunStatus)(-1);
+    private long _lastScrollTrackedMessageId = -1;
     private bool _disposed;
 
     public ChatSessionPage(AppServices services, string sessionId)
@@ -102,6 +104,12 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         {
             _services.TaskManager.MarkSessionViewing(_sessionId);
             RefreshView(rebuildCommands: true, suppressItemsChanged: true);
+
+            var live = _services.TaskManager.GetLiveSnapshot(_sessionId);
+            if (live is not null && live.Status is SessionRunStatus.Pending or SessionRunStatus.Streaming)
+            {
+                _services.AutoScrollService.NotifyStreamStartedOrOpened(_sessionId, Title);
+            }
         }
 
         lock (_refreshLock)
@@ -114,6 +122,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     {
         var shouldRaiseItemsChanged = false;
         var itemCount = 0;
+        var scrollNotice = default(StreamScrollNotice);
 
         lock (_refreshLock)
         {
@@ -133,6 +142,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 _contentItems = [_markdownContent];
                 _isStreamingLayoutActive = false;
                 _lastStaticMarkdown = string.Empty;
+                _lastScrollTrackedStatus = (SessionRunStatus)(-1);
+                _lastScrollTrackedMessageId = -1;
+                scrollNotice = new StreamScrollNotice(StreamScrollEventKind.ClearSession, _sessionId);
                 Commands = [];
                 shouldRaiseItemsChanged = !suppressItemsChanged;
                 itemCount = _contentItems.Length;
@@ -197,6 +209,35 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     itemCount = _contentItems.Length;
                 }
 
+                var isViewingThis = string.Equals(_services.TaskManager.CurrentlyViewingSessionId, _sessionId, StringComparison.Ordinal);
+                var wasStreaming = _lastScrollTrackedStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+                var isNowStreaming = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+                var activeMessageId = live?.ActiveMessageId ?? -1;
+
+                if (isViewingThis)
+                {
+                    if (isNowStreaming)
+                    {
+                        var isNewTurnOrStream = !wasStreaming ||
+                                                (activeMessageId > 0 && activeMessageId != _lastScrollTrackedMessageId);
+                        scrollNotice = new StreamScrollNotice(
+                            isNewTurnOrStream ? StreamScrollEventKind.StartedOrOpened : StreamScrollEventKind.ContentUpdated,
+                            session.Id,
+                            session.Title);
+                    }
+                    else if (wasStreaming)
+                    {
+                        scrollNotice = new StreamScrollNotice(
+                            StreamScrollEventKind.Completed,
+                            session.Id,
+                            session.Title,
+                            LayoutRebuilt: structureChanged);
+                    }
+                }
+
+                _lastScrollTrackedStatus = effectiveStatus;
+                _lastScrollTrackedMessageId = activeMessageId;
+
                 UpdateStreamingStatusLocked(effectiveStatus, live);
 
                 var shouldRebuildCommands = rebuildCommands ||
@@ -238,6 +279,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         {
             RaiseItemsChanged(itemCount);
         }
+
+        _services.AutoScrollService.Dispatch(scrollNotice);
     }
 
     public void Dispose()
@@ -697,21 +740,28 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
     private void OnFollowUpSubmitted()
     {
+        string? sessionId;
         lock (_refreshLock)
         {
             _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
+            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
+            _lastScrollTrackedMessageId = -1;
+            sessionId = _sessionId;
         }
 
         RefreshView(rebuildCommands: true, suppressItemsChanged: true);
         int count;
+        string? pageTitle;
         lock (_refreshLock)
         {
             count = _contentItems.Length;
+            pageTitle = Title;
         }
 
         RaiseItemsChanged(count);
+        _services.AutoScrollService.NotifyStreamStartedOrOpened(sessionId, pageTitle);
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)

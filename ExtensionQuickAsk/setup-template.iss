@@ -3,7 +3,7 @@
 
 #define MyAppName "ExtensionQuickAsk"
 #define MyDisplayName "AI Chat (QuickAsk)"
-#define MyAppVersion "0.1.0.0"
+#define MyAppVersion "0.2.0.0"
 #define MyAppPublisher "Springhui"
 #define MyAppURL "https://github.com/hui3215/extension-quick-ask"
 #define MyAppCLSID "{{2e000230-1d0d-4623-afde-c2aafade4d6c}"

@@ -9,7 +9,7 @@
 param(
     [string]$ExtensionName = "ExtensionQuickAsk",
     [string]$Configuration = "Release",
-    [string]$Version = "0.1.0.0",
+    [string]$Version = "0.2.0.0",
     [string[]]$Platforms = @("x64", "arm64"),
     [switch]$SkipInstaller
 )

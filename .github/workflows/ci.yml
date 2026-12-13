@@ -35,6 +35,6 @@ jobs:
       - name: Build Release (ARM64 with Trimming & AOT Analyzers)
         run: dotnet build ExtensionQuickAsk.sln -c Release -p:Platform=ARM64
 
-      - name: Verify Unpackaged WinGet Publish (x64 & ARM64)
+      - name: Verify MSIX Packaging (x64 & ARM64)
         shell: pwsh
-        run: .\ExtensionQuickAsk\build-exe.ps1 -Platforms @("x64", "arm64") -SkipInstaller
+        run: .\ExtensionQuickAsk\build-msix.ps1 -Platforms @("x64", "arm64") -SkipSign

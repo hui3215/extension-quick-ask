@@ -222,13 +222,19 @@
 
 ### 安装方式
 
-- **方式一：通过 WinGet 安装（推荐，待首个清单审核合并后生效）**
-  ```powershell
-  winget install Springhui.ExtensionQuickAsk
-  ```
-- **方式二：从 GitHub Releases 下载安装程序**
-  前往 [Releases](https://github.com/hui3215/extension-quick-ask/releases) 下载对应架构的 `ExtensionQuickAsk-Setup-<version>-x64.exe` 或 `ExtensionQuickAsk-Setup-<version>-arm64.exe` 运行安装，然后呼出 Command Palette 执行 `Reload`。
-- **方式三：从源码通过 Visual Studio MSIX 部署**（见下方「[从源码构建与部署](#build)」；WinGet 完整发版手册见 [`docs/winget-release.md`](docs/winget-release.md)）。
+> [!IMPORTANT]
+> PowerToys Command Palette 仅通过 Windows `AppExtensionCatalog("com.microsoft.commandpalette")` 发现扩展，因此必须通过 **MSIX** 形态安装（自包含 `.NET 10` 运行时，无需额外安装依赖）。
+
+- **方式一：从 GitHub Releases 下载 MSIX 一键安装（推荐）**
+  1. 前往 [Releases](https://github.com/hui3215/extension-quick-ask/releases) 下载对应架构的 `ExtensionQuickAsk-<version>-x64.msix`（或 `-arm64.msix`）以及同版本的 `ExtensionQuickAsk.cer` 和 `Install-ExtensionQuickAsk.ps1` 到同一目录。
+  2. 在该目录运行：
+     ```powershell
+     powershell -ExecutionPolicy Bypass -File .\Install-ExtensionQuickAsk.ps1
+     ```
+  3. 呼出 **PowerToys Command Palette** 并执行 **`Reload`**（重新加载扩展）即可加载。
+- **方式二：手动信任证书并双击安装 MSIX**
+  双击 `ExtensionQuickAsk.cer` 安装至「本地计算机 → 受信任的根证书颁发机构」（自签名版本仅需一次），随后双击 `.msix` 点击安装，最后在 Command Palette 中执行 `Reload`。
+- **方式三：从源码通过 Visual Studio MSIX 部署**（见下方「[从源码构建与部署](#build)」；MSIX / WinGet 完整发版手册见 [`docs/winget-release.md`](docs/winget-release.md)）。
 
 ### 首次配置流程
 
@@ -277,7 +283,7 @@ ExtensionQuickAsk/
 ├── .github/workflows/                 # CI 构建校验、Release 自动打包与 WinGet 清单更新工作流
 ├── docs/
 │   └── winget-release.md              # WinGet 发版与维护完整手册
-├── ExtensionQuickAsk/                 # Command Palette 宿主扩展（MSIX / 非打包双模式 + WinRT COM Server）
+├── ExtensionQuickAsk/                 # Command Palette 宿主扩展（MSIX 自包含打包 + WinRT COM Server）
 │   ├── Assets/
 │   │   ├── Icons/                     # 深浅主题自适应 SVG 图标集
 │   │   └── Mermaid/                   # 本地离线 mermaid.min.js 与渲染页面
@@ -288,8 +294,8 @@ ExtensionQuickAsk/
 │   ├── Settings/                      # 扩展全局设置（JsonSettingsManager）
 │   ├── AppServices.cs                 # 依赖组装与生命周期管理
 │   ├── Package.appxmanifest           # MSIX 与 CmdPal 扩展清单
-│   ├── build-exe.ps1                  # 双架构非打包发布与 Inno Setup 安装包构建脚本
-│   └── setup-template.iss             # Inno Setup 安装程序模板
+│   ├── build-msix.ps1                 # 双架构自包含 MSIX 构建与签名脚本
+│   └── Install-ExtensionQuickAsk.ps1  # MSIX 证书信任与一键安装脚本
 ├── ExtensionQuickAsk.Core/            # 核心业务逻辑库（无 UI 依赖，可独立测试）
 │   ├── Models/                        # 会话、消息、服务商、模型元数据与提示词模板模型
 │   ├── Providers/                     # 5 大内置平台 + OpenAI/Anthropic/Gemini 协议适配与 SSE 流式解析
@@ -346,9 +352,9 @@ dotnet build ExtensionQuickAsk.sln -c Release -p:Platform=ARM64
 ## 🧪 持续集成与自动发布
 
 仓库已配置完整的 GitHub Actions 流水线：
-- **持续集成**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 `push` 和 `pull_request` 时自动在 `windows-latest` 上验证 `Debug (x64)` 构建、`ExtensionQuickAsk.Tests` 全量单元测试、`Release (x64 / ARM64)` 带 Trimming & AOT 分析器构建，以及 WinGet 非打包模式双架构发布校验。
-- **自动打包发布**（[`.github/workflows/release-extension.yml`](.github/workflows/release-extension.yml)）：推送版本标签（如 `0.1.0.0`）或手动触发时，自动执行单元测试、构建 `x64` / `ARM64` Inno Setup 安装包与 `SHA256SUMS.txt` 并创建 GitHub Release。
-- **WinGet 清单更新**（[`.github/workflows/update-winget.yml`](.github/workflows/update-winget.yml)）：配合仓库 Secret `WINGET_PAT` 自动向 `microsoft/winget-pkgs` 提交后续版本更新 PR（首次提交步骤见 [`docs/winget-release.md`](docs/winget-release.md)）。
+- **持续集成**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 `push` 和 `pull_request` 时自动在 `windows-latest` 上验证 `Debug (x64)` 构建、`ExtensionQuickAsk.Tests` 全量单元测试、`Release (x64 / ARM64)` 带 Trimming & AOT 分析器构建，以及双架构 MSIX 打包校验。
+- **自动打包发布**（[`.github/workflows/release-extension.yml`](.github/workflows/release-extension.yml)）：推送版本标签（如 `0.2.0.0`）或手动触发时，自动执行单元测试、构建并签名 `x64` / `ARM64` 自包含 `.msix` 包（支持 `MSIX_CERT_BASE64` 正式签名证书，未配置时自动自签名并导出 `.cer` 与一键安装脚本）和 `SHA256SUMS.txt` 并创建 GitHub Release。
+- **WinGet 清单更新**（[`.github/workflows/update-winget.yml`](.github/workflows/update-winget.yml)）：配合受信任签名证书与仓库 Secret `WINGET_PAT` 自动向 `microsoft/winget-pkgs` 提交后续 MSIX 版本更新 PR（完整发版说明见 [`docs/winget-release.md`](docs/winget-release.md)）。
 
 ---
 

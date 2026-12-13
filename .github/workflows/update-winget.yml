@@ -62,9 +62,12 @@ jobs:
             $version = $tag -replace '^ExtensionQuickAsk-v', '' -replace '^v', ''
           }
 
-          echo "VERSION=$version" >> $env:GITHUB_OUTPUT
+          $parts = $version.Split('.')
+          $msixVersion = if ($parts.Count -eq 3) { "$version.0" } else { $version }
+
+          echo "VERSION=$msixVersion" >> $env:GITHUB_OUTPUT
           echo "TAG=$tag" >> $env:GITHUB_OUTPUT
-          Write-Host "Target WinGet update -> PackageId: ${{ env.WINGET_PACKAGE_ID }} | Version: $version | Tag: $tag"
+          Write-Host "Target WinGet update -> PackageId: ${{ env.WINGET_PACKAGE_ID }} | Version: $msixVersion | Tag: $tag"
 
       - name: Verify release installer URLs
         if: steps.check_pat.outputs.HAS_PAT == 'true'
@@ -74,8 +77,8 @@ jobs:
           $tag = "${{ steps.release.outputs.TAG }}"
           $baseUrl = "https://github.com/${{ env.GITHUB_USER_NAME }}/${{ env.GITHUB_REPO }}/releases/download/$tag"
           $urls = @(
-            "$baseUrl/${{ env.EXTENSION_NAME }}-Setup-$version-x64.exe",
-            "$baseUrl/${{ env.EXTENSION_NAME }}-Setup-$version-arm64.exe"
+            "$baseUrl/${{ env.EXTENSION_NAME }}-$version-x64.msix",
+            "$baseUrl/${{ env.EXTENSION_NAME }}-$version-arm64.msix"
           )
           foreach ($url in $urls) {
             Write-Host "Checking $url ..."
@@ -101,8 +104,8 @@ jobs:
           $version = "${{ steps.release.outputs.VERSION }}"
           $tag = "${{ steps.release.outputs.TAG }}"
           $baseUrl = "https://github.com/${{ env.GITHUB_USER_NAME }}/${{ env.GITHUB_REPO }}/releases/download/$tag"
-          $x64Url = "$baseUrl/${{ env.EXTENSION_NAME }}-Setup-$version-x64.exe"
-          $arm64Url = "$baseUrl/${{ env.EXTENSION_NAME }}-Setup-$version-arm64.exe"
+          $x64Url = "$baseUrl/${{ env.EXTENSION_NAME }}-$version-x64.msix"
+          $arm64Url = "$baseUrl/${{ env.EXTENSION_NAME }}-$version-arm64.msix"
 
           Write-Host "Submitting WinGet update for ${{ env.WINGET_PACKAGE_ID }} v$version..."
           .\wingetcreate.exe update "${{ env.WINGET_PACKAGE_ID }}" `

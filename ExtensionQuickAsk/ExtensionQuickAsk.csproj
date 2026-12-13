@@ -18,8 +18,7 @@
     <Company>Springhui</Company>
     <Product>AI Chat (QuickAsk)</Product>
 
-    <!-- Dual-mode packaging (Scheme A): keep MSIX for local VS deploy/debug by default,
-         and switch to unpackaged mode when -p:WindowsPackageType=None is passed for WinGet EXE builds. -->
+    <!-- MSIX packaging is required for PowerToys Command Palette AppExtension discovery. -->
     <PublishProfile Condition="'$(WindowsPackageType)' != 'None'">win-$(Platform).pubxml</PublishProfile>
     <EnableMsixTooling Condition="'$(WindowsPackageType)' != 'None'">true</EnableMsixTooling>
     <EnableMsixTooling Condition="'$(WindowsPackageType)' == 'None'">false</EnableMsixTooling>

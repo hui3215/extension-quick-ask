@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version number (e.g., 0.1.0.0; leave empty to auto-detect from .csproj)'
+        description: 'Version number (e.g., 0.2.0.0; leave empty to auto-detect from .csproj)'
         required: false
         type: string
       release_notes:
@@ -42,10 +42,6 @@ jobs:
       - name: Run unit tests
         run: dotnet test ExtensionQuickAsk.Tests\ExtensionQuickAsk.Tests.csproj -c Release -p:Platform=x64 --verbosity minimal
 
-      - name: Install Inno Setup
-        shell: pwsh
-        run: choco install innosetup -y --no-progress
-
       - name: Resolve version and tag
         id: version
         shell: pwsh
@@ -70,44 +66,73 @@ jobs:
           }
 
           if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') {
-            throw "Invalid version format: '$version' (expected e.g. 0.1.0.0)"
+            throw "Invalid version format: '$version' (expected e.g. 0.2.0.0)"
           }
 
-          echo "VERSION=$version" >> $env:GITHUB_OUTPUT
+          $parts = $version.Split('.')
+          $msixVersion = if ($parts.Count -eq 3) { "$version.0" } else { $version }
+
+          echo "VERSION=$msixVersion" >> $env:GITHUB_OUTPUT
           echo "TAG=$tag" >> $env:GITHUB_OUTPUT
-          Write-Host "Resolved release tag: $tag | version: $version"
+          Write-Host "Resolved release tag: $tag | MSIX version: $msixVersion"
 
-      - name: Build EXE installers (x64 and ARM64)
+      - name: Build and sign MSIX packages (x64 and ARM64)
+        id: build_msix
         shell: pwsh
+        env:
+          MSIX_CERT_BASE64: ${{ secrets.MSIX_CERT_BASE64 }}
+          MSIX_CERT_PASSWORD: ${{ secrets.MSIX_CERT_PASSWORD }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_TIMESTAMP_URL: ${{ vars.MSIX_TIMESTAMP_URL }}
         run: |
-          & ".\${{ env.FOLDER_NAME }}\build-exe.ps1" `
-            -ExtensionName "${{ env.EXTENSION_NAME }}" `
-            -Version "${{ steps.version.outputs.VERSION }}" `
-            -Platforms @("x64", "arm64")
+          $certPath = ""
+          $isTrustedCert = $false
+          try {
+            if (-not [string]::IsNullOrWhiteSpace($env:MSIX_CERT_BASE64)) {
+              $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+              [System.IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:MSIX_CERT_BASE64.Trim()))
+              $isTrustedCert = $true
+              Write-Host "Using configured PFX signing certificate from MSIX_CERT_BASE64."
+            } else {
+              Write-Host "MSIX_CERT_BASE64 secret not set; build-msix.ps1 will generate a self-signed certificate and export .cer."
+            }
 
-      - name: Generate SHA256 checksums
-        shell: pwsh
-        run: |
-          $installerDir = "${{ env.FOLDER_NAME }}/bin/Release/installer"
-          $hashes = Get-ChildItem -Path $installerDir -Filter "*.exe" | Sort-Object Name | ForEach-Object {
-            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($_.Name)"
+            $buildArgs = @{
+              ExtensionName = "${{ env.EXTENSION_NAME }}"
+              Version       = "${{ steps.version.outputs.VERSION }}"
+              Platforms     = @("x64", "arm64")
+            }
+            if ($certPath) {
+              $buildArgs["CertPath"] = $certPath
+              $buildArgs["CertPassword"] = $env:MSIX_CERT_PASSWORD
+            }
+            if (-not [string]::IsNullOrWhiteSpace($env:MSIX_PUBLISHER)) {
+              $buildArgs["Publisher"] = $env:MSIX_PUBLISHER
+            }
+            if (-not [string]::IsNullOrWhiteSpace($env:MSIX_TIMESTAMP_URL)) {
+              $buildArgs["TimestampUrl"] = $env:MSIX_TIMESTAMP_URL
+            }
+
+            & ".\${{ env.FOLDER_NAME }}\build-msix.ps1" @buildArgs
+            echo "IS_SELF_SIGNED=$(-not $isTrustedCert)" >> $env:GITHUB_OUTPUT
+          } finally {
+            if ($certPath -and (Test-Path $certPath)) {
+              Remove-Item -Path $certPath -Force -ErrorAction SilentlyContinue
+            }
           }
-          $hashes | Out-File -FilePath "$installerDir/SHA256SUMS.txt" -Encoding utf8NoBOM
-          Get-Content "$installerDir/SHA256SUMS.txt"
 
-      - name: Upload x64 installer artifact
+      - name: Upload x64 MSIX artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.EXTENSION_NAME }}-x64-installer
-          path: ${{ env.FOLDER_NAME }}/bin/Release/installer/*-x64.exe
+          name: ${{ env.EXTENSION_NAME }}-x64-msix
+          path: ${{ env.FOLDER_NAME }}/bin/Release/msix/*-x64.msix
           if-no-files-found: error
 
-      - name: Upload ARM64 installer artifact
+      - name: Upload ARM64 MSIX artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.EXTENSION_NAME }}-arm64-installer
-          path: ${{ env.FOLDER_NAME }}/bin/Release/installer/*-arm64.exe
+          name: ${{ env.EXTENSION_NAME }}-arm64-msix
+          path: ${{ env.FOLDER_NAME }}/bin/Release/msix/*-arm64.msix
           if-no-files-found: error
 
       - name: Create GitHub Release
@@ -121,25 +146,34 @@ jobs:
 
             ${{ inputs.release_notes }}
 
-            ### Installation
+            ### Installation (MSIX — Required for PowerToys Command Palette Discovery)
 
-            #### Option 1: Install via WinGet (Recommended)
-            ```powershell
-            winget install Springhui.ExtensionQuickAsk
-            ```
+            PowerToys Command Palette discovers extensions via Windows `AppExtensionCatalog("com.microsoft.commandpalette")`, so this extension is distributed as a self-contained **MSIX** package (no separate .NET runtime required).
 
-            #### Option 2: Manual EXE Installer
-            Download the installer matching your architecture from the **Assets** section below:
-            - **x64 (Intel / AMD)**: `${{ env.EXTENSION_NAME }}-Setup-${{ steps.version.outputs.VERSION }}-x64.exe`
-            - **ARM64 (Windows on ARM)**: `${{ env.EXTENSION_NAME }}-Setup-${{ steps.version.outputs.VERSION }}-arm64.exe`
+            #### Option 1: One-Click PowerShell Installer (Recommended)
+            1. Download the `.msix` matching your architecture along with `ExtensionQuickAsk.cer` and `Install-ExtensionQuickAsk.ps1` into the **same folder**:
+               - **x64 (Intel / AMD)**: `${{ env.EXTENSION_NAME }}-${{ steps.version.outputs.VERSION }}-x64.msix`
+               - **ARM64 (Windows on ARM)**: `${{ env.EXTENSION_NAME }}-${{ steps.version.outputs.VERSION }}-arm64.msix`
+               - **Certificate & Script**: `ExtensionQuickAsk.cer` + `Install-ExtensionQuickAsk.ps1`
+            2. Run in PowerShell from that folder:
+               ```powershell
+               powershell -ExecutionPolicy Bypass -File .\Install-ExtensionQuickAsk.ps1
+               ```
+               *(If the package is self-signed, the script will prompt UAC once to trust `ExtensionQuickAsk.cer`, then register the MSIX for your current user.)*
+            3. Open **PowerToys Command Palette** and run **`Reload`** (`Reload Command Palette extensions`).
 
-            After installation, open **PowerToys Command Palette** and run `Reload` (`Reload Command Palette extensions`).
+            #### Option 2: Manual MSIX Installation
+            1. Double-click `ExtensionQuickAsk.cer` → **Install Certificate** → **Local Machine** → **Trusted Root Certification Authorities** (only needed once for self-signed releases).
+            2. Double-click `${{ env.EXTENSION_NAME }}-${{ steps.version.outputs.VERSION }}-x64.msix` (or `-arm64.msix`) and click **Install**.
+            3. Open **PowerToys Command Palette** and run **`Reload`**.
 
             ---
             Repository: ${{ env.GITHUB_REPO_URL }}
           files: |
-            ${{ env.FOLDER_NAME }}/bin/Release/installer/*.exe
-            ${{ env.FOLDER_NAME }}/bin/Release/installer/SHA256SUMS.txt
+            ${{ env.FOLDER_NAME }}/bin/Release/msix/*.msix
+            ${{ env.FOLDER_NAME }}/bin/Release/msix/*.cer
+            ${{ env.FOLDER_NAME }}/bin/Release/msix/Install-ExtensionQuickAsk.ps1
+            ${{ env.FOLDER_NAME }}/bin/Release/msix/SHA256SUMS.txt
           draft: false
           prerelease: false
         env:

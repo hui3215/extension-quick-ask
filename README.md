@@ -173,7 +173,7 @@
 > [!IMPORTANT]
 > - **API Key 加密存储**：所有云端服务商 API Key 均通过 Windows **DPAPI (`DataProtectionScope.CurrentUser`)** 加密后保存在本地 SQLite 数据库中，仅当前 Windows 用户可解密，界面仅展示脱敏提示（如 `sk-••••abcd`）。
 > - **Mermaid 零外发**：默认采用 `localOnly` 模式，通过本机无头 WebView2 + 本地内置 `mermaid.min.js` 离线渲染，不会向任何外部服务器发送图表源码。
-> - **纯本地数据存储**：对话历史、自定义模板、缓存与附件均存储在本地应用数据目录（`Utilities.BaseSettingsPath("ExtensionQuickAsk")`），无任何遥测或第三方中转收集。
+> - **纯本地数据存储**：对话历史、自定义模板、缓存与附件均存储在本地应用数据目录（`Utilities.BaseSettingsPath("ExtensionQuickAsk")`），无任何遥测或第三方中转收集（详见 [`PRIVACY.md`](PRIVACY.md)）。
 
 <details>
 <summary><b>📋 查看全部全局设置项（点击展开）</b></summary>

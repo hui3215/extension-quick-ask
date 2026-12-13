@@ -10,7 +10,9 @@ PowerToys Command Palette (`Microsoft.CommandPalette`) 通过 Windows `AppExtens
 | :--- | :--- |
 | **GitHub 仓库** | `https://github.com/hui3215/extension-quick-ask` |
 | **PackageIdentifier** | `Springhui.ExtensionQuickAsk` |
-| **Publisher** | `CN=Springhui`（使用正式签名证书时可通过 `MSIX_PUBLISHER` 变量同步） |
+| **Package/Identity/Name** | `Springhui.AIChatQuickAsk` |
+| **Publisher** | `CN=C08B8E49-F57E-41CD-A094-23C12639A478`（Microsoft Store 分配；外部签名可通过 `MSIX_PUBLISHER` 覆盖） |
+| **PublisherDisplayName** | `Springhui` |
 | **PackageName** | `AI Chat (QuickAsk)` |
 | **License** | `MIT` |
 | **COM CLSID** | `{2e000230-1d0d-4623-afde-c2aafade4d6c}` |
@@ -55,20 +57,38 @@ powershell -ExecutionPolicy Bypass -File .\Install-ExtensionQuickAsk.ps1
 验证步骤：
 1. 检查包是否注册成功：
    ```powershell
-   Get-AppxPackage -Name "ExtensionQuickAsk"
+   Get-AppxPackage -Name "Springhui.AIChatQuickAsk"
    ```
 2. 呼出 **PowerToys Command Palette**，输入并执行 **`Reload`**（`Reload Command Palette extensions`），确认 **AI Chat（快捷 AI 对话）** 立即出现。
 3. 如需卸载，可在「Windows 设置 → 应用 → 已安装的应用」卸载，或执行：
    ```powershell
-   Get-AppxPackage -Name "ExtensionQuickAsk" | Remove-AppxPackage
+   Get-AppxPackage -Name "Springhui.AIChatQuickAsk" | Remove-AppxPackage
    ```
 
 ---
 
-## 第三步：提交到 WinGet 或 Microsoft Store
+## 第三步：提交到 Microsoft Store（推荐）或 WinGet
+
+`build-msix.ps1` 在打包时会自动生成一个**未签名的多架构合包**（包含 `x64` 与 `arm64`），直接用于 Partner Center 提审：
+
+- `ExtensionQuickAsk\bin\Release\msix\Springhui.AIChatQuickAsk-<version>-Store.msixbundle`
+
+### Microsoft Store 提审要点
+1. **版本号**：第 4 段必须为 `0`（例如 `0.2.0.0`、`0.2.1.0`，微软商店保留末位）。
+2. **安装包上传**：在 Partner Center → **Packages** 直接上传 `Springhui.AIChatQuickAsk-<version>-Store.msixbundle`（无需商业证书签名，微软审核通过后会自动用官方商店证书签名）。
+3. **商店图标**：可直接上传 `ExtensionQuickAsk\Assets\Square150x150Logo.scale-200.png`（`300x300` PNG）作为应用徽标。
+4. **`runFullTrust` 权限说明与测试备注（Submission options → Notes for certification）**：
+   - 明确说明本应用是 **Microsoft PowerToys Command Palette 扩展**（声明了 `com.microsoft.commandpalette` 契约与 `AppListEntry="none"`，不提供独立开始菜单窗口）。
+   - 说明为什么需要 `runFullTrust`：作为进程外 COM Server 运行，需要访问本地 SQLite 对话数据库、Windows DPAPI 密钥加密与本地无头 WebView2 Mermaid 渲染。
+   - 提供测试步骤：安装 Microsoft PowerToys 并启用 Command Palette → 安装本扩展 → 呼出 Command Palette 执行 `Reload` → 打开 `AI Chat` 即可验证。
+5. **自动进入 WinGet**：上架 Microsoft Store 后，应用会自动出现在 WinGet 的 `msstore` 源中，且可向 [microsoft/CmdPal-Extensions](https://github.com/microsoft/CmdPal-Extensions) 提 PR 登记进 Command Palette 官方扩展画廊。
+
+---
+
+### 可选：通过公网代码签名证书提交至 `microsoft/winget-pkgs`
 
 > [!IMPORTANT]
-> `microsoft/winget-pkgs` 要求 `.msix` 必须由**受信任的公网 CA 证书**签名（例如 SignPath Foundation 免费开源代码签名或 Azure Trusted Signing），不接受自签名 `.msix`。若暂无商业/开源代码签名证书，可优先通过 **Microsoft Store**（个人开发者免费注册，微软自动签名）分发，或通过 GitHub Release + `Install-ExtensionQuickAsk.ps1` 安装。
+> `microsoft/winget-pkgs` 要求 `.msix` 必须由**受信任的公网 CA 证书**签名（例如 SignPath Foundation 免费开源代码签名或 Azure Trusted Signing），不接受自签名 `.msix`。
 
 当配置了受信任代码签名证书（`MSIX_CERT_BASE64`）并发布后，可使用 `wingetcreate` 生成 MSIX 清单：
 

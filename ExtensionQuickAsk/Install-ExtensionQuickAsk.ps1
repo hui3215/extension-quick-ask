@@ -131,23 +131,58 @@ Import-Certificate -FilePath '$escapedCertPath' -CertStoreLocation 'Cert:\LocalM
     }
 }
 
-# 4. Stop any running ExtensionQuickAsk process and remove dev-mode package if present
+# 4. Stop any running ExtensionQuickAsk process and remove dev-mode / legacy identity packages if present
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$packageIdentityName = "Springhui.AIChatQuickAsk"
+try {
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($MsixPath)
+    try {
+        $manifestEntry = $zip.GetEntry("AppxManifest.xml")
+        if ($manifestEntry) {
+            $reader = New-Object System.IO.StreamReader($manifestEntry.Open())
+            try {
+                [xml]$pkgXml = $reader.ReadToEnd()
+                if ($pkgXml.Package.Identity.Name) {
+                    $packageIdentityName = $pkgXml.Package.Identity.Name
+                }
+            } finally {
+                $reader.Dispose()
+            }
+        }
+    } finally {
+        $zip.Dispose()
+    }
+} catch {
+    # Fall back to default Store identity name
+}
+
 Get-Process -Name "ExtensionQuickAsk" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-$existingDev = @(Get-AppxPackage -Name "ExtensionQuickAsk" | Where-Object { $_.IsDevelopmentMode })
-foreach ($devPkg in $existingDev) {
-    Write-Host "Removing existing development-mode package ($($devPkg.PackageFullName))..." -ForegroundColor Yellow
-    Remove-AppxPackage -Package $devPkg.PackageFullName
+foreach ($pkgName in @($packageIdentityName, "ExtensionQuickAsk") | Select-Object -Unique) {
+    $existingDev = @(Get-AppxPackage -Name $pkgName -ErrorAction SilentlyContinue | Where-Object { $_.IsDevelopmentMode })
+    foreach ($devPkg in $existingDev) {
+        Write-Host "Removing existing development-mode package ($($devPkg.PackageFullName))..." -ForegroundColor Yellow
+        Remove-AppxPackage -Package $devPkg.PackageFullName
+    }
+}
+
+# Remove pre-Store legacy package identity if switching to the Store identity
+if ($packageIdentityName -ne "ExtensionQuickAsk") {
+    $legacyPkg = @(Get-AppxPackage -Name "ExtensionQuickAsk" -ErrorAction SilentlyContinue)
+    foreach ($oldPkg in $legacyPkg) {
+        Write-Host "Removing legacy pre-Store package ($($oldPkg.PackageFullName))..." -ForegroundColor Yellow
+        Remove-AppxPackage -Package $oldPkg.PackageFullName
+    }
 }
 
 # 5. Install MSIX for the current user
 Write-Host "Registering MSIX package for current user..." -ForegroundColor Yellow
 Add-AppxPackage -Path $MsixPath -ForceUpdateFromAnyVersion
 
-$installed = Get-AppxPackage -Name "ExtensionQuickAsk" | Select-Object -First 1
+$installed = Get-AppxPackage -Name $packageIdentityName | Select-Object -First 1
 if ($installed) {
     Write-Host "`nInstallation succeeded!" -ForegroundColor Green
     Write-Host "  Package: $($installed.PackageFullName)"
     Write-Host "  Next step: Open PowerToys Command Palette and run 'Reload' (Reload Command Palette extensions)." -ForegroundColor Cyan
 } else {
-    throw "Add-AppxPackage completed, but ExtensionQuickAsk package was not found."
+    throw "Add-AppxPackage completed, but package '$packageIdentityName' was not found."
 }

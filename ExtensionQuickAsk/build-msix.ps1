@@ -17,7 +17,8 @@ param(
     [string]$CertPassword = "",
     [string]$Publisher = "",
     [string]$TimestampUrl = "",
-    [switch]$SkipSign
+    [switch]$SkipSign,
+    [switch]$SkipStoreBundle
 )
 
 Set-StrictMode -Version Latest
@@ -35,19 +36,19 @@ function Normalize-MsixVersion([string]$raw) {
     throw "Invalid MSIX version format: '$raw' (expected Major.Minor.Build.Revision, e.g. 0.2.0.0)"
 }
 
-function Find-SignTool {
-    $cmd = Get-Command "signtool.exe" -ErrorAction SilentlyContinue
+function Find-WindowsSdkTool([string]$ToolName) {
+    $cmd = Get-Command $ToolName -ErrorAction SilentlyContinue
     if ($cmd) {
         return $cmd.Source
     }
 
-    $candidates = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+    $candidates = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\$ToolName" -ErrorAction SilentlyContinue |
         Sort-Object FullName -Descending
     if ($candidates) {
         return $candidates[0].FullName
     }
 
-    throw "signtool.exe not found. Please install the Windows 10/11 SDK."
+    throw "$ToolName not found. Please install the Windows 10/11 SDK."
 }
 
 $NormalizedPlatforms = @(
@@ -75,9 +76,10 @@ if (-not (Test-Path $ManifestFile)) {
     throw "Manifest file not found: $ManifestFile"
 }
 
-# Read current publisher from Package.appxmanifest
+# Read current identity & publisher from Package.appxmanifest
 $originalManifestRaw = [System.IO.File]::ReadAllText($ManifestFile, [System.Text.Encoding]::UTF8)
 [xml]$manifestXml = $originalManifestRaw
+$manifestIdentityName = $manifestXml.Package.Identity.Name
 $manifestPublisher = $manifestXml.Package.Identity.Publisher
 
 # If a custom PFX is supplied and Publisher wasn't explicitly set, match the certificate's Subject
@@ -98,6 +100,7 @@ if (-not $SkipSign -and -not [string]::IsNullOrWhiteSpace($CertPath)) {
 }
 
 Write-Host "Building $ExtensionName MSIX packages..." -ForegroundColor Green
+Write-Host "Identity:      $manifestIdentityName" -ForegroundColor Yellow
 Write-Host "Version:       $NormalizedVersion" -ForegroundColor Yellow
 Write-Host "Publisher:     $effectivePublisher" -ForegroundColor Yellow
 Write-Host "Configuration: $Configuration" -ForegroundColor Yellow
@@ -196,8 +199,35 @@ try {
         Write-Host "Built MSIX: $(Split-Path -Leaf $destMsix) ($sizeMB MB)" -ForegroundColor Green
     }
 
+    # Build unsigned multi-architecture .msixbundle for Microsoft Store submission before sideload signing
+    if (-not $SkipStoreBundle -and $builtMsixFiles.Count -ge 1) {
+        $makeAppx = Find-WindowsSdkTool "makeappx.exe"
+        $bundleStageDir = Join-Path $StagingRoot "bundle-input"
+        New-Item -ItemType Directory -Path $bundleStageDir -Force | Out-Null
+
+        foreach ($msixFile in $builtMsixFiles) {
+            Copy-Item -Path $msixFile -Destination (Join-Path $bundleStageDir (Split-Path -Leaf $msixFile)) -Force
+        }
+
+        $storeBundleName = "$manifestIdentityName-$NormalizedVersion-Store.msixbundle"
+        $storeBundlePath = Join-Path $OutputDir $storeBundleName
+        Write-Host "`n=== Creating Microsoft Store MSIX Bundle ($storeBundleName) ===" -ForegroundColor Cyan
+
+        if ($NormalizedVersion.Split('.')[3] -ne "0") {
+            Write-Warning "Microsoft Store reserves the 4th version segment (must be 0, e.g. 0.2.1.0); current version is $NormalizedVersion."
+        }
+
+        & $makeAppx bundle /v /bv $NormalizedVersion /d $bundleStageDir /p $storeBundlePath /o
+        if ($LASTEXITCODE -ne 0) {
+            throw "makeappx.exe bundle failed with exit code $LASTEXITCODE"
+        }
+
+        $bundleSizeMB = [math]::Round((Get-Item $storeBundlePath).Length / 1MB, 2)
+        Write-Host "Created Store bundle: $storeBundleName ($bundleSizeMB MB, unsigned for Partner Center upload)" -ForegroundColor Green
+    }
+
     if (-not $SkipSign) {
-        $signTool = Find-SignTool
+        $signTool = Find-WindowsSdkTool "signtool.exe"
         Write-Host "`n=== Signing MSIX packages ===" -ForegroundColor Cyan
         $cerPath = Join-Path $OutputDir "$ExtensionName.cer"
 
@@ -252,8 +282,8 @@ try {
         Copy-Item -Path $InstallerScriptSource -Destination (Join-Path $OutputDir "Install-ExtensionQuickAsk.ps1") -Force
     }
 
-    # Generate SHA256SUMS.txt
-    $hashTargets = Get-ChildItem -Path $OutputDir -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name
+    # Generate SHA256SUMS.txt for GitHub Release sideload assets
+    $hashTargets = Get-ChildItem -Path $OutputDir -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" -and $_.Name -notlike "*-Store.msixbundle" } | Sort-Object Name
     $hashLines = foreach ($f in $hashTargets) {
         $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $($f.Name)"

@@ -7,7 +7,81 @@ public sealed record SessionTurnsPage(
     bool HasMore,
     int TotalTurnCount);
 
-public interface IChatRepository : IDisposable
+public interface ITokenUsageRepository
+{
+    void RecordTokenUsage(TokenUsageRecord record);
+
+    TokenUsageQuickSummary GetQuickTokenSummary();
+
+    TokenUsageReport QueryTokenUsageReport(
+        TokenUsageTimeRange range,
+        string? searchQuery = null,
+        int trendDays = 14);
+
+    TokenUsageDashboardData QueryTokenUsageDashboard(
+        TokenTrendWindow trendWindow = TokenTrendWindow.Last7Days,
+        DateOnly? referenceToday = null);
+
+    IReadOnlyList<TokenUsageRecord> QueryTokenUsageRecordsForExport(
+        TokenUsageTimeRange range,
+        string? searchQuery = null);
+
+    void ResetTokenUsageHistory();
+}
+
+public interface IMemoryRepository
+{
+    UserMemory SaveMemory(UserMemory memory);
+
+    UserMemory? GetMemory(string memoryId);
+
+    IReadOnlyList<UserMemory> QueryMemories(string? searchQuery = null, string? filterId = null, int limit = 200);
+
+    IReadOnlyList<UserMemory> GetPinnedEnabledMemories();
+
+    IReadOnlyList<UserMemory> GetEnabledNonPinnedMemories(int limit = 200);
+
+    IReadOnlyList<UserMemory> SearchEnabledMemoriesByFts(IReadOnlyList<string> phrases, int limit = 40);
+
+    void SetMemoryEnabled(string memoryId, bool isEnabled);
+
+    void SetMemoryPinned(string memoryId, bool isPinned);
+
+    bool DeleteMemory(string memoryId);
+
+    void RecordMemoriesUsed(IReadOnlyList<string> memoryIds, long usedAtUtc);
+
+    MemorySummaryCounts GetMemorySummaryCounts();
+
+    (int Added, int Skipped) ImportMemories(IReadOnlyList<UserMemory> incoming);
+}
+
+public interface ITodoRepository
+{
+    TodoItem SaveTodo(TodoItem todo);
+
+    TodoItem? GetTodo(string todoId);
+
+    IReadOnlyList<TodoItem> QueryTodos(string? searchQuery = null, string? filterId = null, int limit = 200);
+
+    void SetTodoStatus(string todoId, TodoStatus status);
+
+    void SetTodoPriority(string todoId, TodoPriority priority);
+
+    bool DeleteTodo(string todoId);
+
+    int DeleteCompletedTodos();
+
+    IReadOnlyList<TodoItem> GetDueUnremindedTodos(long nowUtcMs);
+
+    void MarkTodoReminded(string todoId);
+
+    TodoSummaryCounts GetTodoSummaryCounts(DateTimeOffset? nowLocal = null);
+
+    (int Added, int Skipped) ImportTodosDeduplicated(IReadOnlyList<TodoItem> incoming);
+}
+
+public interface IChatRepository : ITokenUsageRepository, IMemoryRepository, ITodoRepository, IDisposable
 {
     void Initialize();
 
@@ -56,6 +130,8 @@ public interface IChatRepository : IDisposable
     void UpdateSessionModel(string sessionId, string providerId, string model);
 
     void SetContextBoundary(string sessionId, long boundaryMessageId);
+
+    void SetSessionUseMemory(string sessionId, bool useMemory);
 
     void ClearSessionMessages(string sessionId);
 

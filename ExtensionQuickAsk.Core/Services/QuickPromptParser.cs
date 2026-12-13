@@ -16,6 +16,15 @@ public sealed record QuickProviderShortcut(
     string ProviderId,
     string DisplayLabel);
 
+public enum QuickActionKind
+{
+    Chat = 0,
+    Remember = 1,
+    OpenMemories = 2,
+    AddTodo = 3,
+    OpenTodos = 4,
+}
+
 public sealed record ParsedQuickPrompt(
     string RawInput,
     string CleanPrompt,
@@ -25,7 +34,8 @@ public sealed record ParsedQuickPrompt(
     string? SystemPromptOverride,
     bool ForceAttachClipboard,
     bool IsIncompleteTrigger,
-    string? ModelIdOverride = null);
+    string? ModelIdOverride = null,
+    QuickActionKind ActionKind = QuickActionKind.Chat);
 
 public static class QuickPromptParser
 {
@@ -139,6 +149,41 @@ public static class QuickPromptParser
             working = working[1..].TrimStart();
         }
 
+        // Fast-path built-in local slash actions: /mem, /remember, /todo
+        var firstToken = ExtractLeadingToken(working, out var afterFirst);
+        if (string.Equals(firstToken, "/mem", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(firstToken, "/remember", StringComparison.OrdinalIgnoreCase))
+        {
+            var memContent = afterFirst.Trim();
+            return new ParsedQuickPrompt(
+                RawInput: raw,
+                CleanPrompt: memContent,
+                ProviderIdOverride: null,
+                PresetKey: firstToken.ToLowerInvariant(),
+                PresetTitle: string.IsNullOrEmpty(memContent) ? "长期记忆库" : "记入长期记忆",
+                SystemPromptOverride: null,
+                ForceAttachClipboard: false,
+                IsIncompleteTrigger: false,
+                ModelIdOverride: null,
+                ActionKind: string.IsNullOrEmpty(memContent) ? QuickActionKind.OpenMemories : QuickActionKind.Remember);
+        }
+
+        if (string.Equals(firstToken, "/todo", StringComparison.OrdinalIgnoreCase))
+        {
+            var todoContent = afterFirst.Trim();
+            return new ParsedQuickPrompt(
+                RawInput: raw,
+                CleanPrompt: todoContent,
+                ProviderIdOverride: null,
+                PresetKey: "/todo",
+                PresetTitle: string.IsNullOrEmpty(todoContent) ? "待办清单" : "快速新建待办",
+                SystemPromptOverride: null,
+                ForceAttachClipboard: false,
+                IsIncompleteTrigger: false,
+                ModelIdOverride: null,
+                ActionKind: string.IsNullOrEmpty(todoContent) ? QuickActionKind.OpenTodos : QuickActionKind.AddTodo);
+        }
+
         string? providerId = null;
         QuickPromptTemplate? matchedTemplate = null;
         var attachClipboard = false;
@@ -195,7 +240,10 @@ public static class QuickPromptParser
                  (working.StartsWith('/') || working.StartsWith('@')))
         {
             var matchesPartial = effectiveTemplates.Any(t => t.Prefix.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase)) ||
-                                 providerShortcuts.Any(p => p.Token.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase));
+                                 providerShortcuts.Any(p => p.Token.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase)) ||
+                                 "/mem".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
+                                 "/remember".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
+                                 "/todo".StartsWith(working, StringComparison.OrdinalIgnoreCase);
             if (matchesPartial)
             {
                 isIncomplete = true;

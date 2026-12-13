@@ -420,10 +420,46 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         var parsed = QuickPromptParser.Parse(rawQuery, allTemplates, allProviders);
         var items = new List<IListItem>();
 
+        if (parsed.ActionKind is QuickActionKind.Remember or QuickActionKind.OpenMemories)
+        {
+            return BuildMemorySlashItems(parsed);
+        }
+
+        if (parsed.ActionKind is QuickActionKind.AddTodo or QuickActionKind.OpenTodos)
+        {
+            return BuildTodoSlashItems(parsed);
+        }
+
         // Offer inline Tab completion when user is typing a slash template or @provider prefix
         if (parsed.IsIncompleteTrigger)
         {
             var token = rawQuery.Trim();
+            if (token.StartsWith('/') &&
+                ("/mem".StartsWith(token, StringComparison.OrdinalIgnoreCase) ||
+                 "/remember".StartsWith(token, StringComparison.OrdinalIgnoreCase)))
+            {
+                items.Add(new ListItem(new MemoriesListPage(_services))
+                {
+                    Section = "指令补全（按 Tab 或 Enter）",
+                    Title = "/mem  长期记忆库 / 快速记入记忆",
+                    Subtitle = "Enter 直达长期记忆库 · 按 Tab 补全 /mem 后输入正文零延迟入库",
+                    Icon = IconCatalog.Memory,
+                    TextToSuggest = "/mem ",
+                });
+            }
+
+            if (token.StartsWith('/') && "/todo".StartsWith(token, StringComparison.OrdinalIgnoreCase))
+            {
+                items.Add(new ListItem(new TodoListPage(_services))
+                {
+                    Section = "指令补全（按 Tab 或 Enter）",
+                    Title = "/todo  AI 待办清单 / 快速新建待办",
+                    Subtitle = "Enter 直达待办清单 · 按 Tab 补全 /todo 后输入内容（支持 !高 #标签 @明天 14:00）",
+                    Icon = IconCatalog.TodoList,
+                    TextToSuggest = "/todo ",
+                });
+            }
+
             foreach (var tmpl in allTemplates)
             {
                 if (token.StartsWith('/') && tmpl.Command.StartsWith(token, StringComparison.OrdinalIgnoreCase))
@@ -622,6 +658,229 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         });
 
         return [.. items];
+    }
+
+    private IListItem[] BuildMemorySlashItems(ParsedQuickPrompt parsed)
+    {
+        var memoriesPage = new MemoriesListPage(_services);
+        if (parsed.ActionKind == QuickActionKind.OpenMemories)
+        {
+            var counts = _services.Repository.GetMemorySummaryCounts();
+            return
+            [
+                new ListItem(memoriesPage)
+                {
+                    Section = "长期记忆库",
+                    Title = "打开 AI 长期记忆库 · Memory",
+                    Subtitle = $"共 {counts.Total} 条记忆 · {counts.Enabled} 条已启用 · {counts.Pinned} 条常驻 · 按 Tab 补全 /mem 速记",
+                    Icon = IconCatalog.Memory,
+                    TextToSuggest = "/mem ",
+                    Tags =
+                    [
+                        IconCatalog.CreateSemanticTag($"{counts.Enabled} 条启用", IconCatalog.MemoryAccent, IconCatalog.PinnedBackground),
+                    ],
+                    Details = new Details
+                    {
+                        Title = "AI 长期记忆库",
+                        Body = "按 `Enter` 直接进入记忆库管理；或按 `Tab` 补全 `/mem ` 后输入内容回车零延迟入库（不消耗 LLM Token）。",
+                        Size = ContentSize.Small,
+                    },
+                },
+            ];
+        }
+
+        var content = parsed.CleanPrompt;
+        var derivedTitle = UserMemory.DeriveShortTitle(content);
+        var quickSaveCmd = new AnonymousCommand(() =>
+        {
+            _services.Repository.SaveMemory(new UserMemory
+            {
+                Title = derivedTitle,
+                Content = content,
+                Category = MemoryCategories.Fact,
+                IsEnabled = true,
+                IsPinned = false,
+            });
+            SetSearchNoUpdate(string.Empty);
+            _services.TaskManager.NotifyMemoriesChanged();
+            RaiseItemsChanged();
+        })
+        {
+            Name = "记入长期记忆",
+            Icon = IconCatalog.Memory,
+            Result = CommandResult.ShowToast(new ToastArgs
+            {
+                Message = $"已记入长期记忆「{IconCatalog.FormatShortTitle(derivedTitle, 18)}」（零 Token 消耗）",
+                Result = CommandResult.KeepOpen(),
+            }),
+        };
+
+        var editFormPage = new EditMemoryFormPage(_services, existingMemory: null, initialDraftContent: content);
+
+        return
+        [
+            new ListItem(quickSaveCmd)
+            {
+                Section = "零延迟记入长期记忆",
+                Title = $"记住：{IconCatalog.FormatShortTitle(content, 34)}",
+                Subtitle = "Enter 零 Token 本地落库 · Ctrl+L 打开表单配置分类、关键词与常驻置顶",
+                Icon = IconCatalog.Memory,
+                Tags =
+                [
+                    IconCatalog.CreateSemanticTag("本地速记", IconCatalog.MemoryAccent, IconCatalog.PinnedBackground),
+                ],
+                Details = new Details
+                {
+                    Title = derivedTitle,
+                    Body = $"**记忆正文**\n\n{content}\n\n按 `Enter` 立即本地入库；按 `Ctrl+L` 进入表单设置分类或常驻置顶。",
+                    Size = ContentSize.Small,
+                },
+                MoreCommands =
+                [
+                    new CommandContextItem(editFormPage)
+                    {
+                        Title = "转入表单编辑分类与常驻置顶",
+                        Icon = IconCatalog.Edit,
+                        RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+                    },
+                    new CommandContextItem(memoriesPage)
+                    {
+                        Title = "打开 AI 长期记忆库",
+                        Icon = IconCatalog.Memory,
+                    },
+                ],
+            },
+            new ListItem(memoriesPage)
+            {
+                Section = "长期记忆库",
+                Title = "打开 AI 长期记忆库管理",
+                Subtitle = "浏览、筛选、置顶或备份全部本地长期记忆",
+                Icon = IconCatalog.Memory,
+            },
+        ];
+    }
+
+    private IListItem[] BuildTodoSlashItems(ParsedQuickPrompt parsed)
+    {
+        var todoPage = new TodoListPage(_services);
+        if (parsed.ActionKind == QuickActionKind.OpenTodos)
+        {
+            var counts = _services.Repository.GetTodoSummaryCounts();
+            return
+            [
+                new ListItem(todoPage)
+                {
+                    Section = "AI 待办清单",
+                    Title = "打开 AI 待办清单 · Todo",
+                    Subtitle = $"待完成 {counts.OpenCount} · 今日到期 {counts.DueTodayCount} · 逾期 {counts.OverdueCount} · 按 Tab 补全 /todo 速记",
+                    Icon = IconCatalog.TodoList,
+                    TextToSuggest = "/todo ",
+                    Tags =
+                    [
+                        IconCatalog.CreateSemanticTag($"{counts.OpenCount} 项待办", IconCatalog.TodoAccent, IconCatalog.StreamingBackground),
+                    ],
+                    Details = new Details
+                    {
+                        Title = "AI 待办清单 · Todo",
+                        Body = "按 `Enter` 打开待办清单；或按 `Tab` 补全 `/todo ` 后输入内容（支持 `!高` `!紧急` `#工作` `@明天 14:00`）零延迟速记。",
+                        Size = ContentSize.Small,
+                    },
+                },
+            ];
+        }
+
+        var parsedTodo = TodoQuickInputParser.Parse(parsed.CleanPrompt);
+        var tags = new List<ITag>(3);
+        if (parsedTodo.HasExplicitPriority || parsedTodo.Priority >= TodoPriority.High)
+        {
+            tags.Add(IconCatalog.CreateSemanticTag(
+                TodoMetadata.GetPriorityDisplayName(parsedTodo.Priority),
+                parsedTodo.Priority == TodoPriority.Urgent ? IconCatalog.ErrorColor : IconCatalog.PausedColor,
+                parsedTodo.Priority == TodoPriority.Urgent ? IconCatalog.ErrorBackground : IconCatalog.PausedBackground,
+                IconCatalog.PriorityFlag));
+        }
+
+        if (!string.IsNullOrWhiteSpace(parsedTodo.Category))
+        {
+            tags.Add(IconCatalog.CreateSemanticTag($"#{parsedTodo.Category}", IconCatalog.PinnedColor, IconCatalog.PinnedBackground));
+        }
+
+        if (!string.IsNullOrWhiteSpace(parsedTodo.DueDisplayLabel))
+        {
+            tags.Add(IconCatalog.CreateSemanticTag(
+                parsedTodo.DueDisplayLabel,
+                IconCatalog.TodoAccent,
+                IconCatalog.StreamingBackground,
+                parsedTodo.RemindAtUtc.HasValue ? IconCatalog.ReminderBell : IconCatalog.Calendar));
+        }
+
+        var quickSaveCmd = new AnonymousCommand(() =>
+        {
+            _services.Repository.SaveTodo(parsedTodo.ToTodoItem());
+            SetSearchNoUpdate(string.Empty);
+            _services.TaskManager.NotifyTodosChanged();
+            RaiseItemsChanged();
+        })
+        {
+            Name = "快速新建待办",
+            Icon = IconCatalog.TodoList,
+            Result = CommandResult.ShowToast(new ToastArgs
+            {
+                Message = $"已新建待办「{IconCatalog.FormatShortTitle(parsedTodo.Title, 18)}」",
+                Result = CommandResult.KeepOpen(),
+            }),
+        };
+
+        var editFormPage = new EditTodoFormPage(_services, existingTodo: null, initialDraft: parsedTodo);
+        var previewParts = new List<string>(3) { $"优先级：{TodoMetadata.GetPriorityDisplayName(parsedTodo.Priority)}" };
+        if (!string.IsNullOrWhiteSpace(parsedTodo.Category))
+        {
+            previewParts.Add($"分类：#{parsedTodo.Category}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(parsedTodo.DueDisplayLabel))
+        {
+            previewParts.Add(parsedTodo.RemindAtUtc.HasValue ? $"截止并提醒：{parsedTodo.DueDisplayLabel}" : $"截止：{parsedTodo.DueDisplayLabel}");
+        }
+
+        return
+        [
+            new ListItem(quickSaveCmd)
+            {
+                Section = "零延迟新建待办",
+                Title = $"新建待办：{IconCatalog.FormatShortTitle(parsedTodo.Title, 32)}",
+                Subtitle = $"{string.Join(" · ", previewParts)} · Enter 立即创建 · Ctrl+L 完整表单",
+                Icon = IconCatalog.TodoList,
+                Tags = [.. tags],
+                Details = new Details
+                {
+                    Title = parsedTodo.Title,
+                    Body = $"**解析结果**：{string.Join(" · ", previewParts)}\n\n按 `Enter` 立即本地入库（零 Token）；按 `Ctrl+L` 转入完整表单补充备注与提醒时间。",
+                    Size = ContentSize.Small,
+                },
+                MoreCommands =
+                [
+                    new CommandContextItem(editFormPage)
+                    {
+                        Title = "转入完整表单补充备注与提醒",
+                        Icon = IconCatalog.Edit,
+                        RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+                    },
+                    new CommandContextItem(todoPage)
+                    {
+                        Title = "打开 AI 待办清单",
+                        Icon = IconCatalog.TodoList,
+                    },
+                ],
+            },
+            new ListItem(todoPage)
+            {
+                Section = "AI 待办清单",
+                Title = "打开 AI 待办清单管理",
+                Subtitle = "按逾期 / 今日 / 进行中分组查看并让 AI 拆解待办",
+                Icon = IconCatalog.TodoList,
+            },
+        ];
     }
 
     private void RunDetectLocalOllama()

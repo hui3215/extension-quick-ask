@@ -45,5 +45,17 @@ public sealed record GlobalChatSettings
 
     public MermaidRenderMode MermaidRenderMode { get; init; } = MermaidRenderMode.LocalOnly;
 
+    public bool EnableLongTermMemory { get; init; } = true;
+
+    public int MemoryMaxInjectItems { get; init; } = 8;
+
+    public int MemoryMaxInjectChars { get; init; } = 1200;
+
+    public bool EnableTodoReminders { get; init; } = true;
+
+    public bool EnableTodoToolsInChat { get; init; } = true;
+
+    public bool ShowEstimatedCostInTokenStats { get; init; } = true;
+
     public static GlobalChatSettings Default { get; } = new();
 }

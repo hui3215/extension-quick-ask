@@ -19,6 +19,9 @@ internal sealed partial class AiChatDockManager : IDisposable
     private readonly SessionsListPage _sessionsListPage;
     private readonly ActiveTasksPage _activeTasksPage;
     private readonly ProviderConfigListPage _providerConfigPage;
+    private readonly TokenUsageStatsPage _tokenUsageStatsPage;
+    private readonly MemoriesListPage _memoriesListPage;
+    private readonly TodoListPage _todoListPage;
     private readonly ListItem _primaryStatusItem;
     private readonly ListItem _quickAskIconButton;
     private readonly WrappedDockItem _dockBand;
@@ -31,7 +34,10 @@ internal sealed partial class AiChatDockManager : IDisposable
         QuickAskPage quickAskFormPage,
         SessionsListPage sessionsListPage,
         ActiveTasksPage activeTasksPage,
-        ProviderConfigListPage providerConfigPage)
+        ProviderConfigListPage providerConfigPage,
+        TokenUsageStatsPage tokenUsageStatsPage,
+        MemoriesListPage memoriesListPage,
+        TodoListPage todoListPage)
     {
         _services = services;
         _quickAskLauncherPage = quickAskLauncherPage;
@@ -39,6 +45,9 @@ internal sealed partial class AiChatDockManager : IDisposable
         _sessionsListPage = sessionsListPage;
         _activeTasksPage = activeTasksPage;
         _providerConfigPage = providerConfigPage;
+        _tokenUsageStatsPage = tokenUsageStatsPage;
+        _memoriesListPage = memoriesListPage;
+        _todoListPage = todoListPage;
 
         _primaryStatusItem = new ListItem(_quickAskLauncherPage)
         {
@@ -234,6 +243,24 @@ internal sealed partial class AiChatDockManager : IDisposable
         {
             Title = "查看全部历史会话",
             Icon = IconCatalog.Sessions,
+        });
+
+        items.Add(new CommandContextItem(_todoListPage)
+        {
+            Title = "AI 待办清单 · Todo",
+            Icon = IconCatalog.TodoList,
+        });
+
+        items.Add(new CommandContextItem(_memoriesListPage)
+        {
+            Title = "AI 长期记忆库 · Memory",
+            Icon = IconCatalog.Memory,
+        });
+
+        items.Add(new CommandContextItem(_tokenUsageStatsPage)
+        {
+            Title = "AI Token 用量统计",
+            Icon = IconCatalog.TokenStats,
         });
 
         items.Add(new CommandContextItem(_providerConfigPage)

@@ -23,6 +23,15 @@ public sealed class AiModelInfo
     [JsonPropertyName("enabled")]
     public bool Enabled { get; set; } = true;
 
+    [JsonPropertyName("inputPricePerMillionUsd")]
+    public double? InputPricePerMillionUsd { get; set; }
+
+    [JsonPropertyName("outputPricePerMillionUsd")]
+    public double? OutputPricePerMillionUsd { get; set; }
+
+    [JsonPropertyName("cachedInputPricePerMillionUsd")]
+    public double? CachedInputPricePerMillionUsd { get; set; }
+
     public string FormatContextBadge()
     {
         if (ContextWindowTokens <= 0)

@@ -78,9 +78,11 @@ public class OpenAiCompatibleProvider : AiProviderBase
         }
 
         var endpoint = ResolveEndpoint(config.BaseUrl, out var isResponsesApi);
+        var allowUsageOpt = true;
+        var allowTools = request.Tools is { Count: > 0 };
         var jsonPayload = isResponsesApi
-            ? BuildResponsesPayload(request)
-            : BuildChatCompletionsPayload(request, includeUsageOption: true);
+            ? BuildResponsesPayload(request, includeTools: allowTools)
+            : BuildChatCompletionsPayload(request, includeUsageOption: allowUsageOpt, includeTools: allowTools);
 
         var client = CreateHttpClient(globalSettings, out var shouldDispose);
         try
@@ -91,24 +93,36 @@ public class OpenAiCompatibleProvider : AiProviderBase
             {
                 response = await SendOpenAiPostAsync(client, endpoint, jsonPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
 
-                // Auto-fallback for older OpenAI-compatible proxies that reject stream_options
-                if (!isResponsesApi && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                // Auto-fallback for older proxies / models that reject stream_options or tools
+                for (var attempt = 0; attempt < 2 && response.StatusCode == System.Net.HttpStatusCode.BadRequest; attempt++)
                 {
                     var errBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-                    if (errBody.Contains("stream_options", StringComparison.OrdinalIgnoreCase) ||
-                        errBody.Contains("include_usage", StringComparison.OrdinalIgnoreCase))
+                    if (!isResponsesApi && allowUsageOpt &&
+                        (errBody.Contains("stream_options", StringComparison.OrdinalIgnoreCase) ||
+                         errBody.Contains("include_usage", StringComparison.OrdinalIgnoreCase)))
                     {
                         response.Dispose();
-                        var fallbackPayload = BuildChatCompletionsPayload(request, includeUsageOption: false);
+                        allowUsageOpt = false;
+                        var fallbackPayload = BuildChatCompletionsPayload(request, includeUsageOption: false, includeTools: allowTools);
                         response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+                        continue;
                     }
-                    else
+
+                    if (allowTools && IsUnsupportedToolsError(errBody))
                     {
-                        var detail = ExtractServerErrorMessage(errBody);
-                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
                         response.Dispose();
-                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                        allowTools = false;
+                        var fallbackPayload = isResponsesApi
+                            ? BuildResponsesPayload(request, includeTools: false)
+                            : BuildChatCompletionsPayload(request, includeUsageOption: allowUsageOpt, includeTools: false);
+                        response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+                        continue;
                     }
+
+                    var detail = ExtractServerErrorMessage(errBody);
+                    var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
+                    response.Dispose();
+                    throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -142,6 +156,10 @@ public class OpenAiCompatibleProvider : AiProviderBase
                     yield break;
                 }
 
+                var pendingChatToolCalls = new SortedDictionary<int, ToolCallAccumulator>();
+                var pendingRespToolCalls = new Dictionary<string, ToolCallAccumulator>(StringComparer.Ordinal);
+                var respToolOrder = new List<string>();
+
                 await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
                 await foreach (var sse in SseStreamReader.ReadEventsAsync(stream, timeoutCts.Token).ConfigureAwait(false))
                 {
@@ -153,22 +171,38 @@ public class OpenAiCompatibleProvider : AiProviderBase
 
                     if (string.Equals(data, "[DONE]", StringComparison.Ordinal))
                     {
-                        yield break;
+                        break;
                     }
 
                     if (isResponsesApi)
                     {
-                        foreach (var chunk in ParseResponsesEvent(sse.EventType, data))
+                        foreach (var chunk in ParseResponsesEvent(sse.EventType, data, pendingRespToolCalls, respToolOrder))
                         {
                             yield return chunk;
                         }
                     }
                     else
                     {
-                        foreach (var chunk in ParseChatCompletionsEvent(data))
+                        foreach (var chunk in ParseChatCompletionsEvent(data, pendingChatToolCalls))
                         {
                             yield return chunk;
                         }
+                    }
+                }
+
+                foreach (var acc in pendingChatToolCalls.Values)
+                {
+                    if (!string.IsNullOrWhiteSpace(acc.Name))
+                    {
+                        yield return acc.ToChunk();
+                    }
+                }
+
+                foreach (var key in respToolOrder)
+                {
+                    if (pendingRespToolCalls.TryGetValue(key, out var acc) && !string.IsNullOrWhiteSpace(acc.Name))
+                    {
+                        yield return acc.ToChunk();
                     }
                 }
             }
@@ -403,10 +437,15 @@ public class OpenAiCompatibleProvider : AiProviderBase
         return null;
     }
 
-    private string BuildChatCompletionsPayload(AiChatRequest request, bool includeUsageOption = true)
+    private string BuildChatCompletionsPayload(AiChatRequest request, bool includeUsageOption = true, bool includeTools = true)
     {
         var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
-        if (!hasImages)
+        var hasTools = includeTools && request.Tools is { Count: > 0 };
+        var hasToolMessages = request.Messages.Any(m =>
+            m.ToolCalls is { Count: > 0 } ||
+            string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
+
+        if (!hasImages && !hasTools && !hasToolMessages)
         {
             var messages = new List<OpenAiMessageDto>();
             if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
@@ -458,6 +497,45 @@ public class OpenAiCompatibleProvider : AiProviderBase
 
         foreach (var msg in request.Messages)
         {
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase))
+            {
+                msgArray.Add((JsonNode)new JsonObject
+                {
+                    ["role"] = "tool",
+                    ["tool_call_id"] = msg.ToolCallId ?? string.Empty,
+                    ["content"] = msg.Content,
+                });
+                continue;
+            }
+
+            if (string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase) &&
+                msg.ToolCalls is { Count: > 0 })
+            {
+                var tcArr = new JsonArray();
+                foreach (var tc in msg.ToolCalls)
+                {
+                    tcArr.Add((JsonNode)new JsonObject
+                    {
+                        ["id"] = tc.CallId,
+                        ["type"] = "function",
+                        ["function"] = new JsonObject
+                        {
+                            ["name"] = tc.Name,
+                            ["arguments"] = string.IsNullOrWhiteSpace(tc.ArgumentsJson) ? "{}" : tc.ArgumentsJson,
+                        },
+                    });
+                }
+
+                var assistObj = new JsonObject
+                {
+                    ["role"] = "assistant",
+                    ["content"] = string.IsNullOrEmpty(msg.Content) ? null : msg.Content,
+                    ["tool_calls"] = tcArr,
+                };
+                msgArray.Add((JsonNode)assistObj);
+                continue;
+            }
+
             var imageAttachments = msg.Attachments?.Where(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)).ToList();
             if (imageAttachments is { Count: > 0 })
             {
@@ -496,28 +574,142 @@ public class OpenAiCompatibleProvider : AiProviderBase
         }
 
         root["messages"] = msgArray;
+
+        if (hasTools)
+        {
+            var toolsArr = new JsonArray();
+            foreach (var tool in request.Tools!)
+            {
+                toolsArr.Add((JsonNode)new JsonObject
+                {
+                    ["type"] = "function",
+                    ["function"] = new JsonObject
+                    {
+                        ["name"] = tool.Name,
+                        ["description"] = tool.Description,
+                        ["parameters"] = ParseSchemaOrDefault(tool.ParametersJsonSchema),
+                    },
+                });
+            }
+
+            root["tools"] = toolsArr;
+            root["tool_choice"] = "auto";
+        }
+
         return root.ToJsonString();
     }
 
-    private string BuildResponsesPayload(AiChatRequest request)
+    private string BuildResponsesPayload(AiChatRequest request, bool includeTools = true)
     {
-        var input = request.Messages
-            .Select(m => new OpenAiMessageDto { Role = m.Role, Content = m.Content })
-            .ToList();
+        var hasTools = includeTools && request.Tools is { Count: > 0 };
+        var hasToolMessages = request.Messages.Any(m =>
+            m.ToolCalls is { Count: > 0 } ||
+            string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
 
-        var dto = new OpenAiResponsesRequestDto
+        if (!hasTools && !hasToolMessages)
         {
-            Model = request.Model,
-            Instructions = string.IsNullOrWhiteSpace(request.SystemPrompt) ? null : request.SystemPrompt.Trim(),
-            Input = input,
-            Stream = true,
-            Temperature = SupportsTemperature(request.Model) ? Math.Clamp(request.Temperature, 0.0, 2.0) : null,
-        };
+            var input = request.Messages
+                .Select(m => new OpenAiMessageDto { Role = m.Role, Content = m.Content })
+                .ToList();
 
-        return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.OpenAiResponsesRequestDto);
+            var dto = new OpenAiResponsesRequestDto
+            {
+                Model = request.Model,
+                Instructions = string.IsNullOrWhiteSpace(request.SystemPrompt) ? null : request.SystemPrompt.Trim(),
+                Input = input,
+                Stream = true,
+                Temperature = SupportsTemperature(request.Model) ? Math.Clamp(request.Temperature, 0.0, 2.0) : null,
+            };
+
+            return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.OpenAiResponsesRequestDto);
+        }
+
+        var root = new JsonObject
+        {
+            ["model"] = request.Model,
+            ["stream"] = true,
+        };
+        if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
+        {
+            root["instructions"] = request.SystemPrompt.Trim();
+        }
+
+        if (SupportsTemperature(request.Model))
+        {
+            root["temperature"] = Math.Clamp(request.Temperature, 0.0, 2.0);
+        }
+
+        var inputArr = new JsonArray();
+        foreach (var msg in request.Messages)
+        {
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase))
+            {
+                inputArr.Add((JsonNode)new JsonObject
+                {
+                    ["type"] = "function_call_output",
+                    ["call_id"] = msg.ToolCallId ?? string.Empty,
+                    ["output"] = msg.Content,
+                });
+                continue;
+            }
+
+            if (string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase) &&
+                msg.ToolCalls is { Count: > 0 })
+            {
+                if (!string.IsNullOrWhiteSpace(msg.Content))
+                {
+                    inputArr.Add((JsonNode)new JsonObject
+                    {
+                        ["role"] = "assistant",
+                        ["content"] = msg.Content,
+                    });
+                }
+
+                foreach (var tc in msg.ToolCalls)
+                {
+                    inputArr.Add((JsonNode)new JsonObject
+                    {
+                        ["type"] = "function_call",
+                        ["call_id"] = tc.CallId,
+                        ["name"] = tc.Name,
+                        ["arguments"] = string.IsNullOrWhiteSpace(tc.ArgumentsJson) ? "{}" : tc.ArgumentsJson,
+                    });
+                }
+
+                continue;
+            }
+
+            inputArr.Add((JsonNode)new JsonObject
+            {
+                ["role"] = msg.Role,
+                ["content"] = msg.Content,
+            });
+        }
+
+        root["input"] = inputArr;
+        if (hasTools)
+        {
+            var toolsArr = new JsonArray();
+            foreach (var tool in request.Tools!)
+            {
+                toolsArr.Add((JsonNode)new JsonObject
+                {
+                    ["type"] = "function",
+                    ["name"] = tool.Name,
+                    ["description"] = tool.Description,
+                    ["parameters"] = ParseSchemaOrDefault(tool.ParametersJsonSchema),
+                });
+            }
+
+            root["tools"] = toolsArr;
+        }
+
+        return root.ToJsonString();
     }
 
-    private static IEnumerable<AiStreamChunk> ParseChatCompletionsEvent(string json)
+    private static IEnumerable<AiStreamChunk> ParseChatCompletionsEvent(
+        string json,
+        SortedDictionary<int, ToolCallAccumulator> pendingToolCalls)
     {
         JsonDocument doc;
         try
@@ -576,6 +768,48 @@ public class OpenAiCompatibleProvider : AiProviderBase
             {
                 yield return new AiStreamChunk(AiChunkKind.Content, contentText);
             }
+
+            if (container.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var tc in toolCalls.EnumerateArray())
+                {
+                    if (tc.ValueKind != JsonValueKind.Object)
+                    {
+                        continue;
+                    }
+
+                    var idx = tc.TryGetProperty("index", out var idxProp) && idxProp.TryGetInt32(out var parsedIdx)
+                        ? parsedIdx
+                        : pendingToolCalls.Count;
+                    if (!pendingToolCalls.TryGetValue(idx, out var acc))
+                    {
+                        acc = new ToolCallAccumulator();
+                        pendingToolCalls[idx] = acc;
+                    }
+
+                    if (TryGetNonEmptyString(tc, "id", out var idStr))
+                    {
+                        acc.CallId = idStr;
+                    }
+
+                    if (tc.TryGetProperty("function", out var fn) && fn.ValueKind == JsonValueKind.Object)
+                    {
+                        if (TryGetNonEmptyString(fn, "name", out var fnName))
+                        {
+                            acc.Name = fnName;
+                        }
+
+                        if (fn.TryGetProperty("arguments", out var fnArgs) && fnArgs.ValueKind == JsonValueKind.String)
+                        {
+                            var frag = fnArgs.GetString();
+                            if (!string.IsNullOrEmpty(frag))
+                            {
+                                acc.Arguments.Append(frag);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -630,6 +864,26 @@ public class OpenAiCompatibleProvider : AiProviderBase
                     foreach (var text in ExtractContentTexts(msg))
                     {
                         yield return new AiStreamChunk(AiChunkKind.Content, text);
+                    }
+
+                    if (msg.TryGetProperty("tool_calls", out var nonStreamTools) && nonStreamTools.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var tc in nonStreamTools.EnumerateArray())
+                        {
+                            if (tc.ValueKind != JsonValueKind.Object ||
+                                !tc.TryGetProperty("function", out var fn) ||
+                                fn.ValueKind != JsonValueKind.Object ||
+                                !TryGetNonEmptyString(fn, "name", out var fnName))
+                            {
+                                continue;
+                            }
+
+                            var callId = TryGetNonEmptyString(tc, "id", out var idVal) ? idVal : $"call_{Guid.NewGuid():N}";
+                            var argsJson = fn.TryGetProperty("arguments", out var aProp) && aProp.ValueKind == JsonValueKind.String
+                                ? (aProp.GetString() ?? "{}")
+                                : "{}";
+                            yield return new AiStreamChunk(AiChunkKind.ToolCall, string.Empty, ToolCallId: callId, ToolName: fnName, ToolArgumentsJson: argsJson);
+                        }
                     }
                 }
             }
@@ -690,7 +944,11 @@ public class OpenAiCompatibleProvider : AiProviderBase
         }
     }
 
-    private static IEnumerable<AiStreamChunk> ParseResponsesEvent(string? eventType, string json)
+    private static IEnumerable<AiStreamChunk> ParseResponsesEvent(
+        string? eventType,
+        string json,
+        Dictionary<string, ToolCallAccumulator> pendingToolCalls,
+        List<string> order)
     {
         JsonDocument doc;
         try
@@ -721,6 +979,52 @@ public class OpenAiCompatibleProvider : AiProviderBase
                      TryGetNonEmptyString(root, "delta", out var reasoningDelta))
             {
                 yield return new AiStreamChunk(AiChunkKind.Reasoning, reasoningDelta);
+            }
+            else if (string.Equals(type, "response.output_item.added", StringComparison.Ordinal) &&
+                     root.TryGetProperty("item", out var itemObj) &&
+                     itemObj.ValueKind == JsonValueKind.Object &&
+                     TryGetNonEmptyString(itemObj, "type", out var itemType) &&
+                     string.Equals(itemType, "function_call", StringComparison.Ordinal))
+            {
+                var key = TryGetNonEmptyString(itemObj, "id", out var itemId) ? itemId : $"resp_{order.Count}";
+                var acc = new ToolCallAccumulator
+                {
+                    CallId = TryGetNonEmptyString(itemObj, "call_id", out var cid) ? cid : key,
+                    Name = TryGetNonEmptyString(itemObj, "name", out var fnName) ? fnName : string.Empty,
+                };
+                if (TryGetNonEmptyString(itemObj, "arguments", out var initArgs))
+                {
+                    acc.Arguments.Append(initArgs);
+                }
+
+                if (!pendingToolCalls.ContainsKey(key))
+                {
+                    order.Add(key);
+                }
+
+                pendingToolCalls[key] = acc;
+            }
+            else if (string.Equals(type, "response.function_call_arguments.delta", StringComparison.Ordinal) &&
+                     TryGetNonEmptyString(root, "delta", out var argDelta))
+            {
+                var key = TryGetNonEmptyString(root, "item_id", out var itemId) ? itemId : (order.Count > 0 ? order[^1] : "default");
+                if (!pendingToolCalls.TryGetValue(key, out var acc))
+                {
+                    acc = new ToolCallAccumulator { CallId = key };
+                    pendingToolCalls[key] = acc;
+                    order.Add(key);
+                }
+
+                acc.Arguments.Append(argDelta);
+            }
+            else if (string.Equals(type, "response.function_call_arguments.done", StringComparison.Ordinal) &&
+                     TryGetNonEmptyString(root, "arguments", out var fullArgs))
+            {
+                var key = TryGetNonEmptyString(root, "item_id", out var itemId) ? itemId : (order.Count > 0 ? order[^1] : "default");
+                if (pendingToolCalls.TryGetValue(key, out var acc) && acc.Arguments.Length == 0)
+                {
+                    acc.Arguments.Append(fullArgs);
+                }
             }
             else if (string.Equals(type, "response.completed", StringComparison.Ordinal) &&
                      root.TryGetProperty("response", out var respObj) &&
@@ -786,5 +1090,52 @@ public class OpenAiCompatibleProvider : AiProviderBase
 
         value = string.Empty;
         return false;
+    }
+
+    internal static bool IsUnsupportedToolsError(string? errorBody)
+    {
+        if (string.IsNullOrWhiteSpace(errorBody))
+        {
+            return false;
+        }
+
+        return errorBody.Contains("tool", StringComparison.OrdinalIgnoreCase) ||
+               errorBody.Contains("function", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static JsonNode ParseSchemaOrDefault(string? schemaJson)
+    {
+        if (!string.IsNullOrWhiteSpace(schemaJson))
+        {
+            try
+            {
+                var parsed = JsonNode.Parse(schemaJson);
+                if (parsed is not null)
+                {
+                    return parsed;
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() };
+    }
+
+    private sealed class ToolCallAccumulator
+    {
+        public string CallId { get; set; } = string.Empty;
+
+        public string Name { get; set; } = string.Empty;
+
+        public System.Text.StringBuilder Arguments { get; } = new();
+
+        public AiStreamChunk ToChunk() => new(
+            AiChunkKind.ToolCall,
+            string.Empty,
+            ToolCallId: string.IsNullOrWhiteSpace(CallId) ? $"call_{Guid.NewGuid():N}" : CallId,
+            ToolName: Name,
+            ToolArgumentsJson: Arguments.Length > 0 ? Arguments.ToString() : "{}");
     }
 }

@@ -43,6 +43,54 @@ internal static class NativeFilePicker
         return attachments;
     }
 
+    public static string? PickJsonFile(string dialogTitle = "选择要导入的 JSON 备份文件")
+    {
+        string? selectedPath = null;
+        var thread = new Thread(() =>
+        {
+            const int bufferChars = 4096;
+            var fileBuffer = Marshal.AllocHGlobal(bufferChars * 2);
+            try
+            {
+                Marshal.WriteInt16(fileBuffer, 0);
+                const string filter = "JSON 备份文件 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0";
+                var ofn = new OpenFileName
+                {
+                    lStructSize = Marshal.SizeOf<OpenFileName>(),
+                    hwndOwner = IntPtr.Zero,
+                    lpstrFilter = filter,
+                    nFilterIndex = 1,
+                    lpstrFile = fileBuffer,
+                    nMaxFile = bufferChars,
+                    lpstrTitle = dialogTitle,
+                    Flags = OfnExplorer | OfnFileMustExist | OfnNoChangeDir,
+                };
+
+                if (GetOpenFileNameW(ref ofn))
+                {
+                    var raw = Marshal.PtrToStringUni(fileBuffer);
+                    if (!string.IsNullOrWhiteSpace(raw) && File.Exists(raw))
+                    {
+                        selectedPath = raw;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore dialog errors
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(fileBuffer);
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.IsBackground = true;
+        thread.Start();
+        thread.Join();
+        return selectedPath;
+    }
+
     public static ChatAttachment? TryLoadAttachment(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))

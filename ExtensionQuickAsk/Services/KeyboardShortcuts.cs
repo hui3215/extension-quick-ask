@@ -72,6 +72,12 @@ internal static class KeyboardShortcuts
     public static KeyChord ToggleEnable { get; } =
         KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.D);
 
+    public static KeyChord ExtractMemory { get; } =
+        KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.M);
+
+    public static KeyChord ExtractTodo { get; } =
+        KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.L);
+
     public static KeyChord DeleteSession { get; } =
         KeyChordHelpers.FromModifiers(ctrl: true, vkey: VirtualKey.Delete);
 }

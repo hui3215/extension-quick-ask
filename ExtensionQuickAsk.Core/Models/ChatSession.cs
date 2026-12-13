@@ -43,6 +43,8 @@ public sealed class ChatSession
 
     public long ContextBoundaryId { get; set; }
 
+    public bool UseMemory { get; set; } = true;
+
     public long CreatedAtUtc { get; set; }
 
     public long UpdatedAtUtc { get; set; }

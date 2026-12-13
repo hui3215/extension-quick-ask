@@ -11,25 +11,43 @@ public enum AiChunkKind
     Content = 0,
     Reasoning = 1,
     Usage = 2,
+    ToolCall = 3,
 }
+
+public sealed record AiToolDefinition(
+    string Name,
+    string Description,
+    string ParametersJsonSchema);
+
+public sealed record AiToolCall(
+    string CallId,
+    string Name,
+    string ArgumentsJson);
 
 public readonly record struct AiStreamChunk(
     AiChunkKind Kind,
     string Text,
     int InputTokens = 0,
     int OutputTokens = 0,
-    int CachedTokens = 0);
+    int CachedTokens = 0,
+    string? ToolCallId = null,
+    string? ToolName = null,
+    string? ToolArgumentsJson = null);
 
 public sealed record AiChatMessage(
     string Role,
     string Content,
-    IReadOnlyList<ChatAttachment>? Attachments = null);
+    IReadOnlyList<ChatAttachment>? Attachments = null,
+    IReadOnlyList<AiToolCall>? ToolCalls = null,
+    string? ToolCallId = null,
+    string? ToolName = null);
 
 public sealed record AiChatRequest(
     string Model,
     string? SystemPrompt,
     IReadOnlyList<AiChatMessage> Messages,
-    double Temperature);
+    double Temperature,
+    IReadOnlyList<AiToolDefinition>? Tools = null);
 
 public sealed record ConnectionTestResult(
     bool Success,

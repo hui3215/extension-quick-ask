@@ -28,6 +28,54 @@ public sealed class SessionExportService
         return filePath;
     }
 
+    public string ExportTokenUsageMarkdown(TokenUsageReport report, bool showCost)
+    {
+        ArgumentNullException.ThrowIfNull(report);
+        Directory.CreateDirectory(_exportDirectory);
+        var stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+        var filePath = Path.Combine(_exportDirectory, $"TokenUsage_{stamp}.md");
+        var markdown = TokenUsageReportFormatter.BuildMarkdownReport(report, showCost);
+        File.WriteAllText(filePath, markdown, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        return filePath;
+    }
+
+    public string ExportTokenUsageDashboardMarkdown(
+        TokenUsageDashboardData dashboard,
+        TokenUsageReport report,
+        bool showCost)
+    {
+        ArgumentNullException.ThrowIfNull(dashboard);
+        ArgumentNullException.ThrowIfNull(report);
+        Directory.CreateDirectory(_exportDirectory);
+        var stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+        var filePath = Path.Combine(_exportDirectory, $"TokenUsage_{stamp}.md");
+        var markdown = TokenUsageReportFormatter.BuildDashboardMarkdownReport(dashboard, report, showCost);
+        File.WriteAllText(filePath, markdown, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        return filePath;
+    }
+
+    public string ExportTokenUsageCsv(IReadOnlyList<TokenUsageRecord> records)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        Directory.CreateDirectory(_exportDirectory);
+        var stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+        var filePath = Path.Combine(_exportDirectory, $"TokenUsage_{stamp}.csv");
+        var csv = TokenUsageReportFormatter.BuildCsvExport(records);
+        File.WriteAllText(filePath, csv, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        return filePath;
+    }
+
+    public string ExportMemoriesBackupJson(IReadOnlyList<UserMemory> memories)
+    {
+        ArgumentNullException.ThrowIfNull(memories);
+        Directory.CreateDirectory(_exportDirectory);
+        var stamp = DateTimeOffset.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+        var filePath = Path.Combine(_exportDirectory, $"Memories_{stamp}.json");
+        var json = MemoryRetrievalService.SerializeBackupJson(memories);
+        File.WriteAllText(filePath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        return filePath;
+    }
+
     private static string SanitizeFileName(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw))

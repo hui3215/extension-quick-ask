@@ -259,6 +259,9 @@ public sealed class ProviderConfig
                     SupportsVision = old.SupportsVision || incoming.SupportsVision,
                     SupportsReasoning = old.SupportsReasoning || incoming.SupportsReasoning,
                     Enabled = old.Enabled,
+                    InputPricePerMillionUsd = old.InputPricePerMillionUsd ?? incoming.InputPricePerMillionUsd,
+                    OutputPricePerMillionUsd = old.OutputPricePerMillionUsd ?? incoming.OutputPricePerMillionUsd,
+                    CachedInputPricePerMillionUsd = old.CachedInputPricePerMillionUsd ?? incoming.CachedInputPricePerMillionUsd,
                 });
             }
             else

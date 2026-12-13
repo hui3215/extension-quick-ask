@@ -12,6 +12,7 @@ public static class ChatMessageRole
 {
     public const string User = "user";
     public const string Assistant = "assistant";
+    public const string Tool = "tool";
     public const string SystemDivider = "system_divider";
     public const string ContextSummary = "context_summary";
 }

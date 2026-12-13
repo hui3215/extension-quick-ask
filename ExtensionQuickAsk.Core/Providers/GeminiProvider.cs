@@ -26,7 +26,8 @@ public sealed class GeminiProvider : AiProviderBase
         ValidateConfigBeforeRequest(config, apiKey);
 
         var endpoint = ResolveStreamEndpoint(config.BaseUrl, request.Model);
-        var jsonPayload = BuildGeminiPayload(request);
+        var allowTools = request.Tools is { Count: > 0 };
+        var jsonPayload = BuildGeminiPayload(request, includeTools: allowTools);
         var client = CreateHttpClient(globalSettings, out var shouldDispose);
         try
         {
@@ -34,23 +35,25 @@ public sealed class GeminiProvider : AiProviderBase
             HttpResponseMessage response;
             try
             {
-                response = await SendWithRetryAsync(
-                    client,
-                    () =>
+                response = await SendGeminiPostAsync(client, endpoint, jsonPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+                if (allowTools && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                {
+                    var errBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                    if (OpenAiCompatibleProvider.IsUnsupportedToolsError(errBody))
                     {
-                        var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
-                        {
-                            Content = CreateJsonContent(jsonPayload),
-                        };
-                        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-                        req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
-                        ApplyCustomHeaders(req, config);
-                        return req;
-                    },
-                    HttpCompletionOption.ResponseHeadersRead,
-                    timeoutCts.Token,
-                    maxRetries: 1,
-                    defaultRetryDelayMs: HttpClientFactory is null ? 1000 : 10).ConfigureAwait(false);
+                        response.Dispose();
+                        allowTools = false;
+                        var fallbackPayload = BuildGeminiPayload(request, includeTools: false);
+                        response = await SendGeminiPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var detail = ExtractServerErrorMessage(errBody);
+                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
+                        response.Dispose();
+                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                    }
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -215,10 +218,40 @@ public sealed class GeminiProvider : AiProviderBase
         return list.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    private static string BuildGeminiPayload(AiChatRequest request)
+    private Task<HttpResponseMessage> SendGeminiPostAsync(
+        HttpClient client,
+        string endpoint,
+        string jsonPayload,
+        string apiKey,
+        ProviderConfig config,
+        CancellationToken cancellationToken) =>
+        SendWithRetryAsync(
+            client,
+            () =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Content = CreateJsonContent(jsonPayload),
+                };
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey.Trim());
+                ApplyCustomHeaders(req, config);
+                return req;
+            },
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken,
+            maxRetries: 1,
+            defaultRetryDelayMs: HttpClientFactory is null ? 1000 : 10);
+
+    private static string BuildGeminiPayload(AiChatRequest request, bool includeTools = true)
     {
         var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
-        if (!hasImages)
+        var hasTools = includeTools && request.Tools is { Count: > 0 };
+        var hasToolMessages = request.Messages.Any(m =>
+            m.ToolCalls is { Count: > 0 } ||
+            string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
+
+        if (!hasImages && !hasTools && !hasToolMessages)
         {
             var contents = new List<GeminiContentDto>();
             foreach (var msg in request.Messages)
@@ -271,13 +304,57 @@ public sealed class GeminiProvider : AiProviderBase
         var contentsArr = new JsonArray();
         foreach (var msg in request.Messages)
         {
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase))
+            {
+                JsonNode responsePayload;
+                try
+                {
+                    responsePayload = JsonNode.Parse(msg.Content) is JsonObject parsedObj
+                        ? parsedObj
+                        : new JsonObject { ["result"] = msg.Content };
+                }
+                catch (JsonException)
+                {
+                    responsePayload = new JsonObject { ["result"] = msg.Content };
+                }
+
+                var fnRespPart = new JsonObject
+                {
+                    ["functionResponse"] = new JsonObject
+                    {
+                        ["name"] = string.IsNullOrWhiteSpace(msg.ToolName) ? "tool" : msg.ToolName,
+                        ["response"] = responsePayload,
+                    },
+                };
+
+                if (contentsArr.Count > 0 &&
+                    contentsArr[^1] is JsonObject prevUser &&
+                    string.Equals(prevUser["role"]?.ToString(), "user", StringComparison.Ordinal) &&
+                    prevUser["parts"] is JsonArray prevParts)
+                {
+                    prevParts.Add((JsonNode)fnRespPart);
+                }
+                else
+                {
+                    var parts = new JsonArray();
+                    parts.Add((JsonNode)fnRespPart);
+                    contentsArr.Add((JsonNode)new JsonObject
+                    {
+                        ["role"] = "user",
+                        ["parts"] = parts,
+                    });
+                }
+
+                continue;
+            }
+
             var role = string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase) ? "model" : "user";
-            var parts = new JsonArray();
+            var msgParts = new JsonArray();
             if (msg.Attachments is { Count: > 0 })
             {
                 foreach (var img in msg.Attachments.Where(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)))
                 {
-                    parts.Add((JsonNode)new JsonObject
+                    msgParts.Add((JsonNode)new JsonObject
                     {
                         ["inlineData"] = new JsonObject
                         {
@@ -288,15 +365,63 @@ public sealed class GeminiProvider : AiProviderBase
                 }
             }
 
-            parts.Add((JsonNode)new JsonObject { ["text"] = msg.Content });
+            if (!string.IsNullOrWhiteSpace(msg.Content) || msg.ToolCalls is not { Count: > 0 })
+            {
+                msgParts.Add((JsonNode)new JsonObject { ["text"] = msg.Content });
+            }
+
+            if (role == "model" && msg.ToolCalls is { Count: > 0 })
+            {
+                foreach (var tc in msg.ToolCalls)
+                {
+                    JsonNode argsNode;
+                    try
+                    {
+                        argsNode = JsonNode.Parse(tc.ArgumentsJson) is JsonObject obj ? obj : new JsonObject();
+                    }
+                    catch (JsonException)
+                    {
+                        argsNode = new JsonObject();
+                    }
+
+                    msgParts.Add((JsonNode)new JsonObject
+                    {
+                        ["functionCall"] = new JsonObject
+                        {
+                            ["name"] = tc.Name,
+                            ["args"] = argsNode,
+                        },
+                    });
+                }
+            }
+
             contentsArr.Add((JsonNode)new JsonObject
             {
                 ["role"] = role,
-                ["parts"] = parts,
+                ["parts"] = msgParts,
             });
         }
 
         root["contents"] = contentsArr;
+
+        if (hasTools)
+        {
+            var decls = new JsonArray();
+            foreach (var tool in request.Tools!)
+            {
+                decls.Add((JsonNode)new JsonObject
+                {
+                    ["name"] = tool.Name,
+                    ["description"] = tool.Description,
+                    ["parameters"] = OpenAiCompatibleProvider.ParseSchemaOrDefault(tool.ParametersJsonSchema),
+                });
+            }
+
+            var toolContainer = new JsonArray();
+            toolContainer.Add((JsonNode)new JsonObject { ["functionDeclarations"] = decls });
+            root["tools"] = toolContainer;
+        }
+
         return root.ToJsonString();
     }
 
@@ -373,6 +498,26 @@ public sealed class GeminiProvider : AiProviderBase
 
             foreach (var part in parts.EnumerateArray())
             {
+                if (part.TryGetProperty("functionCall", out var fcObj) &&
+                    fcObj.ValueKind == JsonValueKind.Object &&
+                    fcObj.TryGetProperty("name", out var fcName) &&
+                    fcName.ValueKind == JsonValueKind.String)
+                {
+                    var name = fcName.GetString() ?? string.Empty;
+                    var argsJson = fcObj.TryGetProperty("args", out var fcArgs) ? fcArgs.GetRawText() : "{}";
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        yield return new AiStreamChunk(
+                            AiChunkKind.ToolCall,
+                            string.Empty,
+                            ToolCallId: $"gemini_{Guid.NewGuid():N}",
+                            ToolName: name,
+                            ToolArgumentsJson: argsJson);
+                    }
+
+                    continue;
+                }
+
                 if (!part.TryGetProperty("text", out var textProp) || textProp.ValueKind != JsonValueKind.String)
                 {
                     continue;

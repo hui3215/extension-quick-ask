@@ -37,6 +37,122 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
         var templates = _services.Repository.GetAllPromptTemplates();
         var providers = _services.Repository.GetAllProviderConfigs();
         var parsed = QuickPromptParser.Parse(trimmed, templates, providers);
+
+        if (parsed.ActionKind == QuickActionKind.OpenMemories)
+        {
+            var counts = _services.Repository.GetMemorySummaryCounts();
+            Title = "打开 AI 长期记忆库 · Memory";
+            Subtitle = $"共 {counts.Total} 条记忆 · {counts.Enabled} 条已启用 · {counts.Pinned} 条常驻";
+            Icon = IconCatalog.Memory;
+            Command = new MemoriesListPage(_services);
+            MoreCommands = [];
+            return;
+        }
+
+        if (parsed.ActionKind == QuickActionKind.Remember)
+        {
+            var memContent = parsed.CleanPrompt;
+            var memTitle = UserMemory.DeriveShortTitle(memContent);
+            Title = $"记入长期记忆：{IconCatalog.FormatShortTitle(memContent, 30)}";
+            Subtitle = "Enter 零延迟本地落库（不耗 Token） · Ctrl+L 编辑分类与常驻置顶";
+            Icon = IconCatalog.Memory;
+            Command = new AnonymousCommand(() =>
+            {
+                _services.Repository.SaveMemory(new UserMemory
+                {
+                    Title = memTitle,
+                    Content = memContent,
+                    Category = MemoryCategories.Fact,
+                    IsEnabled = true,
+                    IsPinned = false,
+                });
+                _services.TaskManager.NotifyMemoriesChanged();
+            })
+            {
+                Name = "记入长期记忆",
+                Icon = IconCatalog.Memory,
+                Result = CommandResult.ShowToast(new ToastArgs
+                {
+                    Message = $"已记入长期记忆「{IconCatalog.FormatShortTitle(memTitle, 18)}」",
+                    Result = CommandResult.Dismiss(),
+                }),
+            };
+            MoreCommands =
+            [
+                new CommandContextItem(new EditMemoryFormPage(_services, existingMemory: null, initialDraftContent: memContent))
+                {
+                    Title = "在表单中完善分类、关键词与置顶",
+                    Icon = IconCatalog.Edit,
+                    RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+                },
+                new CommandContextItem(new MemoriesListPage(_services))
+                {
+                    Title = "打开 AI 长期记忆库",
+                    Icon = IconCatalog.Memory,
+                },
+            ];
+            return;
+        }
+
+        if (parsed.ActionKind == QuickActionKind.OpenTodos)
+        {
+            var counts = _services.Repository.GetTodoSummaryCounts();
+            Title = "打开 AI 待办清单 · Todo";
+            Subtitle = $"待完成 {counts.OpenCount} · 今日到期 {counts.DueTodayCount} · 逾期 {counts.OverdueCount}";
+            Icon = IconCatalog.TodoList;
+            Command = new TodoListPage(_services);
+            MoreCommands = [];
+            return;
+        }
+
+        if (parsed.ActionKind == QuickActionKind.AddTodo)
+        {
+            var parsedTodo = TodoQuickInputParser.Parse(parsed.CleanPrompt);
+            var previewParts = new List<string>(3) { TodoMetadata.GetPriorityDisplayName(parsedTodo.Priority) };
+            if (!string.IsNullOrWhiteSpace(parsedTodo.Category))
+            {
+                previewParts.Add($"#{parsedTodo.Category}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(parsedTodo.DueDisplayLabel))
+            {
+                previewParts.Add(parsedTodo.DueDisplayLabel);
+            }
+
+            Title = $"新建待办：{IconCatalog.FormatShortTitle(parsedTodo.Title, 30)}";
+            Subtitle = $"{string.Join(" · ", previewParts)} · Enter 立即入库 · Ctrl+L 完整表单";
+            Icon = IconCatalog.TodoList;
+            Command = new AnonymousCommand(() =>
+            {
+                _services.Repository.SaveTodo(parsedTodo.ToTodoItem());
+                _services.TaskManager.NotifyTodosChanged();
+            })
+            {
+                Name = "新建待办",
+                Icon = IconCatalog.TodoList,
+                Result = CommandResult.ShowToast(new ToastArgs
+                {
+                    Message = $"已新建待办「{IconCatalog.FormatShortTitle(parsedTodo.Title, 18)}」",
+                    Result = CommandResult.Dismiss(),
+                }),
+            };
+            MoreCommands =
+            [
+                new CommandContextItem(new EditTodoFormPage(_services, existingTodo: null, initialDraft: parsedTodo))
+                {
+                    Title = "在表单中完善备注与提醒时间",
+                    Icon = IconCatalog.Edit,
+                    RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+                },
+                new CommandContextItem(new TodoListPage(_services))
+                {
+                    Title = "打开 AI 待办清单",
+                    Icon = IconCatalog.TodoList,
+                },
+            ];
+            return;
+        }
+
         var actualPrompt = string.IsNullOrWhiteSpace(parsed.CleanPrompt) && !parsed.ForceAttachClipboard
             ? trimmed
             : parsed.CleanPrompt;

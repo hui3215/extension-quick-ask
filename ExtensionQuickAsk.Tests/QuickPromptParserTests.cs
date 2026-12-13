@@ -104,4 +104,32 @@ public sealed class QuickPromptParserTests
         Assert.Equal("/pr", overridden.PresetKey);
         Assert.Equal("本地检查", overridden.CleanPrompt);
     }
+
+    [Fact]
+    public void MemoryAndTodoSlashActions_AreParsedWithoutCallingLlm()
+    {
+        var rem1 = QuickPromptParser.Parse("/mem 我习惯用 .NET 10 与 Fluent 2");
+        Assert.Equal(QuickActionKind.Remember, rem1.ActionKind);
+        Assert.Equal("我习惯用 .NET 10 与 Fluent 2", rem1.CleanPrompt);
+        Assert.False(rem1.IsIncompleteTrigger);
+
+        var rem2 = QuickPromptParser.Parse("/remember 优先输出简洁中文");
+        Assert.Equal(QuickActionKind.Remember, rem2.ActionKind);
+        Assert.Equal("优先输出简洁中文", rem2.CleanPrompt);
+
+        var openMem = QuickPromptParser.Parse("/mem");
+        Assert.Equal(QuickActionKind.OpenMemories, openMem.ActionKind);
+        Assert.Equal(string.Empty, openMem.CleanPrompt);
+
+        var addTodo = QuickPromptParser.Parse("/todo 修复构建警告 !高 #工作 @明天 14:00");
+        Assert.Equal(QuickActionKind.AddTodo, addTodo.ActionKind);
+        Assert.Equal("修复构建警告 !高 #工作 @明天 14:00", addTodo.CleanPrompt);
+
+        var openTodo = QuickPromptParser.Parse("/todo");
+        Assert.Equal(QuickActionKind.OpenTodos, openTodo.ActionKind);
+        Assert.Equal(string.Empty, openTodo.CleanPrompt);
+
+        Assert.True(QuickPromptParser.Parse("/m").IsIncompleteTrigger);
+        Assert.True(QuickPromptParser.Parse("/to").IsIncompleteTrigger);
+    }
 }

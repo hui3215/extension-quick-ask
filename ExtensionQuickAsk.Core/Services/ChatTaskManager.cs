@@ -12,6 +12,7 @@ public sealed class ChatTaskManager : IDisposable
 {
     private const long CheckpointIntervalMs = 1500;
     private const long DockTickIntervalMs = 500;
+    private const int MaxToolRounds = 5;
 
     private readonly IChatRepository _repository;
     private readonly ISecretProtector _secretProtector;
@@ -21,6 +22,7 @@ public sealed class ChatTaskManager : IDisposable
     private readonly AttachmentStorageService? _attachmentStorage;
     private readonly ConcurrentDictionary<string, ActiveTaskEntry> _activeTasks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _lastViewedTimestamps = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, (int Count, int Chars)> _lastSessionMemoryHits = new(StringComparer.Ordinal);
     private volatile string? _currentlyViewingSessionId;
     private bool _disposed;
 
@@ -45,6 +47,12 @@ public sealed class ChatTaskManager : IDisposable
     public event Action<BackgroundNotificationInfo>? BackgroundNotificationRequested;
 
     public event Action? DockStateChanged;
+
+    public event Action? TokenUsageRecorded;
+
+    public event Action? MemoriesChanged;
+
+    public event Action? TodosChanged;
 
     public int RunningTaskCount => _activeTasks.Count;
 
@@ -153,7 +161,7 @@ public sealed class ChatTaskManager : IDisposable
             UpdatedAtUtc = now + 1,
         });
 
-        LaunchGenerationTask(session, assistantMsg, isContinuation: false, attachments);
+        LaunchGenerationTask(session, assistantMsg, isContinuation: false, usageSource: TokenUsageSources.Chat, attachments);
     }
 
     public bool ContinueGeneration(string sessionId)
@@ -180,7 +188,7 @@ public sealed class ChatTaskManager : IDisposable
             lastAssistant.ElapsedMs,
             now);
 
-        LaunchGenerationTask(session, lastAssistant, isContinuation: true);
+        LaunchGenerationTask(session, lastAssistant, isContinuation: true, usageSource: TokenUsageSources.Continuation);
         return true;
     }
 
@@ -222,7 +230,7 @@ public sealed class ChatTaskManager : IDisposable
             UpdatedAtUtc = now,
         });
 
-        LaunchGenerationTask(session, targetAssistant, isContinuation: false);
+        LaunchGenerationTask(session, targetAssistant, isContinuation: false, usageSource: TokenUsageSources.Regenerate);
         return true;
     }
 
@@ -299,7 +307,7 @@ public sealed class ChatTaskManager : IDisposable
             UpdatedAtUtc = now + 1,
         });
 
-        LaunchGenerationTask(session, targetAssistant, isContinuation: false, effectiveAttachments);
+        LaunchGenerationTask(session, targetAssistant, isContinuation: false, usageSource: TokenUsageSources.Regenerate, effectiveAttachments);
         return true;
     }
 
@@ -422,6 +430,311 @@ public sealed class ChatTaskManager : IDisposable
         NotifySessionUpdated(sessionId, session.Status, isContentDelta: false, requiresListRefresh: true);
     }
 
+    public void SetSessionUseMemory(string sessionId, bool useMemory)
+    {
+        var session = _repository.GetSession(sessionId);
+        if (session is null)
+        {
+            return;
+        }
+
+        _repository.SetSessionUseMemory(sessionId, useMemory);
+        if (!useMemory)
+        {
+            _lastSessionMemoryHits.TryRemove(sessionId, out _);
+        }
+
+        NotifySessionUpdated(sessionId, GetEffectiveStatus(sessionId), isContentDelta: false, requiresListRefresh: false);
+    }
+
+    public (int Count, int Chars) GetLastSessionMemoryHit(string sessionId) =>
+        _lastSessionMemoryHits.TryGetValue(sessionId, out var hit) ? hit : (0, 0);
+
+    public void NotifyMemoriesChanged() => MemoriesChanged?.Invoke();
+
+    public void NotifyTodosChanged() => TodosChanged?.Invoke();
+
+    public async Task<(bool Success, string Message, int AddedCount, int SkippedCount, bool UsedAi)> ExtractTodosFromSessionAsync(
+        string sessionId,
+        bool forceAi = false,
+        CancellationToken cancellationToken = default)
+    {
+        var session = _repository.GetSession(sessionId);
+        if (session is null)
+        {
+            return (false, "会话不存在。", 0, 0, false);
+        }
+
+        if (IsSessionRunning(sessionId))
+        {
+            return (false, "当前会话正在生成，请先停止生成再提取待办。", 0, 0, false);
+        }
+
+        var latestAssistant = _repository.GetLastMessage(sessionId, ChatMessageRole.Assistant);
+        if (!forceAi && latestAssistant is not null && !string.IsNullOrWhiteSpace(latestAssistant.Content))
+        {
+            var localExtracted = TodoExtractorService.ExtractChecklistFromMarkdown(
+                latestAssistant.Content,
+                session.Id,
+                latestAssistant.Id);
+            if (localExtracted.Count > 0)
+            {
+                var (addedLocal, skippedLocal) = _repository.ImportTodosDeduplicated(localExtracted);
+                if (addedLocal > 0)
+                {
+                    TodosChanged?.Invoke();
+                }
+
+                var localMsg = addedLocal > 0
+                    ? (skippedLocal > 0
+                        ? $"已本地零消耗提取 {addedLocal} 条待办（去重 {skippedLocal} 条）"
+                        : $"已本地零消耗提取 {addedLocal} 条待办")
+                    : $"检测到的 {skippedLocal} 条待办均已在清单中";
+                return (true, localMsg, addedLocal, skippedLocal, false);
+            }
+        }
+
+        var settings = _settingsAccessor();
+        var recent = _repository.GetRecentMessagesForDisplay(sessionId, Math.Max(4, settings.MaxRenderedTurns));
+        var validMsgs = recent.Where(m => m.Role is ChatMessageRole.User or ChatMessageRole.Assistant && !string.IsNullOrWhiteSpace(m.Content)).ToList();
+        if (validMsgs.Count == 0)
+        {
+            return (false, "当前会话暂无可提取的对话内容。", 0, 0, false);
+        }
+
+        var providerConfig = _repository.GetProviderConfig(session.ProviderId);
+        var apiKey = _secretProtector.Unprotect(providerConfig.EncryptedApiKey ?? string.Empty);
+        var provider = _providerFactory.GetProvider(providerConfig);
+
+        var transcript = new StringBuilder();
+        foreach (var m in validMsgs.TakeLast(8))
+        {
+            var label = string.Equals(m.Role, ChatMessageRole.User, StringComparison.Ordinal) ? "用户" : "助手";
+            var snippet = m.Content.Length <= 1500 ? m.Content : m.Content[..1500] + "…";
+            transcript.Append(label).Append('：').Append(snippet).Append("\n\n");
+        }
+
+        var todayText = DateTimeOffset.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        var extractRequest = new AiChatRequest(
+            Model: session.Model,
+            SystemPrompt: $"""
+                你是一名精准的行动项与待办（Todo）提取助手。今天日期是 {todayText}。
+                请从对话中提取具体、可执行的下一步待办事项。
+                严格要求：
+                1. 只输出合法的 JSON 数组，不要输出任何额外解释。
+                2. 每个元素包含字段：title（清晰动宾短语，不超过60字）、notes（可选简短上下文说明）、priority（low / medium / high / urgent 之一）、category（可选短标签如 工作/学习/代码，不带#）、due（可选截止日期 yyyy-MM-dd 或 yyyy-MM-dd HH:mm，无明确时间则留空字符串）。
+                3. 若无明确可执行行动项，返回空数组 []。最多提取 8 条。
+                """,
+            Messages: [new AiChatMessage(ChatMessageRole.User, $"请从以下对话中提取 Todo 待办事项：\n\n{transcript}")],
+            Temperature: 0.1);
+
+        var sb = new StringBuilder();
+        var sw = Stopwatch.StartNew();
+        var realInTok = 0;
+        var realOutTok = 0;
+        var realCacheTok = 0;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(45));
+
+        try
+        {
+            await foreach (var chunk in provider.StreamChatAsync(extractRequest, providerConfig, apiKey, settings, cts.Token).ConfigureAwait(false))
+            {
+                if (chunk.Kind == AiChunkKind.Usage)
+                {
+                    if (chunk.InputTokens > 0)
+                    {
+                        realInTok = chunk.InputTokens;
+                    }
+
+                    if (chunk.OutputTokens > 0)
+                    {
+                        realOutTok = chunk.OutputTokens;
+                    }
+
+                    if (chunk.CachedTokens > 0)
+                    {
+                        realCacheTok = chunk.CachedTokens;
+                    }
+
+                    continue;
+                }
+
+                if (chunk.Kind == AiChunkKind.Content && !string.IsNullOrEmpty(chunk.Text))
+                {
+                    sb.Append(chunk.Text);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, $"AI 提取待办失败：{ex.Message}", 0, 0, true);
+        }
+
+        sw.Stop();
+        var rawOutput = sb.ToString().Trim();
+        var promptChars = (extractRequest.SystemPrompt?.Length ?? 0) + extractRequest.Messages.Sum(m => m.Content.Length);
+        RecordUsageToLedger(
+            providerConfig,
+            session.Model,
+            session.Id,
+            session.Title,
+            latestAssistant?.Id,
+            TokenUsageSources.TodoExtract,
+            realInTok,
+            realOutTok,
+            realCacheTok,
+            promptChars,
+            rawOutput.Length,
+            sw.ElapsedMilliseconds);
+
+        var parsed = TodoExtractorService.ParseExtractedTodosJson(rawOutput, session.Id, latestAssistant?.Id);
+        if (parsed.Count == 0)
+        {
+            return (true, "未在当前对话中发现可执行的待办事项", 0, 0, true);
+        }
+
+        var (added, skipped) = _repository.ImportTodosDeduplicated(parsed);
+        if (added > 0)
+        {
+            TodosChanged?.Invoke();
+        }
+
+        var msg = added > 0
+            ? (skipped > 0
+                ? $"已 AI 智能提取 {added} 条待办（自动去重 {skipped} 条）"
+                : $"已 AI 智能提取 {added} 条待办并加入清单")
+            : $"提取的 {skipped} 条待办均已存在，未重复添加";
+        return (true, msg, added, skipped, true);
+    }
+
+    public async Task<(bool Success, string Message, int AddedCount, int SkippedCount)> ExtractMemoriesFromSessionAsync(
+        string sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        var session = _repository.GetSession(sessionId);
+        if (session is null)
+        {
+            return (false, "会话不存在。", 0, 0);
+        }
+
+        if (IsSessionRunning(sessionId))
+        {
+            return (false, "当前会话正在生成，请先停止生成再提炼记忆。", 0, 0);
+        }
+
+        var settings = _settingsAccessor();
+        var recent = _repository.GetRecentMessagesForDisplay(sessionId, Math.Max(6, settings.MaxRenderedTurns));
+        var validMsgs = recent.Where(m => m.Role is ChatMessageRole.User or ChatMessageRole.Assistant && !string.IsNullOrWhiteSpace(m.Content)).ToList();
+        if (validMsgs.Count == 0)
+        {
+            return (false, "当前会话暂无可提炼的对话内容。", 0, 0);
+        }
+
+        var providerConfig = _repository.GetProviderConfig(session.ProviderId);
+        var apiKey = _secretProtector.Unprotect(providerConfig.EncryptedApiKey ?? string.Empty);
+        var provider = _providerFactory.GetProvider(providerConfig);
+
+        var transcript = new StringBuilder();
+        foreach (var m in validMsgs.TakeLast(12))
+        {
+            var label = string.Equals(m.Role, ChatMessageRole.User, StringComparison.Ordinal) ? "用户" : "助手";
+            var snippet = m.Content.Length <= 1200 ? m.Content : m.Content[..1200] + "…";
+            transcript.Append(label).Append('：').Append(snippet).Append("\n\n");
+        }
+
+        var extractRequest = new AiChatRequest(
+            Model: session.Model,
+            SystemPrompt: """
+                你是一名精准的长期记忆提炼助手。请从用户对话中提炼值得跨会话长期记住的稳定信息（如个人偏好、背景、项目与技术栈、长期约束或关键事实）。
+                严格要求：
+                1. 只输出合法的 JSON 数组，不要输出任何额外说明或代码块以外的文字。
+                2. 每个元素包含字段：title（8~20字简短主题）、content（20~120字精炼事实/偏好）、category（仅限 preference / profile / project / rule / fact 之一）、keywords（逗号分隔的2~5个中英文检索关键词）。
+                3. 忽略一次性琐碎问答；若无值得长期记住的信息，返回空数组 []。最多提炼 5 条。
+                """,
+            Messages: [new AiChatMessage(ChatMessageRole.User, $"请从以下对话中提炼长期记忆：\n\n{transcript}")],
+            Temperature: 0.1);
+
+        var sb = new StringBuilder();
+        var sw = Stopwatch.StartNew();
+        var realInTok = 0;
+        var realOutTok = 0;
+        var realCacheTok = 0;
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(45));
+
+        try
+        {
+            await foreach (var chunk in provider.StreamChatAsync(extractRequest, providerConfig, apiKey, settings, cts.Token).ConfigureAwait(false))
+            {
+                if (chunk.Kind == AiChunkKind.Usage)
+                {
+                    if (chunk.InputTokens > 0)
+                    {
+                        realInTok = chunk.InputTokens;
+                    }
+
+                    if (chunk.OutputTokens > 0)
+                    {
+                        realOutTok = chunk.OutputTokens;
+                    }
+
+                    if (chunk.CachedTokens > 0)
+                    {
+                        realCacheTok = chunk.CachedTokens;
+                    }
+
+                    continue;
+                }
+
+                if (chunk.Kind == AiChunkKind.Content && !string.IsNullOrEmpty(chunk.Text))
+                {
+                    sb.Append(chunk.Text);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            return (false, $"提炼记忆失败：{ex.Message}", 0, 0);
+        }
+
+        sw.Stop();
+        var rawOutput = sb.ToString().Trim();
+        var promptChars = (extractRequest.SystemPrompt?.Length ?? 0) + extractRequest.Messages.Sum(m => m.Content.Length);
+        RecordUsageToLedger(
+            providerConfig,
+            session.Model,
+            session.Id,
+            session.Title,
+            messageId: null,
+            TokenUsageSources.MemoryExtract,
+            realInTok,
+            realOutTok,
+            realCacheTok,
+            promptChars,
+            rawOutput.Length,
+            sw.ElapsedMilliseconds);
+
+        var parsed = MemoryRetrievalService.ParseExtractedMemoriesJson(rawOutput, session.Id);
+        if (parsed.Count == 0)
+        {
+            return (true, "本次对话未发现需要长期记忆的新信息", 0, 0);
+        }
+
+        var (added, skipped) = _repository.ImportMemories(parsed);
+        if (added > 0)
+        {
+            MemoriesChanged?.Invoke();
+        }
+
+        var msg = added > 0
+            ? (skipped > 0
+                ? $"已提炼并保存 {added} 条长期记忆（自动去重 {skipped} 条）"
+                : $"已提炼并保存 {added} 条长期记忆")
+            : $"提炼的 {skipped} 条记忆均已存在，未重复保存";
+        return (true, msg, added, skipped);
+    }
+
     public void InsertContextResetDivider(string sessionId)
     {
         var session = _repository.GetSession(sessionId);
@@ -499,6 +812,10 @@ public sealed class ChatTaskManager : IDisposable
             Temperature: 0.2);
 
         var sb = new StringBuilder();
+        var sw = Stopwatch.StartNew();
+        var realInTok = 0;
+        var realOutTok = 0;
+        var realCacheTok = 0;
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(45));
 
@@ -506,6 +823,26 @@ public sealed class ChatTaskManager : IDisposable
         {
             await foreach (var chunk in provider.StreamChatAsync(summaryRequest, providerConfig, apiKey, settings, cts.Token).ConfigureAwait(false))
             {
+                if (chunk.Kind == AiChunkKind.Usage)
+                {
+                    if (chunk.InputTokens > 0)
+                    {
+                        realInTok = chunk.InputTokens;
+                    }
+
+                    if (chunk.OutputTokens > 0)
+                    {
+                        realOutTok = chunk.OutputTokens;
+                    }
+
+                    if (chunk.CachedTokens > 0)
+                    {
+                        realCacheTok = chunk.CachedTokens;
+                    }
+
+                    continue;
+                }
+
                 if (chunk.Kind == AiChunkKind.Content && !string.IsNullOrEmpty(chunk.Text))
                 {
                     sb.Append(chunk.Text);
@@ -517,11 +854,27 @@ public sealed class ChatTaskManager : IDisposable
             return (false, $"生成摘要失败：{ex.Message}");
         }
 
+        sw.Stop();
         var summaryText = sb.ToString().Trim();
         if (string.IsNullOrWhiteSpace(summaryText))
         {
             return (false, "模型未返回有效摘要内容。");
         }
+
+        var promptChars = (summaryRequest.SystemPrompt?.Length ?? 0) + summaryRequest.Messages.Sum(m => m.Content.Length);
+        RecordUsageToLedger(
+            providerConfig,
+            session.Model,
+            session.Id,
+            session.Title,
+            messageId: null,
+            TokenUsageSources.ContextSummary,
+            realInTok,
+            realOutTok,
+            realCacheTok,
+            promptChars,
+            summaryText.Length,
+            sw.ElapsedMilliseconds);
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var divider = _repository.AddMessage(new ChatMessage
@@ -668,6 +1021,7 @@ public sealed class ChatTaskManager : IDisposable
         ChatSession session,
         ChatMessage assistantMsg,
         bool isContinuation,
+        string usageSource,
         IReadOnlyList<ChatAttachment>? attachments = null)
     {
         var entry = new ActiveTaskEntry(
@@ -682,13 +1036,14 @@ public sealed class ChatTaskManager : IDisposable
         _repository.UpdateSessionState(session.Id, SessionRunStatus.Pending, null, 0, now);
         NotifySessionUpdated(session.Id, SessionRunStatus.Pending, isContentDelta: false, requiresListRefresh: true);
 
-        entry.RunningTask = Task.Run(() => RunStreamingLoopAsync(session.Id, assistantMsg, isContinuation, entry, attachments));
+        entry.RunningTask = Task.Run(() => RunStreamingLoopAsync(session.Id, assistantMsg, isContinuation, usageSource, entry, attachments));
     }
 
     private async Task RunStreamingLoopAsync(
         string sessionId,
         ChatMessage assistantMsg,
         bool isContinuation,
+        string usageSource,
         ActiveTaskEntry entry,
         IReadOnlyList<ChatAttachment>? attachments)
     {
@@ -698,6 +1053,14 @@ public sealed class ChatTaskManager : IDisposable
         var settings = _settingsAccessor();
         var throttleMs = Math.Clamp(settings.StreamThrottleMs, 50, 300);
         long lastUiEmitMs = 0;
+        ProviderConfig? resolvedProviderConfig = null;
+        ChatSession? resolvedSession = null;
+        var currentRoundPromptChars = 0;
+        var currentRoundDeltaOutputChars = 0;
+        var currentRoundRealIn = 0;
+        var currentRoundRealOut = 0;
+        var currentRoundRealCache = 0;
+        long currentRoundStartMs = 0;
 
         try
         {
@@ -707,7 +1070,9 @@ public sealed class ChatTaskManager : IDisposable
                 return;
             }
 
+            resolvedSession = freshSession;
             var providerConfig = _repository.GetProviderConfig(freshSession.ProviderId);
+            resolvedProviderConfig = providerConfig;
             if (!providerConfig.Enabled)
             {
                 throw new AiProviderException($"[{providerConfig.DisplayName}] 当前已被停用，请在「模型与 API 配置」中启用后再试。");
@@ -719,52 +1084,215 @@ public sealed class ChatTaskManager : IDisposable
                 ? AttachmentStorageService.LoadImageAttachments
                 : null;
 
-            var buildResult = isContinuation
-                ? ContextWindowBuilder.BuildContinuationRequest(freshSession, eligibleMessages, assistantMsg, settings, attachmentLoader: loader)
-                : ContextWindowBuilder.BuildRequest(freshSession, eligibleMessages, settings, excludeMessageId: assistantMsg.Id, latestUserAttachments: attachments, attachmentLoader: loader);
+            var memoryResult = MemoryRetrievalService.RetrieveForConversation(_repository, freshSession, eligibleMessages, settings);
+            _lastSessionMemoryHits[sessionId] = (memoryResult.SelectedMemories.Count, memoryResult.TotalChars);
+            if (memoryResult.SelectedMemories.Count > 0)
+            {
+                try
+                {
+                    _repository.RecordMemoriesUsed(
+                        [.. memoryResult.SelectedMemories.Select(m => m.Id)],
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    MemoriesChanged?.Invoke();
+                }
+                catch
+                {
+                    // Never block generation on hit-count bookkeeping
+                }
+            }
 
+            var buildResult = isContinuation
+                ? ContextWindowBuilder.BuildContinuationRequest(
+                    freshSession,
+                    eligibleMessages,
+                    assistantMsg,
+                    settings,
+                    attachmentLoader: loader,
+                    injectedMemoryBlock: memoryResult.FormattedPromptBlock,
+                    injectedMemoryCount: memoryResult.SelectedMemories.Count)
+                : ContextWindowBuilder.BuildRequest(
+                    freshSession,
+                    eligibleMessages,
+                    settings,
+                    excludeMessageId: assistantMsg.Id,
+                    latestUserAttachments: attachments,
+                    attachmentLoader: loader,
+                    injectedMemoryBlock: memoryResult.FormattedPromptBlock,
+                    injectedMemoryCount: memoryResult.SelectedMemories.Count);
+
+            var enableTodoTools = settings.EnableTodoToolsInChat;
+            var effectiveSystemPrompt = buildResult.Request.SystemPrompt;
+            if (enableTodoTools)
+            {
+                var toolHint = TodoAiToolExecutor.BuildToolSystemHint();
+                effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
+                    ? toolHint
+                    : $"{effectiveSystemPrompt}\n\n---\n\n{toolHint}";
+            }
+
+            var workingMessages = new List<AiChatMessage>(buildResult.Request.Messages);
             var provider = _providerFactory.GetProvider(providerConfig);
             entry.SetStatus(SessionRunStatus.Streaming);
             _repository.UpdateSessionState(sessionId, SessionRunStatus.Streaming, null, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: false, requiresListRefresh: true);
 
-            await foreach (var chunk in provider.StreamChatAsync(
-                buildResult.Request,
-                providerConfig,
-                apiKey,
-                settings,
-                entry.CancellationToken).ConfigureAwait(false))
+            for (var round = 0; round <= MaxToolRounds; round++)
             {
-                if (chunk.Kind == AiChunkKind.Usage)
+                var attachToolsThisRound = enableTodoTools && round < MaxToolRounds;
+                var roundRequest = buildResult.Request with
                 {
-                    entry.RecordUsage(chunk.InputTokens, chunk.OutputTokens, chunk.CachedTokens);
-                    continue;
+                    SystemPrompt = effectiveSystemPrompt,
+                    Messages = workingMessages,
+                    Tools = attachToolsThisRound ? TodoAiToolExecutor.ToolDefinitions : null,
+                };
+
+                currentRoundStartMs = sw.ElapsedMilliseconds;
+                currentRoundRealIn = 0;
+                currentRoundRealOut = 0;
+                currentRoundRealCache = 0;
+                currentRoundDeltaOutputChars = 0;
+                currentRoundPromptChars = (roundRequest.SystemPrompt?.Length ?? 0) +
+                                          roundRequest.Messages.Sum(m => m.Content.Length + (m.ToolCalls?.Sum(tc => tc.Name.Length + tc.ArgumentsJson.Length) ?? 0));
+
+                var roundContentBuilder = new StringBuilder();
+                var roundToolCalls = new List<AiToolCall>();
+
+                await foreach (var chunk in provider.StreamChatAsync(
+                    roundRequest,
+                    providerConfig,
+                    apiKey,
+                    settings,
+                    entry.CancellationToken).ConfigureAwait(false))
+                {
+                    if (chunk.Kind == AiChunkKind.Usage)
+                    {
+                        if (chunk.InputTokens > 0)
+                        {
+                            currentRoundRealIn = chunk.InputTokens;
+                        }
+
+                        if (chunk.OutputTokens > 0)
+                        {
+                            currentRoundRealOut = chunk.OutputTokens;
+                        }
+
+                        if (chunk.CachedTokens > 0)
+                        {
+                            currentRoundRealCache = chunk.CachedTokens;
+                        }
+
+                        entry.RecordUsage(chunk.InputTokens, chunk.OutputTokens, chunk.CachedTokens);
+                        continue;
+                    }
+
+                    if (chunk.Kind == AiChunkKind.ToolCall && !string.IsNullOrWhiteSpace(chunk.ToolName))
+                    {
+                        var tc = new AiToolCall(
+                            CallId: string.IsNullOrWhiteSpace(chunk.ToolCallId) ? $"call_{Guid.NewGuid():N}" : chunk.ToolCallId,
+                            Name: chunk.ToolName,
+                            ArgumentsJson: string.IsNullOrWhiteSpace(chunk.ToolArgumentsJson) ? "{}" : chunk.ToolArgumentsJson);
+                        roundToolCalls.Add(tc);
+                        currentRoundDeltaOutputChars += tc.Name.Length + tc.ArgumentsJson.Length;
+                        continue;
+                    }
+
+                    if (string.IsNullOrEmpty(chunk.Text))
+                    {
+                        continue;
+                    }
+
+                    if (chunk.Kind == AiChunkKind.Content)
+                    {
+                        roundContentBuilder.Append(chunk.Text);
+                    }
+
+                    currentRoundDeltaOutputChars += chunk.Text.Length;
+                    var elapsed = entry.AppendChunk(chunk, sw.ElapsedMilliseconds);
+
+                    if (elapsed - lastUiEmitMs >= throttleMs)
+                    {
+                        lastUiEmitMs = elapsed;
+                        NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
+                    }
+
+                    if (elapsed - lastDockTickMs >= DockTickIntervalMs)
+                    {
+                        lastDockTickMs = elapsed;
+                        DockStateChanged?.Invoke();
+                    }
+
+                    if (elapsed - lastCheckpointMs >= CheckpointIntervalMs)
+                    {
+                        lastCheckpointMs = elapsed;
+                        PersistProgress(entry, MessageStatus.Streaming, null);
+                    }
                 }
 
-                if (string.IsNullOrEmpty(chunk.Text))
+                // Record this LLM round to the independent token usage ledger
+                var roundElapsed = Math.Max(0, sw.ElapsedMilliseconds - currentRoundStartMs);
+                RecordUsageToLedger(
+                    providerConfig,
+                    freshSession.Model,
+                    freshSession.Id,
+                    freshSession.Title,
+                    assistantMsg.Id,
+                    usageSource,
+                    currentRoundRealIn,
+                    currentRoundRealOut,
+                    currentRoundRealCache,
+                    currentRoundPromptChars,
+                    currentRoundDeltaOutputChars,
+                    roundElapsed);
+
+                // Reset round trackers so a subsequent cancellation won't double-record this finished round
+                currentRoundRealIn = 0;
+                currentRoundRealOut = 0;
+                currentRoundRealCache = 0;
+                currentRoundDeltaOutputChars = 0;
+
+                if (roundToolCalls.Count == 0)
                 {
-                    continue;
+                    break;
                 }
 
-                var elapsed = entry.AppendChunk(chunk, sw.ElapsedMilliseconds);
+                entry.CancellationToken.ThrowIfCancellationRequested();
 
-                if (elapsed - lastUiEmitMs >= throttleMs)
+                workingMessages.Add(new AiChatMessage(
+                    ChatMessageRole.Assistant,
+                    roundContentBuilder.ToString(),
+                    ToolCalls: roundToolCalls));
+
+                var notesSb = new StringBuilder();
+                if (entry.CreateSnapshot().CurrentContent.Length > 0)
                 {
-                    lastUiEmitMs = elapsed;
-                    NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
+                    notesSb.Append("\n\n");
                 }
 
-                if (elapsed - lastDockTickMs >= DockTickIntervalMs)
+                var anyMutated = false;
+                foreach (var tc in roundToolCalls)
                 {
-                    lastDockTickMs = elapsed;
-                    DockStateChanged?.Invoke();
+                    var execResult = TodoAiToolExecutor.Execute(tc, _repository, freshSession.Id);
+                    if (execResult.MutatedTodos)
+                    {
+                        anyMutated = true;
+                    }
+
+                    notesSb.Append(execResult.DisplayNote).Append("\n\n");
+                    workingMessages.Add(new AiChatMessage(
+                        ChatMessageRole.Tool,
+                        execResult.ResultJson,
+                        ToolCallId: tc.CallId,
+                        ToolName: tc.Name));
                 }
 
-                if (elapsed - lastCheckpointMs >= CheckpointIntervalMs)
+                if (anyMutated)
                 {
-                    lastCheckpointMs = elapsed;
-                    PersistProgress(entry, MessageStatus.Streaming, null);
+                    TodosChanged?.Invoke();
                 }
+
+                entry.AppendChunk(new AiStreamChunk(AiChunkKind.Content, notesSb.ToString()), sw.ElapsedMilliseconds);
+                PersistProgress(entry, MessageStatus.Streaming, null);
+                NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
             }
 
             sw.Stop();
@@ -807,6 +1335,26 @@ public sealed class ChatTaskManager : IDisposable
 
             PersistProgress(entry, MessageStatus.Paused, null);
             _repository.UpdateSessionState(sessionId, SessionRunStatus.Paused, null, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+            if (resolvedProviderConfig is not null &&
+                resolvedSession is not null &&
+                (currentRoundDeltaOutputChars > 0 || currentRoundRealIn > 0 || currentRoundRealOut > 0))
+            {
+                RecordUsageToLedger(
+                    resolvedProviderConfig,
+                    resolvedSession.Model,
+                    resolvedSession.Id,
+                    resolvedSession.Title,
+                    assistantMsg.Id,
+                    usageSource,
+                    currentRoundRealIn,
+                    currentRoundRealOut,
+                    currentRoundRealCache,
+                    currentRoundPromptChars,
+                    currentRoundDeltaOutputChars,
+                    Math.Max(0, sw.ElapsedMilliseconds - currentRoundStartMs));
+            }
+
             RemoveActiveEntry(sessionId, entry);
             NotifySessionUpdated(sessionId, SessionRunStatus.Paused, isContentDelta: false, requiresListRefresh: true);
         }
@@ -925,6 +1473,69 @@ public sealed class ChatTaskManager : IDisposable
         return session.Status;
     }
 
+    private void RecordUsageToLedger(
+        ProviderConfig providerConfig,
+        string model,
+        string? sessionId,
+        string? sessionTitle,
+        long? messageId,
+        string usageSource,
+        int realInputTokens,
+        int realOutputTokens,
+        int realCachedTokens,
+        int fallbackInputChars,
+        int fallbackOutputChars,
+        long elapsedMs)
+    {
+        var hasRealInput = realInputTokens > 0;
+        var hasRealOutput = realOutputTokens > 0;
+        var effectiveInput = hasRealInput ? realInputTokens : ContextWindowBuilder.EstimateTokens(fallbackInputChars);
+        var effectiveOutput = hasRealOutput ? realOutputTokens : ContextWindowBuilder.EstimateTokens(fallbackOutputChars);
+        var effectiveCached = hasRealInput ? Math.Max(0, realCachedTokens) : 0;
+        var isEstimated = !hasRealInput || !hasRealOutput;
+
+        if (effectiveInput <= 0 && effectiveOutput <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var nowUtc = DateTimeOffset.UtcNow;
+            var estimatedCost = ModelPricingCatalog.EstimateCostUsd(
+                providerConfig,
+                model,
+                effectiveInput,
+                effectiveOutput,
+                effectiveCached);
+
+            _repository.RecordTokenUsage(new TokenUsageRecord
+            {
+                CreatedAtUtc = nowUtc.ToUnixTimeMilliseconds(),
+                LocalDate = nowUtc.ToLocalTime().ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                ProviderId = providerConfig.ProviderId,
+                ProviderDisplayName = providerConfig.DisplayName,
+                Model = model,
+                SessionId = sessionId,
+                SessionTitle = sessionTitle,
+                MessageId = messageId,
+                UsageSource = usageSource,
+                InputTokens = effectiveInput,
+                OutputTokens = effectiveOutput,
+                CachedTokens = effectiveCached,
+                TotalTokens = effectiveInput + effectiveOutput,
+                IsEstimated = isEstimated,
+                ElapsedMs = Math.Max(0, elapsedMs),
+                EstimatedCostUsd = estimatedCost,
+            });
+            TokenUsageRecorded?.Invoke();
+        }
+        catch
+        {
+            // Never disrupt user chat flow due to telemetry persistence errors
+        }
+    }
+
     private void NotifySessionUpdated(string sessionId, SessionRunStatus status, bool isContentDelta, bool requiresListRefresh)
     {
         SessionUpdated?.Invoke(new SessionUpdateInfo(sessionId, status, isContentDelta, requiresListRefresh));
@@ -991,6 +1602,7 @@ public sealed class ChatTaskManager : IDisposable
         private int _inputTokens;
         private int _outputTokens;
         private int _cachedTokens;
+        private int _deltaOutputChars;
         private volatile bool _userStopRequested;
 
         public ActiveTaskEntry(
@@ -1015,6 +1627,17 @@ public sealed class ChatTaskManager : IDisposable
         public CancellationToken CancellationToken => _cts.Token;
 
         public bool IsUserStopRequested => _userStopRequested;
+
+        public int DeltaOutputChars
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _deltaOutputChars;
+                }
+            }
+        }
 
         public Task RunningTask { get; set; } = Task.CompletedTask;
 
@@ -1068,6 +1691,7 @@ public sealed class ChatTaskManager : IDisposable
                     _content.Append(chunk.Text);
                 }
 
+                _deltaOutputChars += chunk.Text.Length;
                 _currentElapsedMs = _baseElapsedMs + deltaMs;
                 return _currentElapsedMs;
             }

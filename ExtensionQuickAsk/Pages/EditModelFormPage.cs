@@ -1,7 +1,9 @@
 using System;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json.Nodes;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -49,6 +51,9 @@ internal sealed partial class EditModelFormPage : ContentPage
             var visionVal = existing?.SupportsVision == true ? "true" : "false";
             var reasoningVal = existing?.SupportsReasoning == true ? "true" : "false";
             var enabledVal = existing is null || existing.Enabled ? "true" : "false";
+            var inputPriceVal = existing?.InputPricePerMillionUsd?.ToString("0.####", CultureInfo.InvariantCulture) ?? string.Empty;
+            var outputPriceVal = existing?.OutputPricePerMillionUsd?.ToString("0.####", CultureInfo.InvariantCulture) ?? string.Empty;
+            var cachedPriceVal = existing?.CachedInputPricePerMillionUsd?.ToString("0.####", CultureInfo.InvariantCulture) ?? string.Empty;
 
             TemplateJson = $$"""
                 {
@@ -95,6 +100,27 @@ internal sealed partial class EditModelFormPage : ContentPage
                             "valueOn": "true",
                             "valueOff": "false",
                             "value": "{{enabledVal}}"
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "inputPrice",
+                            "label": "输入参考单价（USD / 1M Tokens，可选）",
+                            "placeholder": "留空使用内置参考价，例如：0.40",
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(inputPriceVal)}}"
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "outputPrice",
+                            "label": "输出参考单价（USD / 1M Tokens，可选）",
+                            "placeholder": "留空使用内置参考价，例如：1.60",
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(outputPriceVal)}}"
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "cachedPrice",
+                            "label": "缓存读取参考单价（USD / 1M Tokens，可选）",
+                            "placeholder": "留空使用内置参考价，例如：0.10",
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(cachedPriceVal)}}"
                         }
                     ],
                     "actions": [
@@ -125,6 +151,9 @@ internal sealed partial class EditModelFormPage : ContentPage
             var vision = string.Equals(obj?["supportsVision"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
             var reasoning = string.Equals(obj?["supportsReasoning"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
             var enabled = !string.Equals(obj?["enabled"]?.ToString(), "false", StringComparison.OrdinalIgnoreCase);
+            var inputPrice = ModelPricingCatalog.ParseNullablePrice(obj?["inputPrice"]?.ToString());
+            var outputPrice = ModelPricingCatalog.ParseNullablePrice(obj?["outputPrice"]?.ToString());
+            var cachedPrice = ModelPricingCatalog.ParseNullablePrice(obj?["cachedPrice"]?.ToString());
 
             var cfg = _services.Repository.GetProviderConfig(_providerId);
             var models = cfg.GetEffectiveModels().ToList();
@@ -138,6 +167,9 @@ internal sealed partial class EditModelFormPage : ContentPage
                 SupportsVision = vision,
                 SupportsReasoning = reasoning,
                 Enabled = enabled,
+                InputPricePerMillionUsd = inputPrice,
+                OutputPricePerMillionUsd = outputPrice,
+                CachedInputPricePerMillionUsd = cachedPrice,
             };
 
             if (idx >= 0)

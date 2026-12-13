@@ -24,6 +24,12 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly ToggleSetting _hideAfterCopy;
     private readonly ToggleSetting _collapseReasoningWhenDone;
     private readonly ChoiceSetSetting _mermaidRenderMode;
+    private readonly ToggleSetting _enableLongTermMemory;
+    private readonly TextSetting _memoryMaxInjectItems;
+    private readonly TextSetting _memoryMaxInjectChars;
+    private readonly ToggleSetting _enableTodoReminders;
+    private readonly ToggleSetting _enableTodoToolsInChat;
+    private readonly ToggleSetting _showEstimatedCostInTokenStats;
 
     public GlobalSettingsManager()
     {
@@ -159,6 +165,48 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             Value = "localOnly",
         };
 
+        _enableLongTermMemory = new ToggleSetting(
+            Namespaced("enableLongTermMemory"),
+            "启用 AI 长期记忆（Memory）",
+            "在对话中自动召回常驻与相关的本地长期记忆并按预算注入上下文（零额外网络请求）",
+            true);
+
+        _memoryMaxInjectItems = new TextSetting(
+            Namespaced("memoryMaxInjectItems"),
+            "单次对话最大注入记忆条数",
+            "控制每次请求最多注入的长期记忆条目数（1 ~ 30，默认 8）",
+            "8")
+        {
+            Placeholder = "8",
+        };
+
+        _memoryMaxInjectChars = new TextSetting(
+            Namespaced("memoryMaxInjectChars"),
+            "单次对话最大注入记忆字符数",
+            "控制每次注入记忆的字符预算上限，防止挤占上下文窗口（200 ~ 6000，默认 1200）",
+            "1200")
+        {
+            Placeholder = "1200",
+        };
+
+        _enableTodoReminders = new ToggleSetting(
+            Namespaced("enableTodoReminders"),
+            "启用待办事项（Todo）到期桌面提醒",
+            "后台每分钟扫描设定了提醒时间的未完成待办，到期时弹出 Windows 原生通知（遵守静音策略）",
+            true);
+
+        _enableTodoToolsInChat = new ToggleSetting(
+            Namespaced("enableTodoToolsInChat"),
+            "在 AI 对话中启用 Todo 工具调用（Function Calling）",
+            "允许 AI 在自然对话中直接创建、完成、检索和更新本地待办事项（对不支持工具的模型自动降级）",
+            true);
+
+        _showEstimatedCostInTokenStats = new ToggleSetting(
+            Namespaced("showEstimatedCostInTokenStats"),
+            "在 Token 统计页显示参考费用估算",
+            "基于本地模型单价表计算参考 USD 费用（本地纯计算，不产生外部请求）",
+            true);
+
         Settings.Add(_defaultProvider);
         Settings.Add(_defaultSystemPrompt);
         Settings.Add(_temperature);
@@ -173,6 +221,12 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_hideAfterCopy);
         Settings.Add(_collapseReasoningWhenDone);
         Settings.Add(_mermaidRenderMode);
+        Settings.Add(_enableLongTermMemory);
+        Settings.Add(_memoryMaxInjectItems);
+        Settings.Add(_memoryMaxInjectChars);
+        Settings.Add(_enableTodoReminders);
+        Settings.Add(_enableTodoToolsInChat);
+        Settings.Add(_showEstimatedCostInTokenStats);
 
         LoadSettings();
         Settings.SettingsChanged += (_, _) =>
@@ -237,6 +291,14 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             _ => MermaidRenderMode.LocalOnly,
         };
 
+        var memoryMaxItems = int.TryParse(_memoryMaxInjectItems.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMemItems)
+            ? Math.Clamp(parsedMemItems, 1, 30)
+            : GlobalChatSettings.Default.MemoryMaxInjectItems;
+
+        var memoryMaxChars = int.TryParse(_memoryMaxInjectChars.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMemChars)
+            ? Math.Clamp(parsedMemChars, 200, 6000)
+            : GlobalChatSettings.Default.MemoryMaxInjectChars;
+
         return new GlobalChatSettings
         {
             DefaultProviderId = providerId,
@@ -253,6 +315,12 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             HideAfterCopy = _hideAfterCopy.Value,
             CollapseReasoningWhenDone = _collapseReasoningWhenDone.Value,
             MermaidRenderMode = mermaidMode,
+            EnableLongTermMemory = _enableLongTermMemory.Value,
+            MemoryMaxInjectItems = memoryMaxItems,
+            MemoryMaxInjectChars = memoryMaxChars,
+            EnableTodoReminders = _enableTodoReminders.Value,
+            EnableTodoToolsInChat = _enableTodoToolsInChat.Value,
+            ShowEstimatedCostInTokenStats = _showEstimatedCostInTokenStats.Value,
         };
     }
 

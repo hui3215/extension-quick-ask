@@ -164,6 +164,7 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
     private void StaMessageLoop()
     {
         _staThreadId = GetCurrentThreadId();
+        SynchronizationContext.SetSynchronizationContext(new StaSynchronizationContext(this));
         try
         {
             _hwnd = CreateHiddenHostWindow();
@@ -235,7 +236,11 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
             }
 
             _webView.NavigationCompleted += OnNavCompleted;
-            _webView.Navigate("https://quickask.local/render.html");
+            var renderHtmlPath = Path.Combine(_assetsDirectory, "render.html");
+            var versionTick = File.Exists(renderHtmlPath)
+                ? File.GetLastWriteTimeUtc(renderHtmlPath).Ticks
+                : DateTimeOffset.UtcNow.Ticks;
+            _webView.Navigate($"https://quickask.local/render.html?v={versionTick}");
 
             var ok = await navDone.Task;
             _readyTcs?.TrySetResult(ok);
@@ -296,6 +301,16 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
                 return;
             }
 
+            try
+            {
+                _controller.DefaultBackgroundColor = isDarkTheme
+                    ? Color.FromArgb(255, 32, 32, 32)
+                    : Color.FromArgb(255, 250, 250, 250);
+            }
+            catch
+            {
+            }
+
             _controller.Bounds = new Rectangle(0, 0, width, height);
             await Task.Delay(60);
 
@@ -319,6 +334,12 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
 
         _staWorkQueue.Enqueue(work);
         _ = PostThreadMessageW(_staThreadId, WmAppRunWork, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    private sealed class StaSynchronizationContext(WebView2MermaidRenderer owner) : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) =>
+            owner.PostToSta(() => d(state));
     }
 
     private IntPtr CreateHiddenHostWindow()

@@ -14,6 +14,13 @@ namespace ExtensionQuickAsk.Core.Serialization;
 [JsonSerializable(typeof(AiModelInfo))]
 [JsonSerializable(typeof(List<PersistedAttachmentMeta>))]
 [JsonSerializable(typeof(PersistedAttachmentMeta))]
+[JsonSerializable(typeof(UserMemory))]
+[JsonSerializable(typeof(List<UserMemory>))]
+[JsonSerializable(typeof(MemoryBackupPayload))]
+[JsonSerializable(typeof(ExtractedMemoryDto))]
+[JsonSerializable(typeof(List<ExtractedMemoryDto>))]
+[JsonSerializable(typeof(ExtractedTodoDto))]
+[JsonSerializable(typeof(List<ExtractedTodoDto>))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
 }

@@ -61,6 +61,18 @@ internal static class IconCatalog
     public static IconInfo CheckMark { get; } = new("\uE73E");       // CheckMark
     public static IconInfo ReasoningCapability { get; } = new("\uEA80"); // Lightbulb / Reasoning
     public static IconInfo TemplateSlash { get; } = new("\uE756");   // CommandPrompt / Slash
+    public static IconInfo TokenStats { get; } = new("\uE9D2");      // BarChart4 / Token usage stats
+    public static IconInfo Memory { get; } = new("\uE8F1");          // Library / Long-term memory
+    public static IconInfo TodoList { get; } = new("\uE9D5");        // Checklist / Todo list
+    public static IconInfo TodoUnchecked { get; } = new("\uE739");   // Checkbox
+    public static IconInfo TodoChecked { get; } = new("\uE73A");     // CheckboxComposite
+    public static IconInfo Calendar { get; } = new("\uE787");        // Calendar / Due date
+    public static IconInfo PriorityFlag { get; } = new("\uE7C1");    // Flag / Priority
+    public static IconInfo CategoryTag { get; } = new("\uE8EC");     // Tag / Category
+    public static IconInfo ReminderBell { get; } = new("\uEA8F");    // Ringer / Reminder
+    public static IconInfo Import { get; } = new("\uE8B5");          // Import
+    public static IconInfo AiSparkle { get; } = new("\uEA80");       // Lightbulb / AI Extract
+    public static IconInfo Clock { get; } = new("\uE823");           // Recent / Clock
 
     // Unified status icons (Segoe Fluent Icons)
     public static IconInfo StatusStreaming { get; } = new("\uE895"); // Sync / Generating
@@ -90,6 +102,11 @@ internal static class IconCatalog
     public static OptionalColor DeepSeekAccent { get; } = ColorHelpers.FromRgb(58, 114, 224);
     public static OptionalColor GeminiAccent { get; } = ColorHelpers.FromRgb(66, 133, 244);
     public static OptionalColor ZhipuAccent { get; } = ColorHelpers.FromRgb(94, 106, 210);
+
+    // Feature page accents (Fluent 2 harmonized)
+    public static OptionalColor TokenUsageAccent { get; } = ColorHelpers.FromRgb(0, 130, 114);
+    public static OptionalColor MemoryAccent { get; } = ColorHelpers.FromRgb(135, 100, 184);
+    public static OptionalColor TodoAccent { get; } = ColorHelpers.FromRgb(0, 120, 212);
 
     public static IconInfo GetProviderIcon(string? providerId)
     {
@@ -200,6 +217,31 @@ internal static class IconCatalog
         Foreground = MutedColor,
         Background = MutedBackground,
     };
+
+    public static Tag CreateSemanticTag(
+        string text,
+        OptionalColor foreground,
+        OptionalColor background,
+        IconInfo? icon = null,
+        string? toolTip = null)
+    {
+        var tag = new Tag(text)
+        {
+            Foreground = foreground,
+            Background = background,
+        };
+        if (icon is not null)
+        {
+            tag.Icon = icon;
+        }
+
+        if (!string.IsNullOrWhiteSpace(toolTip))
+        {
+            tag.ToolTip = toolTip;
+        }
+
+        return tag;
+    }
 
     public static Tag CreateModelTag(string? providerId, string? model)
     {

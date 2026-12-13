@@ -35,6 +35,7 @@
           fontFamily: "\"Segoe UI\", \"Microsoft YaHei UI\", sans-serif"
         });
         const stage = document.getElementById("stage");
+        stage.style.padding = "20px";
         stage.innerHTML = "";
         const id = "mmd_" + (++window.__renderSeq);
         const result = await mermaid.render(id, code);

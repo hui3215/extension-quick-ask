@@ -60,11 +60,26 @@
 - **类 highlight.js 语法高亮引擎**：内置 **29 种语言**语法定义与相关性打分自动语言检测，通过 Adaptive Card `RichTextBlock` 原生渲染彩色代码卡片，支持直接划选与单卡片一键复制；多代码块回复可通过 `Ctrl+Shift+B` 筛选预览并复制。
 - **本地离线 Mermaid 渲染**：内置无头 **WebView2 + 本地 `mermaid.min.js`** 渲染引擎，自适应 Windows 深色/浅色主题并缓存 PNG 结果；默认**仅本地离线渲染（零外发）**，不向任何公网服务上传图表源码。
 
-### 🧠 上下文管控、全文检索与归档
-- **Token 与窗口可视化**：实时展示当前有效轮数、真实/估算 Token（含 Input / Output / Cached Tokens）及模型上下文占用比例。
+### 🧠 长期记忆（Long-Term Memory）、上下文管控与全文检索
+- **纯本地长期记忆库（SQLite + FTS5）**：支持常驻置顶层与按需相关性层两级召回，严格受单次注入条数（默认 8 条）与字符预算（默认 1200 字）护栏管控，零额外网络延迟；支持单会话级开关、`/mem <内容>` 零消耗速记、`Ctrl+Shift+M` 会话内 AI 一键提炼去重以及 JSON 备份导入导出。
+- **Token 与窗口可视化**：实时展示当前有效轮数、真实/估算 Token（含 Input / Output / Cached Tokens）、记忆命中条数及模型上下文占用比例。
 - **上下文重置与智能摘要压缩**：支持插入**新上下文分割线**（`Ctrl+Shift+N`）或一键调用模型**智能压缩历史为前情摘要**（`Ctrl+Shift+U`），在保留完整本地记录的同时大幅节省 Token。
 - **SQLite WAL + FTS5 全文搜索**：毫秒级检索会话标题、模型与历史消息正文；长会话默认仅渲染最近 N 轮保障打开速度，支持倒序分页浏览全部历史与单轮精读。
 - **会话编辑与 Markdown 导出**：支持编辑上轮提问并重发（`Ctrl+E`）、重新生成（`Ctrl+R`）、置顶（`Ctrl+P`）、重命名/归档（`F2`），以及导出至 `文档\QuickAskExports\*.md` 或一键复制整段对话 Markdown。
+
+### ✅ AI 赋能 Todo 待办与原生对话工具调用
+- **自然对话直接操控 Todo（全协议 Tool Calling）**：原生接入 OpenAI Chat Completions / Responses API、Anthropic Claude 与 Google Gemini 的 Function Calling 能力，在任意 AI 对话中直接说“明天下午两点建个开会的高优待办”“查一下我今天的待办”“把评审架构那个待办标成完成”即可由 AI 自动调用 `create_todo` / `search_todos` / `complete_todo` / `update_todo` 执行真实本地操作（对不支持 tools 的旧模型自动降级，绝不中断对话）。
+- **自然行内极速录入**：在「AI 待办清单 · Todo」搜索框或任意提问入口通过 `/todo` 支持 `!高` / `!紧急` / `!p1~p3` 优先级、`#工作` 分类标签以及 `@今天` / `@明天 14:00` / `@yyyy-MM-dd` 截止与提醒解析，回车即入库并清空搜索框连续录入。
+- **AI 双向深度联动**：选中待办按 `Ctrl+Enter` 一键让 AI 结合备注与长期记忆拆解执行步骤；在任意 AI 会话中按 `Ctrl+Shift+L` 优先零消耗提取回复中的 `- [ ]` 待办清单（无显式列表时自动回退 AI 智能提取）；支持一键让 AI 规划今日待办优先级。
+- **本地到期桌面提醒**：内置轻量后台定时扫描，到期时弹出原生 Windows 桌面通知（遵守全局静音与通知策略）。
+
+### 📊 全插件可视化 Token 用量统计看板（自研轻量化 Canvas 图表控件）
+- **全插件独立持久化账本**：独立 `TokenUsageRecords` 账本聚焦整个插件维度，统一记录日常对话、工具调用、断点续传、重生成、摘要压缩、记忆提炼与待办提取的全部消耗；删会话绝不丢统计，无上游 Usage 时自动本地估算兜底并明确标注，首次升级自动幂等回填历史用量。
+- **自研零 WebView 类 ECharts Canvas 图表控件**（`ExtensionQuickAsk.Core/Charts/`）：基于 Windows 原生 2D Canvas 引擎零外部依赖构建，无需启动 Chromium/WebView2 进程，毫秒级同步绘制 2x 高分屏透明圆角图表（支持日历热力图、多模型三阶堆叠柱状图、平滑渐变面积折线图、横向排行条形图与环形饼图）。
+- **直达全宽可视化仪表盘**：选择独立顶层命令「AI Token 用量统计」（可 Pin 到 Dock）后**直接进入全宽可视化看板**，无列表页冗余跳转：
+  - **活跃度总览**：单行 5 列竖向分隔指标卡，实时汇总全插件「累计 Token 数」「峰值 Token 数」「累计使用时长」「当前连续天数」「最长连续天数」；
+  - **Token 活动热力图**：支持一键切换 `每日`（52 周 × 7 天蓝阶贡献热力图 + 1月~12月轴 + VisualMap 图例）、`每周`（52 周柱状热度图）与 `累计`（平滑单调样条渐变面积折线图）；
+  - **用量趋势与多模型分组对比**：支持 `近 7 日 / 近 30 日` 切换，展示「Cache 命中率」「Token 总数」「日均 Token」3 张同比涨跌卡片，以及带彩色矢量勾选图例与实时模型开关的**多模型三阶堆叠并列柱状图**（深色缓存 / 中色输入 / 浅色输出），并支持 `Ctrl+Shift+C` 一键复制 Markdown 报告与导出 `.md` / `.csv` 账单。
 
 ---
 
@@ -83,6 +98,8 @@
 | `/code` | **编写高质量代码** | 输出精简可运行实现、边界说明与最佳实践 |
 | `/explain` | **清晰拆解原理** | 由浅入深拆解概念、底层机制与常见误区 |
 | `/clip`（或 `clip`） | **结合剪贴板内容提问** | 自动附带当前剪贴板文本或截图一并发送 |
+| `/mem` / `/remember` | **长期记忆速记与直达** | 带正文回车零消耗本地入库，无参数回车直达「AI 长期记忆库」 |
+| `/todo` | **待办自然速记与直达** | 支持 `!高`/`!紧急`/`#分类`/`@明天 14:00` 零延迟入库，无参数回车直达「AI 待办清单」 |
 
 > [!NOTE]
 > 在 **「管理快捷提示词模板库」** 中，你可以随时新增 `/pr`、`/sql`、`/commit` 等自定义斜杠指令，并为其绑定专属 System Prompt、默认服务商/模型以及是否默认附带剪贴板。
@@ -139,9 +156,12 @@
 | `Ctrl + H` | 浏览全部历史消息（分页懒加载与关键词检索） |
 | `Ctrl + Shift + N` | 从此处开启新上下文（插入分割线，保留本地历史） |
 | `Ctrl + Shift + U` | 智能压缩历史对话为前情摘要并开启新上下文 |
+| `Ctrl + Shift + M` | 从当前对话 AI 提炼长期记忆（自动去重入库） |
+| `Ctrl + Shift + L` | 从当前对话提取 Todo（零消耗 `- [ ]` 优先，自动 AI 回退） |
 | `F2` | 重命名会话 / 归档临时快速提问 |
-| `Ctrl + P` | 置顶 / 取消置顶会话 |
-| `Ctrl + Delete` | 彻底删除当前会话（含二次确认） |
+| `Ctrl + P` | 置顶 / 取消置顶会话（在记忆库为常驻置顶，在待办页为轮换优先级） |
+| `Ctrl + D` | 记忆库启用/停用记忆；待办页切换「进行中 / 待办」状态 |
+| `Ctrl + Delete` | 彻底删除当前条目 / 会话 / 重置统计（均含二次确认） |
 
 ---
 
@@ -172,6 +192,12 @@
 | **复制回复/代码块后自动隐藏面板** | 开启 | 复制后自动隐藏面板回到原窗口 |
 | **推理模型完成后自动折叠思考链** | 开启 | 正文输出或完成后自动折叠思考过程 |
 | **Mermaid 图表渲染隐私策略** | `localOnly` | 支持仅本地离线 / 本地优先在线回退 / 仅在线 / 关闭 |
+| **启用 AI 长期记忆（Memory）** | 开启 | 自动按预算召回常驻与相关长期记忆注入会话上下文 |
+| **单次对话最大注入记忆条数** | `8` | 每次请求最多注入记忆条数（`1 ~ 30`） |
+| **单次对话最大注入记忆字符数** | `1200` | 每次注入记忆的字符预算上限（`200 ~ 6000`） |
+| **启用待办到期桌面提醒** | 开启 | 后台每分钟扫描到期提醒并弹出原生 Windows 通知 |
+| **在 AI 对话中启用 Todo 工具调用** | 开启 | 允许 AI 通过 Function Calling 在对话中创建、检索、更新与完成本地待办 |
+| **在 Token 统计页显示参考费用估算** | 开启 | 基于本地单价表计算参考 USD 费用（支持按模型自定义单价） |
 
 </details>
 
@@ -225,7 +251,7 @@ flowchart TB
 
     subgraph ExtGroup["ExtensionQuickAsk (UI & COM Host Layer)"]
         Provider["ExtensionQuickAskCommandsProvider<br/>TopLevel · Fallback · DockBand"]
-        Pages["Pages<br/>QuickAskLauncher · ChatSession · SessionsList<br/>ActiveTasks · ProviderConfig · PromptTemplates"]
+        Pages["Pages<br/>QuickAskLauncher · ChatSession · SessionsList<br/>MemoriesList · TodoList · TokenUsageStats<br/>ActiveTasks · ProviderConfig · PromptTemplates"]
         Dock["AiChatDockManager<br/>Dock 状态栏实时联动"]
         HostServices["Host Services<br/>WebView2MermaidRenderer · NativeFilePicker<br/>ClipboardInspection · DesktopNotification"]
     end

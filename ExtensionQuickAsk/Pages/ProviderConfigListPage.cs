@@ -247,6 +247,14 @@ internal sealed partial class ProviderConfigListPage : ListPage
             Icon = IconCatalog.SwitchModel,
         });
 
+        items.Add(new ListItem(new TokenUsageStatsPage(_services))
+        {
+            Section = "全局偏好",
+            Title = "AI Token 用量统计",
+            Subtitle = "直达可视化统计看板：活跃度热力图、缓存命中率与多模型每日趋势",
+            Icon = IconCatalog.TokenStats,
+        });
+
         items.Add(new ListItem(_services.SettingsManager.Settings.SettingsPage)
         {
             Section = "全局偏好",

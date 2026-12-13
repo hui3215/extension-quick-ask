@@ -24,9 +24,15 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
     private readonly ActiveTasksPage _activeTasksPage;
     private readonly ClearSessionPickerPage _clearSessionPickerPage;
     private readonly ProviderConfigListPage _providerConfigPage;
+    private readonly TokenUsageStatsPage _tokenUsageStatsPage;
+    private readonly MemoriesListPage _memoriesListPage;
+    private readonly TodoListPage _todoListPage;
     private readonly SwitchModelPage _switchDefaultModelPage;
     private readonly ClearAllSessionsCommand _clearAllCommand;
     private readonly CommandItem _continueRecentItem;
+    private readonly CommandItem _tokenUsageItem;
+    private readonly CommandItem _memoriesItem;
+    private readonly CommandItem _todoItem;
     private readonly QuickAskFallbackItem _fallbackAskItem;
     private readonly AiChatDockManager _dockManager;
     private readonly ICommandItem[] _topLevelCommands;
@@ -53,6 +59,9 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         _activeTasksPage = new ActiveTasksPage(_services);
         _clearSessionPickerPage = new ClearSessionPickerPage(_services);
         _providerConfigPage = new ProviderConfigListPage(_services);
+        _tokenUsageStatsPage = new TokenUsageStatsPage(_services, RefreshTokenUsageItem, subscribeLiveEvents: true);
+        _memoriesListPage = new MemoriesListPage(_services, RefreshMemoriesItem, subscribeLiveEvents: true);
+        _todoListPage = new TodoListPage(_services, RefreshTodoItem, subscribeLiveEvents: true);
         _switchDefaultModelPage = new SwitchModelPage(_services, sessionId: null);
         _fallbackAskItem = new QuickAskFallbackItem(_services);
 
@@ -62,7 +71,10 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
             _quickAskFormPage,
             _sessionsListPage,
             _activeTasksPage,
-            _providerConfigPage);
+            _providerConfigPage,
+            _tokenUsageStatsPage,
+            _memoriesListPage,
+            _todoListPage);
 
         _clearAllCommand = new ClearAllSessionsCommand(_services, () =>
         {
@@ -75,6 +87,27 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
             Title = "继续最近 AI 对话",
             Subtitle = "尚无历史会话，按 Enter 发起快速提问",
             Icon = IconCatalog.Sessions,
+        };
+
+        _tokenUsageItem = new CommandItem(_tokenUsageStatsPage)
+        {
+            Title = "AI Token 用量统计",
+            Subtitle = "今日 0 Tokens · 本月 0 Tokens",
+            Icon = IconCatalog.TokenStats,
+        };
+
+        _memoriesItem = new CommandItem(_memoriesListPage)
+        {
+            Title = "AI 长期记忆库 · Memory",
+            Subtitle = "暂无长期记忆 · 按 Enter 新建或用 /mem 速记",
+            Icon = IconCatalog.Memory,
+        };
+
+        _todoItem = new CommandItem(_todoListPage)
+        {
+            Title = "AI 待办清单 · Todo",
+            Subtitle = "待完成 0 · 今日到期 0 · 逾期 0",
+            Icon = IconCatalog.TodoList,
         };
 
         _topLevelCommands =
@@ -153,6 +186,9 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                 Subtitle = "实时扫读正在生成、未读新回复、已暂停或异常任务",
                 Icon = IconCatalog.ActiveTasks,
             },
+            _todoItem,
+            _memoriesItem,
+            _tokenUsageItem,
             new CommandItem(_providerConfigPage)
             {
                 Title = "AI 模型与 API 配置",
@@ -177,7 +213,13 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
 
         _fallbackCommands = [_fallbackAskItem];
         _services.TaskManager.SessionUpdated += OnSessionUpdated;
+        _services.TaskManager.TokenUsageRecorded += RefreshTokenUsageItem;
+        _services.TaskManager.MemoriesChanged += RefreshMemoriesItem;
+        _services.TaskManager.TodosChanged += RefreshTodoItem;
         RefreshContinueRecentItem();
+        RefreshTokenUsageItem();
+        RefreshMemoriesItem();
+        RefreshTodoItem();
     }
 
     public override ICommandItem[] TopLevelCommands() => _topLevelCommands;
@@ -278,12 +320,18 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             _disposed = true;
             _services.TaskManager.SessionUpdated -= OnSessionUpdated;
+            _services.TaskManager.TokenUsageRecorded -= RefreshTokenUsageItem;
+            _services.TaskManager.MemoriesChanged -= RefreshMemoriesItem;
+            _services.TaskManager.TodosChanged -= RefreshTodoItem;
             _dockManager.Dispose();
             _quickAskLauncherPage.Dispose();
             _quickAskFormPage.Dispose();
             _newSessionPage.Dispose();
             _sessionsListPage.Dispose();
             _activeTasksPage.Dispose();
+            _tokenUsageStatsPage.Dispose();
+            _memoriesListPage.Dispose();
+            _todoListPage.Dispose();
         }
 
         GC.SuppressFinalize(this);
@@ -295,6 +343,68 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         if (!_disposed && info.RequiresListRefresh)
         {
             RefreshContinueRecentItem();
+        }
+    }
+
+    private void RefreshTodoItem()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            var counts = _services.Repository.GetTodoSummaryCounts();
+            _todoItem.Subtitle = counts.OpenCount == 0 && counts.CompletedCount == 0
+                ? "暂无待办事项 · 支持 /todo 速记与 Ctrl+Enter AI 拆解"
+                : $"待完成 {counts.OpenCount} · 今日到期 {counts.DueTodayCount} · 逾期 {counts.OverdueCount}";
+        }
+        catch
+        {
+            _todoItem.Subtitle = "自然速记、AI 任务拆解与到期提醒";
+        }
+    }
+
+    private void RefreshMemoriesItem()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            var counts = _services.Repository.GetMemorySummaryCounts();
+            _memoriesItem.Subtitle = counts.Total == 0
+                ? "暂无长期记忆 · 支持 /mem 速记与会话内 Ctrl+Shift+M 提炼"
+                : $"共 {counts.Total} 条记忆 · {counts.Enabled} 条已启用 · {counts.Pinned} 条常驻";
+        }
+        catch
+        {
+            _memoriesItem.Subtitle = "管理偏好、项目与长期约束记忆（支持 FTS5 检索与备份）";
+        }
+    }
+
+    private void RefreshTokenUsageItem()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            var summary = _services.Repository.GetQuickTokenSummary();
+            var today = TokenUsageReportFormatter.FormatChineseTokens(summary.TodayTokens);
+            var month = TokenUsageReportFormatter.FormatChineseTokens(summary.MonthTokens);
+            _tokenUsageItem.Subtitle = summary.MonthRequests == 0
+                ? "暂无用量记录 · 查看活跃度热力图与多模型用量趋势"
+                : $"今日 {today} Tokens · 本月 {month} Tokens";
+        }
+        catch
+        {
+            _tokenUsageItem.Subtitle = "查看活跃度热力图、缓存命中率与多模型用量趋势";
         }
     }
 

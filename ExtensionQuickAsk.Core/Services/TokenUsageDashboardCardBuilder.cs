@@ -1,0 +1,491 @@
+using System.Buffers;
+using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using ExtensionQuickAsk.Core.Models;
+
+namespace ExtensionQuickAsk.Core.Services;
+
+public static class TokenUsageDashboardCardBuilder
+{
+    private static readonly JsonWriterOptions RelaxedWriterOptions = new()
+    {
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
+    public static string BuildActivityHeaderCardJson(
+        TokenActivityOverview overview,
+        TokenActivityMode activeMode)
+    {
+        ArgumentNullException.ThrowIfNull(overview);
+
+        var buffer = new ArrayBufferWriter<byte>(2048);
+        using (var w = new Utf8JsonWriter(buffer, RelaxedWriterOptions))
+        {
+            w.WriteStartObject();
+            w.WriteString("$schema", "http://adaptivecards.io/schemas/adaptive-card.json");
+            w.WriteString("type", "AdaptiveCard");
+            w.WriteString("version", "1.5");
+            w.WriteStartArray("body");
+
+            // Section 1 title: 活跃度
+            w.WriteStartObject();
+            w.WriteString("type", "TextBlock");
+            w.WriteString("text", "活跃度");
+            w.WriteString("size", "medium");
+            w.WriteString("weight", "bolder");
+            w.WriteBoolean("wrap", false);
+            w.WriteEndObject();
+
+            // 5-column KPI card with vertical dividers matching Screenshot 1
+            w.WriteStartObject();
+            w.WriteString("type", "Container");
+            w.WriteString("style", "emphasis");
+            w.WriteBoolean("roundedCorners", true);
+            w.WriteBoolean("showBorder", true);
+            w.WriteString("spacing", "small");
+            w.WriteStartArray("items");
+
+            w.WriteStartObject();
+            w.WriteString("type", "ColumnSet");
+            w.WriteStartArray("columns");
+
+            var peakLabel = !string.IsNullOrWhiteSpace(overview.PeakDayDate) && overview.PeakDayDate.Length >= 10
+                ? $"峰值 Token 数 ({FormatShortMonthDay(overview.PeakDayDate)})"
+                : "峰值 Token 数";
+
+            WriteActivityKpiColumn(
+                w,
+                TokenUsageReportFormatter.FormatChineseTokens(overview.TotalTokens, spaceBeforeUnit: true),
+                "累计 Token 数",
+                separator: false);
+            WriteActivityKpiColumn(
+                w,
+                TokenUsageReportFormatter.FormatChineseTokens(overview.PeakDayTokens, spaceBeforeUnit: true),
+                peakLabel,
+                separator: true);
+            WriteActivityKpiColumn(
+                w,
+                TokenUsageReportFormatter.FormatChineseDuration(overview.TotalElapsedMs),
+                "累计使用时长",
+                separator: true);
+            WriteActivityKpiColumn(
+                w,
+                string.Create(CultureInfo.InvariantCulture, $"{overview.CurrentStreakDays} 天"),
+                "当前连续天数",
+                separator: true);
+            WriteActivityKpiColumn(
+                w,
+                string.Create(CultureInfo.InvariantCulture, $"{overview.LongestStreakDays} 天"),
+                "最长连续天数",
+                separator: true);
+
+            w.WriteEndArray(); // columns
+            w.WriteEndObject(); // ColumnSet
+            w.WriteEndArray(); // Container.items
+            w.WriteEndObject(); // Container
+
+            // Section 2 header bar: "Token 活动" (left) + [每日] [每周] [累计] (right)
+            w.WriteStartObject();
+            w.WriteString("type", "ColumnSet");
+            w.WriteString("spacing", "medium");
+            w.WriteStartArray("columns");
+
+            w.WriteStartObject();
+            w.WriteString("type", "Column");
+            w.WriteString("width", "stretch");
+            w.WriteString("verticalContentAlignment", "center");
+            w.WriteStartArray("items");
+            w.WriteStartObject();
+            w.WriteString("type", "TextBlock");
+            w.WriteString("text", "Token 活动");
+            w.WriteString("size", "medium");
+            w.WriteString("weight", "bolder");
+            w.WriteBoolean("wrap", false);
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+
+            w.WriteStartObject();
+            w.WriteString("type", "Column");
+            w.WriteString("width", "auto");
+            w.WriteString("verticalContentAlignment", "center");
+            w.WriteStartArray("items");
+            w.WriteStartObject();
+            w.WriteString("type", "ActionSet");
+            w.WriteStartArray("actions");
+
+            WriteSubmitAction(w, "每日", activeMode == TokenActivityMode.Daily, "activityMode", "daily");
+            WriteSubmitAction(w, "每周", activeMode == TokenActivityMode.Weekly, "activityMode", "weekly");
+            WriteSubmitAction(w, "累计", activeMode == TokenActivityMode.Cumulative, "activityMode", "cumulative");
+
+            w.WriteEndArray(); // actions
+            w.WriteEndObject(); // ActionSet
+            w.WriteEndArray();
+            w.WriteEndObject();
+
+            w.WriteEndArray(); // columns
+            w.WriteEndObject(); // ColumnSet
+
+            w.WriteEndArray(); // body
+            w.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    public static string BuildTrendKpiCardJson(
+        TokenTrendWindow activeWindow,
+        TokenTrendKpiSnapshot kpi)
+    {
+        ArgumentNullException.ThrowIfNull(kpi);
+
+        var buffer = new ArrayBufferWriter<byte>(2048);
+        using (var w = new Utf8JsonWriter(buffer, RelaxedWriterOptions))
+        {
+            w.WriteStartObject();
+            w.WriteString("$schema", "http://adaptivecards.io/schemas/adaptive-card.json");
+            w.WriteString("type", "AdaptiveCard");
+            w.WriteString("version", "1.5");
+            w.WriteStartArray("body");
+
+            // Section 3 header bar: "用量趋势" (left) + [近 7 日] [近 30 日] (right)
+            w.WriteStartObject();
+            w.WriteString("type", "ColumnSet");
+            w.WriteStartArray("columns");
+
+            w.WriteStartObject();
+            w.WriteString("type", "Column");
+            w.WriteString("width", "stretch");
+            w.WriteString("verticalContentAlignment", "center");
+            w.WriteStartArray("items");
+            w.WriteStartObject();
+            w.WriteString("type", "TextBlock");
+            w.WriteString("text", "用量趋势");
+            w.WriteString("size", "medium");
+            w.WriteString("weight", "bolder");
+            w.WriteBoolean("wrap", false);
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+
+            w.WriteStartObject();
+            w.WriteString("type", "Column");
+            w.WriteString("width", "auto");
+            w.WriteString("verticalContentAlignment", "center");
+            w.WriteStartArray("items");
+            w.WriteStartObject();
+            w.WriteString("type", "ActionSet");
+            w.WriteStartArray("actions");
+
+            WriteSubmitAction(w, "近 7 日", activeWindow == TokenTrendWindow.Last7Days, "trendWindow", "7d");
+            WriteSubmitAction(w, "近 30 日", activeWindow == TokenTrendWindow.Last30Days, "trendWindow", "30d");
+
+            w.WriteEndArray(); // actions
+            w.WriteEndObject(); // ActionSet
+            w.WriteEndArray();
+            w.WriteEndObject();
+
+            w.WriteEndArray(); // columns
+            w.WriteEndObject(); // ColumnSet
+
+            // 3 equal-width rounded KPI cards with semantic green/red period-over-period delta
+            var cacheValue = string.Create(CultureInfo.InvariantCulture, $"{Math.Round(kpi.CacheHitRate * 100, 1):0.#}%");
+            var (cacheDeltaText, cacheDeltaDir) = TokenUsageReportFormatter.FormatDeltaPercent(
+                kpi.CacheHitRateDeltaPct,
+                kpi.HasPreviousPeriodData,
+                kpi.TotalTokens);
+
+            var totalValue = TokenUsageReportFormatter.FormatChineseTokens(kpi.TotalTokens);
+            var (totalDeltaText, totalDeltaDir) = TokenUsageReportFormatter.FormatDeltaPercent(
+                kpi.TotalTokensDeltaPct,
+                kpi.HasPreviousPeriodData,
+                kpi.TotalTokens);
+
+            var avgValue = TokenUsageReportFormatter.FormatChineseTokens(kpi.DailyAverageTokens);
+            var (avgDeltaText, avgDeltaDir) = TokenUsageReportFormatter.FormatDeltaPercent(
+                kpi.DailyAvgDeltaPct,
+                kpi.HasPreviousPeriodData,
+                kpi.DailyAverageTokens);
+
+            w.WriteStartObject();
+            w.WriteString("type", "ColumnSet");
+            w.WriteString("spacing", "small");
+            w.WriteStartArray("columns");
+
+            WriteTrendKpiCardColumn(w, cacheValue, "Cache 命中率", cacheDeltaText, cacheDeltaDir);
+            WriteTrendKpiCardColumn(w, totalValue, "Token 总数", totalDeltaText, totalDeltaDir);
+            WriteTrendKpiCardColumn(w, avgValue, "日均 Token", avgDeltaText, avgDeltaDir);
+
+            w.WriteEndArray(); // columns
+            w.WriteEndObject(); // ColumnSet
+
+            w.WriteEndArray(); // body
+            w.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    public static string BuildModelToggleCardJson(
+        IReadOnlyList<ModelTrendSeries> models,
+        IReadOnlySet<string>? excludedModels)
+    {
+        ArgumentNullException.ThrowIfNull(models);
+
+        var excluded = excludedModels ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var buffer = new ArrayBufferWriter<byte>(2048);
+        using (var w = new Utf8JsonWriter(buffer, RelaxedWriterOptions))
+        {
+            w.WriteStartObject();
+            w.WriteString("$schema", "http://adaptivecards.io/schemas/adaptive-card.json");
+            w.WriteString("type", "AdaptiveCard");
+            w.WriteString("version", "1.5");
+            w.WriteStartArray("body");
+
+            // Chunk into rows of 4 buttons so Adaptive Card never clips horizontally
+            const int perRow = 4;
+            var totalButtons = models.Count + (excluded.Count > 0 ? 1 : 0);
+            var rowCount = (totalButtons + perRow - 1) / perRow;
+
+            for (var r = 0; r < rowCount; r++)
+            {
+                w.WriteStartObject();
+                w.WriteString("type", "ActionSet");
+                w.WriteString("spacing", r == 0 ? "none" : "small");
+                w.WriteStartArray("actions");
+
+                var start = r * perRow;
+                var end = Math.Min(totalButtons, start + perRow);
+                for (var idx = start; idx < end; idx++)
+                {
+                    if (idx < models.Count)
+                    {
+                        var m = models[idx];
+                        var isChecked = !excluded.Contains(m.Model);
+                        var title = isChecked ? $"✓ {m.DisplayName}" : $"○ {m.DisplayName}";
+                        WriteSubmitAction(w, title, isChecked, "toggleModel", m.Model);
+                    }
+                    else
+                    {
+                        WriteSubmitAction(w, "全部显示", isActive: false, "selectAllModels", "all");
+                    }
+                }
+
+                w.WriteEndArray();
+                w.WriteEndObject();
+            }
+
+            w.WriteEndArray(); // body
+            w.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    public static string BuildEmptyStateCardJson()
+    {
+        var buffer = new ArrayBufferWriter<byte>(1536);
+        using (var w = new Utf8JsonWriter(buffer, RelaxedWriterOptions))
+        {
+            w.WriteStartObject();
+            w.WriteString("$schema", "http://adaptivecards.io/schemas/adaptive-card.json");
+            w.WriteString("type", "AdaptiveCard");
+            w.WriteString("version", "1.5");
+            w.WriteStartArray("body");
+
+            w.WriteStartObject();
+            w.WriteString("type", "TextBlock");
+            w.WriteString("text", "活跃度");
+            w.WriteString("size", "medium");
+            w.WriteString("weight", "bolder");
+            w.WriteEndObject();
+
+            w.WriteStartObject();
+            w.WriteString("type", "Container");
+            w.WriteString("style", "emphasis");
+            w.WriteBoolean("roundedCorners", true);
+            w.WriteBoolean("showBorder", true);
+            w.WriteString("spacing", "small");
+            w.WriteStartArray("items");
+            w.WriteStartObject();
+            w.WriteString("type", "ColumnSet");
+            w.WriteStartArray("columns");
+            WriteActivityKpiColumn(w, "0", "累计 Token 数", separator: false);
+            WriteActivityKpiColumn(w, "0", "峰值 Token 数", separator: true);
+            WriteActivityKpiColumn(w, "0 分钟", "累计使用时长", separator: true);
+            WriteActivityKpiColumn(w, "0 天", "当前连续天数", separator: true);
+            WriteActivityKpiColumn(w, "0 天", "最长连续天数", separator: true);
+            w.WriteEndArray();
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+
+            w.WriteStartObject();
+            w.WriteString("type", "Container");
+            w.WriteString("style", "emphasis");
+            w.WriteBoolean("roundedCorners", true);
+            w.WriteBoolean("showBorder", true);
+            w.WriteString("spacing", "medium");
+            w.WriteStartArray("items");
+            w.WriteStartObject();
+            w.WriteString("type", "TextBlock");
+            w.WriteString("text", "暂无全插件 Token 用量记录");
+            w.WriteString("size", "medium");
+            w.WriteString("weight", "bolder");
+            w.WriteEndObject();
+            w.WriteStartObject();
+            w.WriteString("type", "TextBlock");
+            w.WriteString("text", "发起对话、上下文压缩、记忆提炼或待办提取后，所有模型的 Token 消耗与缓存命中数据将自动按日归集到独立账本（删除历史会话不会丢失统计）。");
+            w.WriteBoolean("isSubtle", true);
+            w.WriteBoolean("wrap", true);
+            w.WriteString("spacing", "small");
+            w.WriteEndObject();
+            w.WriteEndArray();
+            w.WriteEndObject();
+
+            w.WriteEndArray(); // body
+            w.WriteEndObject();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    private static void WriteActivityKpiColumn(Utf8JsonWriter w, string value, string label, bool separator)
+    {
+        w.WriteStartObject();
+        w.WriteString("type", "Column");
+        w.WriteString("width", "stretch");
+        w.WriteString("verticalContentAlignment", "center");
+        if (separator)
+        {
+            w.WriteBoolean("separator", true);
+        }
+
+        w.WriteStartArray("items");
+
+        w.WriteStartObject();
+        w.WriteString("type", "TextBlock");
+        w.WriteString("text", value);
+        w.WriteString("size", "large");
+        w.WriteString("weight", "bolder");
+        w.WriteString("horizontalAlignment", "center");
+        w.WriteBoolean("wrap", false);
+        w.WriteEndObject();
+
+        w.WriteStartObject();
+        w.WriteString("type", "TextBlock");
+        w.WriteString("text", label);
+        w.WriteString("size", "small");
+        w.WriteBoolean("isSubtle", true);
+        w.WriteString("horizontalAlignment", "center");
+        w.WriteString("spacing", "small");
+        w.WriteBoolean("wrap", false);
+        w.WriteEndObject();
+
+        w.WriteEndArray();
+        w.WriteEndObject();
+    }
+
+    private static void WriteTrendKpiCardColumn(
+        Utf8JsonWriter w,
+        string mainValue,
+        string label,
+        string deltaText,
+        int deltaDirection)
+    {
+        w.WriteStartObject();
+        w.WriteString("type", "Column");
+        w.WriteString("width", "stretch");
+        w.WriteStartArray("items");
+
+        w.WriteStartObject();
+        w.WriteString("type", "Container");
+        w.WriteString("style", "emphasis");
+        w.WriteBoolean("roundedCorners", true);
+        w.WriteBoolean("showBorder", true);
+        w.WriteStartArray("items");
+
+        w.WriteStartObject();
+        w.WriteString("type", "TextBlock");
+        w.WriteString("text", mainValue);
+        w.WriteString("size", "large");
+        w.WriteString("weight", "bolder");
+        w.WriteBoolean("wrap", false);
+        w.WriteEndObject();
+
+        w.WriteStartObject();
+        w.WriteString("type", "RichTextBlock");
+        w.WriteString("spacing", "small");
+        w.WriteStartArray("inlines");
+
+        w.WriteStartObject();
+        w.WriteString("type", "TextRun");
+        w.WriteString("text", label + "  ");
+        w.WriteString("size", "small");
+        w.WriteBoolean("isSubtle", true);
+        w.WriteEndObject();
+
+        w.WriteStartObject();
+        w.WriteString("type", "TextRun");
+        w.WriteString("text", deltaText);
+        w.WriteString("size", "small");
+        w.WriteString("weight", "bolder");
+        if (deltaDirection > 0)
+        {
+            w.WriteString("color", "good");
+        }
+        else if (deltaDirection < 0)
+        {
+            w.WriteString("color", "attention");
+        }
+        else
+        {
+            w.WriteBoolean("isSubtle", true);
+        }
+
+        w.WriteEndObject();
+
+        w.WriteEndArray(); // inlines
+        w.WriteEndObject(); // RichTextBlock
+
+        w.WriteEndArray(); // Container.items
+        w.WriteEndObject(); // Container
+
+        w.WriteEndArray(); // Column.items
+        w.WriteEndObject(); // Column
+    }
+
+    private static void WriteSubmitAction(
+        Utf8JsonWriter w,
+        string title,
+        bool isActive,
+        string actionName,
+        string value)
+    {
+        w.WriteStartObject();
+        w.WriteString("type", "Action.Submit");
+        w.WriteString("title", title);
+        if (isActive)
+        {
+            w.WriteString("style", "positive");
+        }
+
+        w.WriteStartObject("data");
+        w.WriteString("action", actionName);
+        w.WriteString("value", value);
+        w.WriteEndObject();
+        w.WriteEndObject();
+    }
+
+    private static string FormatShortMonthDay(string yyyyMmDd)
+    {
+        if (DateOnly.TryParseExact(yyyyMmDd, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+        {
+            return string.Create(CultureInfo.InvariantCulture, $"{d.Month}/{d.Day}");
+        }
+
+        return yyyyMmDd;
+    }
+}

@@ -28,7 +28,8 @@ public sealed class AnthropicProvider : AiProviderBase
         ValidateConfigBeforeRequest(config, apiKey);
 
         var endpoint = ResolveMessagesEndpoint(config.BaseUrl);
-        var jsonPayload = BuildAnthropicPayload(request);
+        var allowTools = request.Tools is { Count: > 0 };
+        var jsonPayload = BuildAnthropicPayload(request, includeTools: allowTools);
         var client = CreateHttpClient(globalSettings, out var shouldDispose);
         try
         {
@@ -36,24 +37,25 @@ public sealed class AnthropicProvider : AiProviderBase
             HttpResponseMessage response;
             try
             {
-                response = await SendWithRetryAsync(
-                    client,
-                    () =>
+                response = await SendAnthropicPostAsync(client, endpoint, jsonPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+                if (allowTools && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                {
+                    var errBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+                    if (OpenAiCompatibleProvider.IsUnsupportedToolsError(errBody))
                     {
-                        var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
-                        {
-                            Content = CreateJsonContent(jsonPayload),
-                        };
-                        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
-                        req.Headers.TryAddWithoutValidation("x-api-key", apiKey.Trim());
-                        req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicApiVersion);
-                        ApplyCustomHeaders(req, config);
-                        return req;
-                    },
-                    HttpCompletionOption.ResponseHeadersRead,
-                    timeoutCts.Token,
-                    maxRetries: 1,
-                    defaultRetryDelayMs: HttpClientFactory is null ? 1000 : 10).ConfigureAwait(false);
+                        response.Dispose();
+                        allowTools = false;
+                        var fallbackPayload = BuildAnthropicPayload(request, includeTools: false);
+                        response = await SendAnthropicPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        var detail = ExtractServerErrorMessage(errBody);
+                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
+                        response.Dispose();
+                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                    }
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -82,6 +84,7 @@ public sealed class AnthropicProvider : AiProviderBase
                     yield break;
                 }
 
+                var pendingToolUses = new Dictionary<int, (string Id, string Name, System.Text.StringBuilder InputJson)>();
                 await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
                 await foreach (var sse in SseStreamReader.ReadEventsAsync(stream, timeoutCts.Token).ConfigureAwait(false))
                 {
@@ -91,14 +94,28 @@ public sealed class AnthropicProvider : AiProviderBase
                         continue;
                     }
 
-                    foreach (var chunk in ParseAnthropicEvent(sse.EventType, data))
+                    foreach (var chunk in ParseAnthropicEvent(sse.EventType, data, pendingToolUses))
                     {
                         yield return chunk;
                     }
 
                     if (string.Equals(sse.EventType, "message_stop", StringComparison.Ordinal))
                     {
-                        yield break;
+                        break;
+                    }
+                }
+
+                foreach (var kv in pendingToolUses.OrderBy(k => k.Key))
+                {
+                    var entry = kv.Value;
+                    if (!string.IsNullOrWhiteSpace(entry.Name))
+                    {
+                        yield return new AiStreamChunk(
+                            AiChunkKind.ToolCall,
+                            string.Empty,
+                            ToolCallId: string.IsNullOrWhiteSpace(entry.Id) ? $"toolu_{Guid.NewGuid():N}" : entry.Id,
+                            ToolName: entry.Name,
+                            ToolArgumentsJson: entry.InputJson.Length > 0 ? entry.InputJson.ToString() : "{}");
                     }
                 }
             }
@@ -174,10 +191,41 @@ public sealed class AnthropicProvider : AiProviderBase
         return $"{trimmed}/v1/models";
     }
 
-    private static string BuildAnthropicPayload(AiChatRequest request)
+    private Task<HttpResponseMessage> SendAnthropicPostAsync(
+        HttpClient client,
+        string endpoint,
+        string jsonPayload,
+        string apiKey,
+        ProviderConfig config,
+        CancellationToken cancellationToken) =>
+        SendWithRetryAsync(
+            client,
+            () =>
+            {
+                var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Content = CreateJsonContent(jsonPayload),
+                };
+                req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+                req.Headers.TryAddWithoutValidation("x-api-key", apiKey.Trim());
+                req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicApiVersion);
+                ApplyCustomHeaders(req, config);
+                return req;
+            },
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken,
+            maxRetries: 1,
+            defaultRetryDelayMs: HttpClientFactory is null ? 1000 : 10);
+
+    private static string BuildAnthropicPayload(AiChatRequest request, bool includeTools = true)
     {
         var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
-        if (!hasImages)
+        var hasTools = includeTools && request.Tools is { Count: > 0 };
+        var hasToolMessages = request.Messages.Any(m =>
+            m.ToolCalls is { Count: > 0 } ||
+            string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
+
+        if (!hasImages && !hasTools && !hasToolMessages)
         {
             var normalizedMessages = NormalizeAnthropicMessages(request.Messages);
             var dto = new AnthropicRequestDto
@@ -207,9 +255,69 @@ public sealed class AnthropicProvider : AiProviderBase
         var msgArray = new JsonArray();
         foreach (var msg in request.Messages)
         {
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase))
+            {
+                var toolResultBlock = new JsonObject
+                {
+                    ["type"] = "tool_result",
+                    ["tool_use_id"] = msg.ToolCallId ?? string.Empty,
+                    ["content"] = msg.Content,
+                };
+                if (msgArray.Count > 0 &&
+                    msgArray[^1] is JsonObject prevUser &&
+                    string.Equals(prevUser["role"]?.ToString(), "user", StringComparison.Ordinal) &&
+                    prevUser["content"] is JsonArray prevArr)
+                {
+                    prevArr.Add((JsonNode)toolResultBlock);
+                }
+                else
+                {
+                    var blocks = new JsonArray();
+                    blocks.Add((JsonNode)toolResultBlock);
+                    msgArray.Add((JsonNode)new JsonObject
+                    {
+                        ["role"] = "user",
+                        ["content"] = blocks,
+                    });
+                }
+
+                continue;
+            }
+
             var role = string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase) ? "assistant" : "user";
             if (msgArray.Count == 0 && role != "user")
             {
+                continue;
+            }
+
+            if (role == "assistant" && msg.ToolCalls is { Count: > 0 })
+            {
+                var blocks = new JsonArray();
+                if (!string.IsNullOrWhiteSpace(msg.Content))
+                {
+                    blocks.Add((JsonNode)new JsonObject
+                    {
+                        ["type"] = "text",
+                        ["text"] = msg.Content,
+                    });
+                }
+
+                foreach (var tc in msg.ToolCalls)
+                {
+                    blocks.Add((JsonNode)new JsonObject
+                    {
+                        ["type"] = "tool_use",
+                        ["id"] = tc.CallId,
+                        ["name"] = tc.Name,
+                        ["input"] = ParseJsonObjectOrEmpty(tc.ArgumentsJson),
+                    });
+                }
+
+                msgArray.Add((JsonNode)new JsonObject
+                {
+                    ["role"] = "assistant",
+                    ["content"] = blocks,
+                });
                 continue;
             }
 
@@ -254,6 +362,23 @@ public sealed class AnthropicProvider : AiProviderBase
         }
 
         root["messages"] = msgArray;
+
+        if (hasTools)
+        {
+            var toolsArr = new JsonArray();
+            foreach (var tool in request.Tools!)
+            {
+                toolsArr.Add((JsonNode)new JsonObject
+                {
+                    ["name"] = tool.Name,
+                    ["description"] = tool.Description,
+                    ["input_schema"] = OpenAiCompatibleProvider.ParseSchemaOrDefault(tool.ParametersJsonSchema),
+                });
+            }
+
+            root["tools"] = toolsArr;
+        }
+
         return root.ToJsonString();
     }
 
@@ -300,7 +425,10 @@ public sealed class AnthropicProvider : AiProviderBase
         return list;
     }
 
-    private static IEnumerable<AiStreamChunk> ParseAnthropicEvent(string? eventType, string json)
+    private static IEnumerable<AiStreamChunk> ParseAnthropicEvent(
+        string? eventType,
+        string json,
+        Dictionary<int, (string Id, string Name, System.Text.StringBuilder InputJson)> pendingToolUses)
     {
         JsonDocument doc;
         try
@@ -362,6 +490,18 @@ public sealed class AnthropicProvider : AiProviderBase
                 root.TryGetProperty("content_block", out var startBlock) &&
                 startBlock.ValueKind == JsonValueKind.Object)
             {
+                var blockType = startBlock.TryGetProperty("type", out var bt) && bt.ValueKind == JsonValueKind.String
+                    ? bt.GetString()
+                    : string.Empty;
+                if (string.Equals(blockType, "tool_use", StringComparison.Ordinal))
+                {
+                    var idx = root.TryGetProperty("index", out var iProp) && iProp.TryGetInt32(out var parsedIdx) ? parsedIdx : pendingToolUses.Count;
+                    var id = startBlock.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String ? (idProp.GetString() ?? string.Empty) : string.Empty;
+                    var name = startBlock.TryGetProperty("name", out var nProp) && nProp.ValueKind == JsonValueKind.String ? (nProp.GetString() ?? string.Empty) : string.Empty;
+                    pendingToolUses[idx] = (id, name, new System.Text.StringBuilder());
+                    yield break;
+                }
+
                 if (startBlock.TryGetProperty("thinking", out var startThink) &&
                     startThink.ValueKind == JsonValueKind.String &&
                     !string.IsNullOrEmpty(startThink.GetString()))
@@ -374,6 +514,22 @@ public sealed class AnthropicProvider : AiProviderBase
                     !string.IsNullOrEmpty(startText.GetString()))
                 {
                     yield return new AiStreamChunk(AiChunkKind.Content, startText.GetString()!);
+                }
+
+                yield break;
+            }
+
+            if (string.Equals(type, "content_block_stop", StringComparison.Ordinal))
+            {
+                var stopIdx = root.TryGetProperty("index", out var siProp) && siProp.TryGetInt32(out var sIdx) ? sIdx : -1;
+                if (stopIdx >= 0 && pendingToolUses.Remove(stopIdx, out var completedTool) && !string.IsNullOrWhiteSpace(completedTool.Name))
+                {
+                    yield return new AiStreamChunk(
+                        AiChunkKind.ToolCall,
+                        string.Empty,
+                        ToolCallId: string.IsNullOrWhiteSpace(completedTool.Id) ? $"toolu_{Guid.NewGuid():N}" : completedTool.Id,
+                        ToolName: completedTool.Name,
+                        ToolArgumentsJson: completedTool.InputJson.Length > 0 ? completedTool.InputJson.ToString() : "{}");
                 }
 
                 yield break;
@@ -393,7 +549,21 @@ public sealed class AnthropicProvider : AiProviderBase
                 ? dt.GetString()
                 : string.Empty;
 
-            if (string.Equals(deltaType, "thinking_delta", StringComparison.Ordinal) &&
+            if (string.Equals(deltaType, "input_json_delta", StringComparison.Ordinal) &&
+                delta.TryGetProperty("partial_json", out var partialProp) &&
+                partialProp.ValueKind == JsonValueKind.String)
+            {
+                var deltaIdx = root.TryGetProperty("index", out var diProp) && diProp.TryGetInt32(out var dIdx) ? dIdx : -1;
+                if (deltaIdx >= 0 && pendingToolUses.TryGetValue(deltaIdx, out var entry))
+                {
+                    var frag = partialProp.GetString();
+                    if (!string.IsNullOrEmpty(frag))
+                    {
+                        entry.InputJson.Append(frag);
+                    }
+                }
+            }
+            else if (string.Equals(deltaType, "thinking_delta", StringComparison.Ordinal) &&
                 delta.TryGetProperty("thinking", out var thinking) &&
                 thinking.ValueKind == JsonValueKind.String)
             {
@@ -470,6 +640,18 @@ public sealed class AnthropicProvider : AiProviderBase
                     continue;
                 }
 
+                if (block.TryGetProperty("type", out var bType) &&
+                    bType.ValueKind == JsonValueKind.String &&
+                    string.Equals(bType.GetString(), "tool_use", StringComparison.Ordinal) &&
+                    block.TryGetProperty("name", out var toolNameProp) &&
+                    toolNameProp.ValueKind == JsonValueKind.String)
+                {
+                    var id = block.TryGetProperty("id", out var idP) && idP.ValueKind == JsonValueKind.String ? (idP.GetString() ?? $"toolu_{Guid.NewGuid():N}") : $"toolu_{Guid.NewGuid():N}";
+                    var argsJson = block.TryGetProperty("input", out var inputP) ? inputP.GetRawText() : "{}";
+                    yield return new AiStreamChunk(AiChunkKind.ToolCall, string.Empty, ToolCallId: id, ToolName: toolNameProp.GetString(), ToolArgumentsJson: argsJson);
+                    continue;
+                }
+
                 if (block.TryGetProperty("thinking", out var thinkProp) && thinkProp.ValueKind == JsonValueKind.String)
                 {
                     var thinking = thinkProp.GetString();
@@ -489,6 +671,25 @@ public sealed class AnthropicProvider : AiProviderBase
                 }
             }
         }
+    }
+
+    private static JsonObject ParseJsonObjectOrEmpty(string? json)
+    {
+        if (!string.IsNullOrWhiteSpace(json))
+        {
+            try
+            {
+                if (JsonNode.Parse(json) is JsonObject obj)
+                {
+                    return obj;
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return [];
     }
 
     private static int ReadIntProp(JsonElement obj, string name) =>

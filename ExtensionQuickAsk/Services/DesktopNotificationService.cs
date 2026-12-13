@@ -78,6 +78,77 @@ internal static class DesktopNotificationService
         }
     }
 
+    public static void NotifyTodoReminder(TodoItem todo, GlobalChatSettings settings)
+    {
+        if (!settings.EnableTodoReminders ||
+            !settings.EnableDesktopNotifications ||
+            settings.NotificationMode == DesktopNotificationMode.Muted)
+        {
+            return;
+        }
+
+        try
+        {
+            var priorityLabel = TodoMetadata.GetPriorityDisplayName(todo.Priority);
+            var heading = $"待办提醒（{priorityLabel}）：{todo.Title}";
+            var bodyParts = new System.Collections.Generic.List<string>(3);
+            if (!string.IsNullOrWhiteSpace(todo.Category))
+            {
+                bodyParts.Add($"#{todo.Category}");
+            }
+
+            if (todo.DueAtUtc.HasValue)
+            {
+                bodyParts.Add($"截止：{TodoQuickInputParser.FormatDueBadge(todo.DueAtUtc)}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(todo.Notes))
+            {
+                var snippet = todo.Notes.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
+                bodyParts.Add(snippet.Length <= 80 ? snippet : snippet[..79] + "…");
+            }
+
+            var body = bodyParts.Count > 0 ? string.Join(" · ", bodyParts) : "打开 Command Palette「AI 待办清单」查看或让 AI 协助拆解。";
+            var escapedHeading = SecurityElement.Escape(heading) ?? heading;
+            var escapedBody = SecurityElement.Escape(body) ?? body;
+            var audioXml = settings.SilentDesktopNotifications ? "<audio silent=\"true\" />" : string.Empty;
+
+            var toastXmlString = $"""
+                <toast>
+                    <visual>
+                        <binding template="ToastGeneric">
+                            <text>{escapedHeading}</text>
+                            <text>{escapedBody}</text>
+                        </binding>
+                    </visual>
+                    {audioXml}
+                </toast>
+                """;
+
+            var xmlDoc = new XmlDocument();
+            xmlDoc.LoadXml(toastXmlString);
+            var tag = todo.Id.Length > 16 ? todo.Id[..16] : todo.Id;
+            var toast = new ToastNotification(xmlDoc)
+            {
+                Tag = tag,
+                Group = "QuickAskTodo",
+            };
+
+            try
+            {
+                ToastNotificationManager.CreateToastNotifier().Show(toast);
+            }
+            catch (Exception)
+            {
+                ToastNotificationManager.CreateToastNotifier(UnpackagedAppUserModelId).Show(toast);
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[QuickAsk] Todo reminder toast failed: {ex.Message}");
+        }
+    }
+
     public static bool IsCommandPaletteForeground()
     {
         try

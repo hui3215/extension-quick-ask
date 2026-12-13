@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text.Json;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Serialization;
+using ExtensionQuickAsk.Core.Services;
 using Microsoft.Data.Sqlite;
 
 namespace ExtensionQuickAsk.Core.Storage;
@@ -91,6 +93,8 @@ internal static class SqliteSchemaInitializer
         EnsureColumnExists(connection, "Messages", "CachedTokens", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(connection, "Messages", "AttachmentsJson", "TEXT NULL");
 
+        EnsureColumnExists(connection, "Sessions", "UseMemory", "INTEGER NOT NULL DEFAULT 1");
+
         ExecuteNonQuery(connection, """
             CREATE TABLE IF NOT EXISTS PromptTemplates (
                 Id TEXT PRIMARY KEY,
@@ -105,6 +109,82 @@ internal static class SqliteSchemaInitializer
                 SortOrder INTEGER NOT NULL DEFAULT 100,
                 UpdatedAtUtc INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS SchemaMeta (
+                Key TEXT PRIMARY KEY,
+                Value TEXT NOT NULL,
+                UpdatedAtUtc INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS TokenUsageRecords (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                CreatedAtUtc INTEGER NOT NULL,
+                LocalDate TEXT NOT NULL,
+                ProviderId TEXT NOT NULL,
+                ProviderDisplayName TEXT NOT NULL,
+                Model TEXT NOT NULL,
+                SessionId TEXT NULL,
+                SessionTitle TEXT NULL,
+                MessageId INTEGER NULL,
+                UsageSource TEXT NOT NULL DEFAULT 'chat',
+                InputTokens INTEGER NOT NULL DEFAULT 0,
+                OutputTokens INTEGER NOT NULL DEFAULT 0,
+                CachedTokens INTEGER NOT NULL DEFAULT 0,
+                TotalTokens INTEGER NOT NULL DEFAULT 0,
+                IsEstimated INTEGER NOT NULL DEFAULT 0,
+                ElapsedMs INTEGER NOT NULL DEFAULT 0,
+                EstimatedCostUsd REAL NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS IX_TokenUsage_CreatedAt
+                ON TokenUsageRecords(CreatedAtUtc DESC);
+
+            CREATE INDEX IF NOT EXISTS IX_TokenUsage_Date_Provider_Model
+                ON TokenUsageRecords(LocalDate, ProviderId, Model);
+
+            CREATE TABLE IF NOT EXISTS UserMemories (
+                Id TEXT PRIMARY KEY,
+                Title TEXT NOT NULL,
+                Content TEXT NOT NULL,
+                Category TEXT NOT NULL DEFAULT 'fact',
+                Keywords TEXT NOT NULL DEFAULT '',
+                IsPinned INTEGER NOT NULL DEFAULT 0,
+                IsEnabled INTEGER NOT NULL DEFAULT 1,
+                SourceSessionId TEXT NULL,
+                UseCount INTEGER NOT NULL DEFAULT 0,
+                LastUsedAtUtc INTEGER NULL,
+                CreatedAtUtc INTEGER NOT NULL,
+                UpdatedAtUtc INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS IX_UserMemories_Sort
+                ON UserMemories(IsEnabled DESC, IsPinned DESC, UpdatedAtUtc DESC);
+
+            CREATE INDEX IF NOT EXISTS IX_UserMemories_Category
+                ON UserMemories(Category, IsEnabled DESC, UpdatedAtUtc DESC);
+
+            CREATE TABLE IF NOT EXISTS TodoItems (
+                Id TEXT PRIMARY KEY,
+                Title TEXT NOT NULL,
+                Notes TEXT NOT NULL DEFAULT '',
+                Status INTEGER NOT NULL DEFAULT 0,
+                Priority INTEGER NOT NULL DEFAULT 1,
+                Category TEXT NULL,
+                DueAtUtc INTEGER NULL,
+                RemindAtUtc INTEGER NULL,
+                IsReminded INTEGER NOT NULL DEFAULT 0,
+                SourceSessionId TEXT NULL,
+                SourceMessageId INTEGER NULL,
+                CreatedAtUtc INTEGER NOT NULL,
+                UpdatedAtUtc INTEGER NOT NULL,
+                CompletedAtUtc INTEGER NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS IX_TodoItems_Status_Due
+                ON TodoItems(Status, Priority DESC, DueAtUtc ASC, UpdatedAtUtc DESC);
+
+            CREATE INDEX IF NOT EXISTS IX_TodoItems_Remind
+                ON TodoItems(IsReminded, Status, RemindAtUtc);
 
             UPDATE ProviderConfigs SET Protocol = 'anthropic' WHERE ProviderId = 'anthropic' AND Protocol = 'openai';
             UPDATE ProviderConfigs SET Protocol = 'gemini' WHERE ProviderId = 'gemini' AND Protocol = 'openai';
@@ -134,9 +214,161 @@ internal static class SqliteSchemaInitializer
                 """);
         }
 
+        if (TryCreateMemoriesFts5(connection, "trigram") || TryCreateMemoriesFts5(connection, "unicode61"))
+        {
+            ExecuteNonQuery(connection, """
+                CREATE TRIGGER IF NOT EXISTS TR_UserMemories_AI AFTER INSERT ON UserMemories BEGIN
+                    INSERT INTO UserMemoriesFts(rowid, MemoryId, Title, Content, Keywords)
+                    VALUES (new.rowid, new.Id, new.Title, new.Content, COALESCE(new.Keywords, ''));
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS TR_UserMemories_AD AFTER DELETE ON UserMemories BEGIN
+                    INSERT INTO UserMemoriesFts(UserMemoriesFts, rowid, MemoryId, Title, Content, Keywords)
+                    VALUES ('delete', old.rowid, old.Id, old.Title, old.Content, COALESCE(old.Keywords, ''));
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS TR_UserMemories_AU AFTER UPDATE OF Title, Content, Keywords ON UserMemories BEGIN
+                    INSERT INTO UserMemoriesFts(UserMemoriesFts, rowid, MemoryId, Title, Content, Keywords)
+                    VALUES ('delete', old.rowid, old.Id, old.Title, old.Content, COALESCE(old.Keywords, ''));
+                    INSERT INTO UserMemoriesFts(rowid, MemoryId, Title, Content, Keywords)
+                    VALUES (new.rowid, new.Id, new.Title, new.Content, COALESCE(new.Keywords, ''));
+                END;
+                """);
+        }
+
+        if (TryCreateTodosFts5(connection, "trigram") || TryCreateTodosFts5(connection, "unicode61"))
+        {
+            ExecuteNonQuery(connection, """
+                CREATE TRIGGER IF NOT EXISTS TR_TodoItems_AI AFTER INSERT ON TodoItems BEGIN
+                    INSERT INTO TodosFts(rowid, TodoId, Title, Notes, Category)
+                    VALUES (new.rowid, new.Id, new.Title, COALESCE(new.Notes, ''), COALESCE(new.Category, ''));
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS TR_TodoItems_AD AFTER DELETE ON TodoItems BEGIN
+                    INSERT INTO TodosFts(TodosFts, rowid, TodoId, Title, Notes, Category)
+                    VALUES ('delete', old.rowid, old.Id, old.Title, COALESCE(old.Notes, ''), COALESCE(old.Category, ''));
+                END;
+
+                CREATE TRIGGER IF NOT EXISTS TR_TodoItems_AU AFTER UPDATE OF Title, Notes, Category ON TodoItems BEGIN
+                    INSERT INTO TodosFts(TodosFts, rowid, TodoId, Title, Notes, Category)
+                    VALUES ('delete', old.rowid, old.Id, old.Title, COALESCE(old.Notes, ''), COALESCE(old.Category, ''));
+                    INSERT INTO TodosFts(rowid, TodoId, Title, Notes, Category)
+                    VALUES (new.rowid, new.Id, new.Title, COALESCE(new.Notes, ''), COALESCE(new.Category, ''));
+                END;
+                """);
+        }
+
         SeedDefaultProviders(connection);
         SeedDefaultPromptTemplates(connection);
+        BackfillHistoricalTokenUsageIfNeeded(connection);
         return hasTrigramFts;
+    }
+
+    private static void BackfillHistoricalTokenUsageIfNeeded(SqliteConnection connection)
+    {
+        const string backfillKey = "token_usage_backfilled_v1";
+        using (var checkCmd = connection.CreateCommand())
+        {
+            checkCmd.CommandText = "SELECT Value FROM SchemaMeta WHERE Key = $key LIMIT 1;";
+            checkCmd.Parameters.AddWithValue("$key", backfillKey);
+            if (checkCmd.ExecuteScalar() is not null)
+            {
+                return;
+            }
+        }
+
+        var rows = new List<(long MsgId, string SessionId, string SessionTitle, string ProviderId, string ProviderName, string Model, int InTok, int OutTok, int CacheTok, long ElapsedMs, long CreatedAtUtc)>();
+        using (var queryCmd = connection.CreateCommand())
+        {
+            queryCmd.CommandText = """
+                SELECT m.Id,
+                       m.SessionId,
+                       COALESCE(s.Title, ''),
+                       COALESCE(NULLIF(m.ProviderId, ''), s.ProviderId, 'openai'),
+                       COALESCE(p.DisplayName, COALESCE(NULLIF(m.ProviderId, ''), s.ProviderId, 'openai')),
+                       COALESCE(NULLIF(m.Model, ''), s.Model, ''),
+                       m.InputTokens,
+                       m.OutputTokens,
+                       m.CachedTokens,
+                       m.ElapsedMs,
+                       m.CreatedAtUtc
+                FROM Messages m
+                LEFT JOIN Sessions s ON s.Id = m.SessionId
+                LEFT JOIN ProviderConfigs p ON p.ProviderId = COALESCE(NULLIF(m.ProviderId, ''), s.ProviderId, 'openai')
+                WHERE m.Role = 'assistant'
+                  AND (m.InputTokens > 0 OR m.OutputTokens > 0 OR m.CachedTokens > 0)
+                ORDER BY m.CreatedAtUtc ASC, m.Id ASC;
+                """;
+            using var reader = queryCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                rows.Add((
+                    MsgId: reader.GetInt64(0),
+                    SessionId: reader.GetString(1),
+                    SessionTitle: reader.GetString(2),
+                    ProviderId: reader.GetString(3),
+                    ProviderName: reader.GetString(4),
+                    Model: reader.GetString(5),
+                    InTok: reader.GetInt32(6),
+                    OutTok: reader.GetInt32(7),
+                    CacheTok: reader.GetInt32(8),
+                    ElapsedMs: reader.GetInt64(9),
+                    CreatedAtUtc: reader.GetInt64(10)));
+            }
+        }
+
+        using var tx = connection.BeginTransaction();
+        foreach (var row in rows)
+        {
+            var createdUtc = row.CreatedAtUtc > 0 ? row.CreatedAtUtc : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var localDate = DateTimeOffset.FromUnixTimeMilliseconds(createdUtc)
+                .ToLocalTime()
+                .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var totalTokens = Math.Max(0, row.InTok) + Math.Max(0, row.OutTok);
+            var estimatedCost = ModelPricingCatalog.EstimateCostUsd(null, row.Model, row.InTok, row.OutTok, row.CacheTok);
+
+            using var insertCmd = connection.CreateCommand();
+            insertCmd.Transaction = tx;
+            insertCmd.CommandText = """
+                INSERT INTO TokenUsageRecords
+                    (CreatedAtUtc, LocalDate, ProviderId, ProviderDisplayName, Model, SessionId, SessionTitle, MessageId,
+                     UsageSource, InputTokens, OutputTokens, CachedTokens, TotalTokens, IsEstimated, ElapsedMs, EstimatedCostUsd)
+                VALUES
+                    ($created, $localDate, $providerId, $providerName, $model, $sessionId, $sessionTitle, $msgId,
+                     $source, $inTok, $outTok, $cacheTok, $totalTok, 0, $elapsed, $cost);
+                """;
+            insertCmd.Parameters.AddWithValue("$created", createdUtc);
+            insertCmd.Parameters.AddWithValue("$localDate", localDate);
+            insertCmd.Parameters.AddWithValue("$providerId", row.ProviderId);
+            insertCmd.Parameters.AddWithValue("$providerName", row.ProviderName);
+            insertCmd.Parameters.AddWithValue("$model", row.Model);
+            insertCmd.Parameters.AddWithValue("$sessionId", string.IsNullOrWhiteSpace(row.SessionId) ? DBNull.Value : row.SessionId);
+            insertCmd.Parameters.AddWithValue("$sessionTitle", string.IsNullOrWhiteSpace(row.SessionTitle) ? DBNull.Value : row.SessionTitle);
+            insertCmd.Parameters.AddWithValue("$msgId", row.MsgId);
+            insertCmd.Parameters.AddWithValue("$source", TokenUsageSources.Chat);
+            insertCmd.Parameters.AddWithValue("$inTok", Math.Max(0, row.InTok));
+            insertCmd.Parameters.AddWithValue("$outTok", Math.Max(0, row.OutTok));
+            insertCmd.Parameters.AddWithValue("$cacheTok", Math.Max(0, row.CacheTok));
+            insertCmd.Parameters.AddWithValue("$totalTok", totalTokens);
+            insertCmd.Parameters.AddWithValue("$elapsed", Math.Max(0, row.ElapsedMs));
+            insertCmd.Parameters.AddWithValue("$cost", estimatedCost.HasValue ? estimatedCost.Value : DBNull.Value);
+            insertCmd.ExecuteNonQuery();
+        }
+
+        using (var metaCmd = connection.CreateCommand())
+        {
+            metaCmd.Transaction = tx;
+            metaCmd.CommandText = """
+                INSERT INTO SchemaMeta (Key, Value, UpdatedAtUtc)
+                VALUES ($key, '1', $updated)
+                ON CONFLICT(Key) DO UPDATE SET Value = excluded.Value, UpdatedAtUtc = excluded.UpdatedAtUtc;
+                """;
+            metaCmd.Parameters.AddWithValue("$key", backfillKey);
+            metaCmd.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            metaCmd.ExecuteNonQuery();
+        }
+
+        tx.Commit();
     }
 
     private static bool TryCreateFts5(SqliteConnection connection, string tokenizer)
@@ -150,6 +382,52 @@ internal static class SqliteSchemaInitializer
                     ReasoningContent,
                     content='Messages',
                     content_rowid='Id',
+                    tokenize='{tokenizer}'
+                );
+                """);
+            return true;
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryCreateMemoriesFts5(SqliteConnection connection, string tokenizer)
+    {
+        try
+        {
+            ExecuteNonQuery(connection, $"""
+                CREATE VIRTUAL TABLE IF NOT EXISTS UserMemoriesFts USING fts5(
+                    MemoryId UNINDEXED,
+                    Title,
+                    Content,
+                    Keywords,
+                    content='UserMemories',
+                    content_rowid='rowid',
+                    tokenize='{tokenizer}'
+                );
+                """);
+            return true;
+        }
+        catch (SqliteException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryCreateTodosFts5(SqliteConnection connection, string tokenizer)
+    {
+        try
+        {
+            ExecuteNonQuery(connection, $"""
+                CREATE VIRTUAL TABLE IF NOT EXISTS TodosFts USING fts5(
+                    TodoId UNINDEXED,
+                    Title,
+                    Notes,
+                    Category,
+                    content='TodoItems',
+                    content_rowid='rowid',
                     tokenize='{tokenizer}'
                 );
                 """);

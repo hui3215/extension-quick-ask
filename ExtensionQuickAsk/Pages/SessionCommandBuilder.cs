@@ -302,6 +302,131 @@ internal static partial class SessionCommandBuilder
             });
         }
 
+        // Extract long-term memories from current conversation (Ctrl+Shift+M)
+        if (!isRunning && session.TurnCount > 0)
+        {
+            list.Add(new CommandContextItem(new AnonymousCommand(() =>
+            {
+                var statusMsg = new StatusMessage
+                {
+                    Message = "正在从当前对话提炼长期记忆…",
+                    State = MessageState.Info,
+                    Progress = new ProgressState { IsIndeterminate = true },
+                };
+                ExtensionHost.ShowStatus(statusMsg, StatusContext.Page);
+
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    var (ok, msg, _, _) = await services.TaskManager.ExtractMemoriesFromSessionAsync(session.Id).ConfigureAwait(false);
+                    ExtensionHost.HideStatus(statusMsg);
+                    if (ok)
+                    {
+                        refreshPage();
+                    }
+
+                    new ToastStatusMessage(new StatusMessage
+                    {
+                        Message = msg,
+                        State = ok ? MessageState.Success : MessageState.Error,
+                    }).Show();
+                });
+            })
+            {
+                Name = "从当前对话提炼记忆",
+                Icon = IconCatalog.Memory,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "从当前对话提炼记忆",
+                Subtitle = "AI 抽取稳定偏好、项目信息与约束并自动去重入库",
+                RequestedShortcut = KeyboardShortcuts.ExtractMemory,
+            });
+
+            // Extract Todo items from current conversation (Ctrl+Shift+L): zero-token local checklist first, AI fallback
+            list.Add(new CommandContextItem(new AnonymousCommand(() =>
+            {
+                var statusMsg = new StatusMessage
+                {
+                    Message = "正在从当前对话提取待办事项…",
+                    State = MessageState.Info,
+                    Progress = new ProgressState { IsIndeterminate = true },
+                };
+                ExtensionHost.ShowStatus(statusMsg, StatusContext.Page);
+
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    var (ok, msg, _, _, _) = await services.TaskManager.ExtractTodosFromSessionAsync(session.Id, forceAi: false).ConfigureAwait(false);
+                    ExtensionHost.HideStatus(statusMsg);
+                    new ToastStatusMessage(new StatusMessage
+                    {
+                        Message = msg,
+                        State = ok ? MessageState.Success : MessageState.Error,
+                    }).Show();
+                });
+            })
+            {
+                Name = "从当前对话提取 Todo",
+                Icon = IconCatalog.TodoList,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "从当前对话提取 Todo",
+                Subtitle = "优先零消耗提取回复中的 - [ ] 清单，无列表时自动 AI 智能提取",
+                RequestedShortcut = KeyboardShortcuts.ExtractTodo,
+            });
+
+            list.Add(new CommandContextItem(new AnonymousCommand(() =>
+            {
+                var statusMsg = new StatusMessage
+                {
+                    Message = "正在调用 AI 智能提取对话中的行动项为 Todo…",
+                    State = MessageState.Info,
+                    Progress = new ProgressState { IsIndeterminate = true },
+                };
+                ExtensionHost.ShowStatus(statusMsg, StatusContext.Page);
+
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    var (ok, msg, _, _, _) = await services.TaskManager.ExtractTodosFromSessionAsync(session.Id, forceAi: true).ConfigureAwait(false);
+                    ExtensionHost.HideStatus(statusMsg);
+                    new ToastStatusMessage(new StatusMessage
+                    {
+                        Message = msg,
+                        State = ok ? MessageState.Success : MessageState.Error,
+                    }).Show();
+                });
+            })
+            {
+                Name = "AI 智能提取行动项为 Todo",
+                Icon = IconCatalog.AiSparkle,
+                Result = CommandResult.KeepOpen(),
+            })
+            {
+                Title = "AI 智能提取行动项为 Todo",
+                Subtitle = "始终通过模型识别隐含下一步行动、优先级与截止日期",
+            });
+        }
+
+        // Toggle long-term memory for this session
+        list.Add(new CommandContextItem(new AnonymousCommand(() =>
+        {
+            services.TaskManager.SetSessionUseMemory(session.Id, !session.UseMemory);
+            refreshPage();
+        })
+        {
+            Name = session.UseMemory ? "本会话停用长期记忆" : "本会话启用长期记忆",
+            Icon = IconCatalog.Memory,
+            Result = CommandResult.ShowToast(new ToastArgs
+            {
+                Message = session.UseMemory ? "已在本会话停用长期记忆注入" : "已在本会话启用长期记忆注入",
+                Result = CommandResult.KeepOpen(),
+            }),
+        })
+        {
+            Title = session.UseMemory ? "本会话停用长期记忆" : "本会话启用长期记忆",
+            Subtitle = session.UseMemory ? "当前会话已开启记忆召回，点击可临时隔离" : "当前会话已隔离历史记忆，点击重新开启",
+        });
+
         // Rename / Archive (F2)
         list.Add(new CommandContextItem(new RenameSessionPage(services, session.Id, refreshPage))
         {

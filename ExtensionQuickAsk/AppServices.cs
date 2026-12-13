@@ -31,6 +31,10 @@ internal sealed partial class AppServices : IDisposable
             localRenderer: _webView2MermaidRenderer.RenderPngAsync,
             isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme);
 
+        TokenChartRenderer = new TokenUsageChartRenderer(
+            Path.Combine(basePath, "ChartCache"),
+            isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme);
+
         AttachmentStorage = new AttachmentStorageService(Path.Combine(basePath, "Attachments"));
 
         TaskManager = new ChatTaskManager(
@@ -44,9 +48,14 @@ internal sealed partial class AppServices : IDisposable
         TaskManager.BackgroundNotificationRequested += info =>
             DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
         PageRegistry = new SessionPageRegistry(this);
+        _todoReminderService = new TodoReminderService(
+            Repository,
+            () => SettingsManager.GetSnapshot(),
+            () => TaskManager.NotifyTodosChanged());
     }
 
     private readonly WebView2MermaidRenderer _webView2MermaidRenderer;
+    private readonly TodoReminderService _todoReminderService;
 
     public SqliteChatRepository Repository { get; }
 
@@ -64,10 +73,13 @@ internal sealed partial class AppServices : IDisposable
 
     public MermaidDiagramRenderer MermaidRenderer { get; }
 
+    public TokenUsageChartRenderer TokenChartRenderer { get; }
+
     public SessionPageRegistry PageRegistry { get; }
 
     public void Dispose()
     {
+        _todoReminderService.Dispose();
         PageRegistry.Dispose();
         TaskManager.Dispose();
         _webView2MermaidRenderer.Dispose();

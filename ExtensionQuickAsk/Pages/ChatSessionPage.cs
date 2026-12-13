@@ -52,6 +52,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private int _lastBuiltTurnCount = -1;
     private string _lastBuiltModel = string.Empty;
     private bool _lastBuiltPinned;
+    private bool _lastBuiltUseMemory = true;
+    private int _lastBuiltMemoryHitCount = -1;
     private bool _lastBuiltHasReasoning;
     private bool _lastBuiltReasoningCollapsed;
     private bool _disposed;
@@ -153,7 +155,19 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 var modelCtxWindow = providerCfg.GetEffectiveModels()
                     .FirstOrDefault(m => string.Equals(m.Id, session.Model, StringComparison.OrdinalIgnoreCase))
                     ?.ContextWindowTokens ?? AiModelInfo.InferMetadata(session.Model).ContextWindowTokens;
+                var (memHitCount, memHitChars) = _services.TaskManager.GetLastSessionMemoryHit(_sessionId);
                 var stats = ContextWindowBuilder.ComputeStats(session, contextMessages, global, modelCtxWindow);
+                if (memHitCount > 0 && memHitChars > 0)
+                {
+                    var totalChars = stats.EstimatedChars + memHitChars;
+                    stats = stats with
+                    {
+                        EstimatedChars = totalChars,
+                        EstimatedTokens = ContextWindowBuilder.EstimateTokens(totalChars),
+                        InjectedMemoryCount = memHitCount,
+                        InjectedMemoryChars = memHitChars,
+                    };
+                }
 
                 var hasReasoning = !string.IsNullOrWhiteSpace(live?.CurrentReasoning) ||
                                    recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
@@ -190,6 +204,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                                             _lastBuiltTurnCount != session.TurnCount ||
                                             !string.Equals(_lastBuiltModel, session.Model, StringComparison.Ordinal) ||
                                             _lastBuiltPinned != session.IsPinned ||
+                                            _lastBuiltUseMemory != session.UseMemory ||
+                                            _lastBuiltMemoryHitCount != memHitCount ||
                                             _lastBuiltHasReasoning != hasReasoning ||
                                             _lastBuiltReasoningCollapsed != collapseReasoning;
 
@@ -199,10 +215,13 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     _lastBuiltTurnCount = session.TurnCount;
                     _lastBuiltModel = session.Model;
                     _lastBuiltPinned = session.IsPinned;
+                    _lastBuiltUseMemory = session.UseMemory;
+                    _lastBuiltMemoryHitCount = memHitCount;
                     _lastBuiltHasReasoning = hasReasoning;
                     _lastBuiltReasoningCollapsed = collapseReasoning;
 
-                    Details = BuildSessionDetails(session, effectiveStatus, live, stats, hasReasoning, collapseReasoning);
+                    var memoryCounts = _services.Repository.GetMemorySummaryCounts();
+                    Details = BuildSessionDetails(session, effectiveStatus, live, stats, global, memoryCounts, hasReasoning, collapseReasoning);
                     Commands = SessionCommandBuilder.BuildSessionCommands(
                         _services,
                         session,
@@ -545,6 +564,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         SessionRunStatus status,
         ChatRuntimeSnapshot? live,
         ContextWindowStats stats,
+        GlobalChatSettings global,
+        MemorySummaryCounts memoryCounts,
         bool hasReasoning,
         bool collapseReasoning)
     {
@@ -608,6 +629,20 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 Data = new DetailsLink { Text = $"共 {session.TurnCount} 轮（{session.MessageCount} 条消息）" },
             },
         };
+
+        var memoryStatusText = !global.EnableLongTermMemory
+            ? "全局已关闭"
+            : !session.UseMemory
+                ? "本会话已关闭"
+                : stats.InjectedMemoryCount > 0
+                    ? $"已启用 · 已命中 {stats.InjectedMemoryCount} 条（{stats.InjectedMemoryChars} 字）"
+                    : $"已启用 · 待召回（共 {memoryCounts.Enabled} 条可用）";
+
+        metadata.Add(new DetailsElement
+        {
+            Key = "长期记忆",
+            Data = new DetailsLink { Text = memoryStatusText },
+        });
 
         if (stats.CachedTokens > 0)
         {

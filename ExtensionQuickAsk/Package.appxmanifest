@@ -11,7 +11,7 @@
   <Identity
     Name="Springhui.AIChatQuickAsk"
     Publisher="CN=C08B8E49-F57E-41CD-A094-23C12639A478"
-    Version="0.2.0.0" />
+    Version="0.3.0.0" />
 
   <Properties>
     <DisplayName>AI Chat (QuickAsk)</DisplayName>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none">
+  <path d="M13.78 2.22a.85.85 0 0 1 .72.97l-.92 6.06h5.12a.95.95 0 0 1 .76 1.52l-8.1 10.75a.85.85 0 0 1-1.52-.64l.92-6.13H5.5a.95.95 0 0 1-.76-1.52l8.1-10.75a.85.85 0 0 1 .94-.26Z" fill="url(#qa_bolt_main)" />
+  <path d="M13.58 9.25h5.12a.95.95 0 0 1 .76 1.52l-8.1 10.75a.85.85 0 0 1-1.52-.64l.92-6.13h1.68l1.14-5.5Z" fill="url(#qa_bolt_shade)" />
+  <path d="M18.8 3.2l.55 1.35 1.35.55-1.35.55-.55 1.35-.55-1.35-1.35-.55 1.35-.55.55-1.35Z" fill="url(#qa_spark)" />
+  <defs>
+    <linearGradient id="qa_bolt_main" x1="6" y1="2.5" x2="18.5" y2="21.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFE169" />
+      <stop offset="0.45" stop-color="#FFA41B" />
+      <stop offset="1" stop-color="#F24C1E" />
+    </linearGradient>
+    <linearGradient id="qa_bolt_shade" x1="11" y1="9.25" x2="15" y2="21.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FF8A00" stop-opacity="0.35" />
+      <stop offset="1" stop-color="#D92D20" stop-opacity="0.65" />
+    </linearGradient>
+    <linearGradient id="qa_spark" x1="16.9" y1="3.2" x2="20.7" y2="7" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF099" />
+      <stop offset="1" stop-color="#FF9F1C" />
+    </linearGradient>
+  </defs>
+</svg>

@@ -152,7 +152,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
         var tags = new List<ITag>
         {
-            IconCatalog.CreateModelTag(cfg.ProviderId, cfg.DefaultModel),
+            IconCatalog.CreateModelTag(cfg.ProviderId, cfg.DefaultModel, cfg),
             new Tag(_singleLineEnterMode ? "单行模式" : "多行模式"),
         };
 
@@ -163,7 +163,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         return new Details
         {
             Title = $"{cfg.DisplayName} · {cfg.DefaultModel}",
-            HeroImage = IconCatalog.GetProviderIcon(cfg.ProviderId),
+            HeroImage = IconCatalog.GetModelIcon(cfg, cfg.DefaultModel),
             Body = body,
             Size = ContentSize.Small,
             Metadata =
@@ -406,8 +406,8 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                            recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
 
         Title = session.Title;
-        Icon = IconCatalog.GetStatusOrProviderIcon(effectiveStatus, session.ProviderId);
-        AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId);
+        Icon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model);
+        AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId, session.Model);
         IsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
 
         var formatOptions = new ConversationFormatOptions(
@@ -447,7 +447,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             Details = new Details
             {
                 Title = session.Title,
-                HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+                HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
                 Body = $"上下文携带 **{stats.ActiveTurns}/{stats.MaxTurns} 轮**（约 ~{stats.EstimatedTokens} tokens）。",
                 Size = ContentSize.Small,
                 Metadata =

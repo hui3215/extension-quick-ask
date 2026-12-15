@@ -50,17 +50,19 @@ internal sealed partial class AddCustomProviderPage : ListPage
                 Background = IconCatalog.PinnedBackground,
             };
 
+            var presetIcon = IconCatalog.GetPresetIcon(preset);
             var formPage = new ProviderConfigFormPage(_services, draft, isNewCustomProvider: true, onSaved: _onAdded);
             items.Add(new ListItem(formPage)
             {
                 Section = preset.RequiresApiKey ? "云端兼容平台与自建网关" : "本地私有部署",
                 Title = preset.DisplayName,
                 Subtitle = preset.Subtitle,
-                Icon = IconCatalog.ProviderConfig,
+                Icon = presetIcon,
                 Tags = [protocolTag, aliasTag],
                 Details = new Details
                 {
                     Title = preset.DisplayName,
+                    HeroImage = presetIcon,
                     Body = $"**默认地址**：`{preset.BaseUrl}`\n\n**默认模型**：`{preset.DefaultModel}`\n\n**快捷路由**：输入 `@{preset.Alias} 你的问题` 即可在极速提问台与主页直接调用该平台。",
                     Size = ContentSize.Small,
                     Metadata =

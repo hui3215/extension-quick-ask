@@ -331,7 +331,7 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
         return new Details
         {
             Title = session.Title,
-            HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+            HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
             Body = body,
             Size = ContentSize.Medium,
             Metadata =

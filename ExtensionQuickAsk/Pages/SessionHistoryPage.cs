@@ -228,7 +228,7 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
         {
             Title = $"#{turn.TurnIndex} · {titlePrompt}",
             Subtitle = $"{replyPreview} · {MarkdownConversationFormatter.FormatRelativeTime(turn.CreatedAtUtc)}",
-            Icon = IconCatalog.GetProviderIcon(turn.AssistantMessage?.ProviderId ?? session.ProviderId),
+            Icon = IconCatalog.GetModelIcon(turn.AssistantMessage?.ProviderId ?? session.ProviderId, turn.AssistantMessage?.Model ?? session.Model),
             Tags = [.. tags],
             Details = new Details
             {

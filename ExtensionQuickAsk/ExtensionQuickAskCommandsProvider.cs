@@ -318,7 +318,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                 {
                     Title = IconCatalog.FormatShortTitle(session.Title, 16),
                     Subtitle = $"{session.Model} · {session.TurnCount} 轮",
-                    Icon = IconCatalog.GetStatusOrProviderIcon(session.Status, session.ProviderId),
+                    Icon = IconCatalog.GetStatusOrModelIcon(session.Status, session.ProviderId, session.Model),
                 };
             }
         }
@@ -464,7 +464,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         _continueRecentItem.Command = page;
         _continueRecentItem.Title = $"继续对话 · {statusPrefix}{IconCatalog.FormatShortTitle(target.Title, 18)}";
         _continueRecentItem.Subtitle = $"{AiProviderMetadata.GetShortTagName(target.ProviderId)} · {target.Model} · {target.TurnCount} 轮 · {MarkdownConversationFormatter.FormatRelativeTime(target.UpdatedAtUtc)}";
-        _continueRecentItem.Icon = IconCatalog.GetStatusOrProviderIcon(effStatus, target.ProviderId);
+        _continueRecentItem.Icon = IconCatalog.GetStatusOrModelIcon(effStatus, target.ProviderId, target.Model);
         _continueRecentItem.MoreCommands =
         [
             new CommandContextItem(new QuickFollowUpPage(_services, target.Id))

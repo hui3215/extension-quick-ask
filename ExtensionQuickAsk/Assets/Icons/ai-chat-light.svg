@@ -1,4 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">
-  <path d="M4 5.5C4 4.12 5.12 3 6.5 3h11C18.88 3 20 4.12 20 5.5v8.5c0 1.38-1.12 2.5-2.5 2.5H10l-4.2 3.36A.8.8 0 0 1 4.5 19.24V16.5A2.5 2.5 0 0 1 4 14V5.5Z" stroke="#1E40AF" stroke-width="1.8" fill="#EFF6FF"/>
-  <path d="M12 6.4l1.15 2.65L15.8 10.2l-2.65 1.15L12 14l-1.15-2.65L8.2 10.2l2.65-1.15L12 6.4Z" fill="#2563EB"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none">
+  <rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="url(#ai_bg_l)" />
+  <path d="M6.2 6.5C6.2 5.395 7.095 4.5 8.2 4.5h7.6c1.105 0 2 .895 2 2v6.6c0 1.105-.895 2-2 2h-4.75l-2.95 2.45a.55.55 0 0 1-.9-.42V15.1h-1c-1.105 0-2-.895-2-2V6.5Z" fill="url(#ai_bubble_l)" />
+  <path d="M11.35 6.8l.92 2.28 2.28.92-2.28.92-.92 2.28-.92-2.28-2.28-.92 2.28-.92.92-2.28Z" fill="url(#ai_star1_l)" />
+  <path d="M15.35 6.4l.42 1.03 1.03.42-1.03.42-.42 1.03-.42-1.03-1.03-.42 1.03-.42.42-1.03Z" fill="url(#ai_star2_l)" />
+  <defs>
+    <linearGradient id="ai_bg_l" x1="2" y1="2" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" />
+      <stop offset="0.48" stop-color="#2563EB" />
+      <stop offset="1" stop-color="#4338CA" />
+    </linearGradient>
+    <linearGradient id="ai_bubble_l" x1="6.2" y1="4.5" x2="17.8" y2="17.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" />
+      <stop offset="1" stop-color="#E0ECFF" />
+    </linearGradient>
+    <linearGradient id="ai_star1_l" x1="8.15" y1="6.8" x2="14.55" y2="13.2" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2563EB" />
+      <stop offset="1" stop-color="#6D28D9" />
+    </linearGradient>
+    <linearGradient id="ai_star2_l" x1="13.9" y1="6.4" x2="16.8" y2="9.3" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" />
+      <stop offset="1" stop-color="#2563EB" />
+    </linearGradient>
+  </defs>
 </svg>

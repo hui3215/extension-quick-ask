@@ -146,16 +146,18 @@ internal sealed partial class WebSearchConfigListPage : ListPage
                 },
             };
 
+            var engineIcon = IconCatalog.GetWebSearchEngineIcon(desc.EngineId);
             items.Add(new ListItem(formPage)
             {
                 Section = desc.IsFreeZeroKey ? "免 Key 免费引擎（开箱即用）" : "专业搜索 API / 自建引擎",
                 Title = desc.DisplayName,
                 Subtitle = desc.Subtitle,
-                Icon = IconCatalog.WebSearch,
+                Icon = engineIcon,
                 Tags = [.. tags],
                 Details = new Details
                 {
                     Title = desc.DisplayName,
+                    HeroImage = engineIcon,
                     Body = body.ToString(),
                     Size = ContentSize.Medium,
                     Metadata =

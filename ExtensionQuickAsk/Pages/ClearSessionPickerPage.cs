@@ -77,7 +77,7 @@ internal sealed partial class ClearSessionPickerPage : DynamicListPage
                 Section = isRunning ? "后台运行中" : "历史会话",
                 Title = IconCatalog.FormatShortTitle(session.Title, 22),
                 Subtitle = subtitle,
-                Icon = isRunning ? IconCatalog.StatusStreaming : IconCatalog.GetProviderIcon(session.ProviderId),
+                Icon = isRunning ? IconCatalog.StatusStreaming : IconCatalog.GetModelIcon(session.ProviderId, session.Model),
                 Tags = [.. tags],
                 MoreCommands =
                 [

@@ -31,8 +31,8 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
         Id = $"quickask.provider.models.{_providerId}";
         Name = $"管理 {cfg.DisplayName} 模型列表";
         Title = $"模型列表 · {cfg.DisplayName}";
-        Icon = IconCatalog.GetProviderIcon(_providerId);
-        AccentColor = IconCatalog.GetProviderAccentColor(_providerId);
+        Icon = IconCatalog.GetProviderIcon(cfg);
+        AccentColor = IconCatalog.GetProviderAccentColor(cfg);
         PlaceholderText = "搜索模型名称、上下文大小或能力（视觉 / 推理 / 已停用 / 已弃用）…";
         ShowDetails = true;
     }
@@ -288,7 +288,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
             Section = resolved.IsEnabled ? "已启用" : "未启用",
             Title = resolved.DisplayName.Value,
             Subtitle = string.Join(" · ", subtitleParts),
-            Icon = IconCatalog.GetProviderIcon(_providerId),
+            Icon = IconCatalog.GetModelIcon(cfg, resolved.Id),
             Tags = rowTags,
             Details = BuildModelDetails(cfg, resolved, rowTags),
             MoreCommands = [.. moreCommands],
@@ -393,7 +393,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
         return new Details
         {
             Title = m.DisplayName.Value,
-            HeroImage = IconCatalog.GetProviderIcon(cfg.ProviderId),
+            HeroImage = IconCatalog.GetModelIcon(cfg, m.Id),
             Body = sb.ToString(),
             Size = ContentSize.Medium,
             Metadata =

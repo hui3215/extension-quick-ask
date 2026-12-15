@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none">
+  <path d="M6.5 6.5v11" stroke="url(#sc_stem)" stroke-width="2.2" stroke-linecap="round" />
+  <path d="M6.5 12c0-2.8 2.2-4.5 5.5-4.5h5.2" stroke="url(#sc_branch)" stroke-width="2.2" stroke-linecap="round" />
+  <path d="M14.7 5l2.8 2.5-2.8 2.5" stroke="#A855F7" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+  <circle cx="6.5" cy="6" r="2.75" fill="url(#sc_n1)" />
+  <circle cx="6.5" cy="18" r="2.75" fill="url(#sc_n2)" />
+  <circle cx="17.5" cy="16.5" r="2.75" fill="url(#sc_n3)" />
+  <path d="M6.5 13c0 2 1.8 3.5 5 3.5h3.5" stroke="url(#sc_bot)" stroke-width="2.2" stroke-linecap="round" />
+  <defs>
+    <linearGradient id="sc_stem" x1="6.5" y1="6.5" x2="6.5" y2="17.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" />
+      <stop offset="1" stop-color="#0EA5E9" />
+    </linearGradient>
+    <linearGradient id="sc_branch" x1="6.5" y1="7.5" x2="17.2" y2="7.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" />
+      <stop offset="1" stop-color="#A855F7" />
+    </linearGradient>
+    <linearGradient id="sc_bot" x1="6.5" y1="16.5" x2="15" y2="16.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0EA5E9" />
+      <stop offset="1" stop-color="#14B8A6" />
+    </linearGradient>
+    <linearGradient id="sc_n1" x1="4" y1="3.5" x2="9" y2="8.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#60A5FA" />
+      <stop offset="1" stop-color="#2563EB" />
+    </linearGradient>
+    <linearGradient id="sc_n2" x1="4" y1="15.5" x2="9" y2="20.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#38BDF8" />
+      <stop offset="1" stop-color="#0284C7" />
+    </linearGradient>
+    <linearGradient id="sc_n3" x1="15" y1="14" x2="20" y2="19" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2DD4BF" />
+      <stop offset="1" stop-color="#0D9488" />
+    </linearGradient>
+  </defs>
+</svg>

@@ -148,7 +148,7 @@ internal sealed partial class TurnDetailPage : ContentPage
         Details = new Details
         {
             Title = session.Title,
-            HeroImage = IconCatalog.GetProviderIcon(providerId),
+            HeroImage = IconCatalog.GetModelIcon(providerId, model),
             Body = $"第 **{_turnIndex}** 轮历史问答精读。按 `Ctrl+Shift+C` 复制回复，`Ctrl+Shift+K` 复制代码块。",
             Size = ContentSize.Small,
             Metadata =

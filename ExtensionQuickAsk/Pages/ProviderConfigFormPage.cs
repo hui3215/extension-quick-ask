@@ -39,7 +39,8 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         Id = $"quickask.provider.config.{_providerId}";
         Name = isNewCustomProvider ? $"添加 {initialConfig.DisplayName}" : $"配置 {initialConfig.DisplayName}";
         Title = isNewCustomProvider ? $"新增服务商 · {initialConfig.DisplayName}" : $"配置 · {initialConfig.DisplayName}";
-        Icon = IconCatalog.GetProviderIcon(_providerId);
+        Icon = IconCatalog.GetProviderIcon(initialConfig);
+        AccentColor = IconCatalog.GetProviderAccentColor(initialConfig);
 
         _statusBanner = new MarkdownContent(BuildStatusMarkdown(_services, initialConfig, null, isNewCustomProvider));
         _form = new ProviderConfigForm(_services, initialConfig, isNewCustomProvider, OnStatusUpdated, RebuildForm);

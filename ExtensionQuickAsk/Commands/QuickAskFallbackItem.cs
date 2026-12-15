@@ -175,7 +175,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
             : string.Empty;
         Title = $"向 AI 提问：{titlePrefix}{IconCatalog.FormatShortTitle(displayPrompt, 30)}";
         Subtitle = $"{providerShort} · {model}{webHint} · Enter 立即回答 · Ctrl+Enter 附带剪贴板";
-        Icon = parsed.ForceWebSearch ? IconCatalog.WebSearch : IconCatalog.GetProviderIcon(cfg.ProviderId);
+        Icon = parsed.ForceWebSearch ? IconCatalog.WebSearch : IconCatalog.GetModelIcon(cfg, model);
 
         // CreateForDeferredPrompt subscribes to ZERO events until actually opened (GetContent),
         // eliminating per-keystroke event leaks and registering into PageRegistry upon launch.

@@ -170,7 +170,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                     Section = "继续对话",
                     Title = IconCatalog.FormatShortTitle(session.Title, 24),
                     Subtitle = subtitle,
-                    Icon = IconCatalog.GetStatusOrProviderIcon(effStatus, session.ProviderId),
+                    Icon = IconCatalog.GetStatusOrModelIcon(effStatus, session.ProviderId, session.Model),
                     Tags = [.. tags],
                     Details = BuildSessionResumeDetails(session, effStatus, latestTurn, live),
                     MoreCommands =
@@ -235,12 +235,12 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                         Foreground = IconCatalog.StreamingColor,
                         Background = IconCatalog.StreamingBackground,
                     },
-                    IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel),
+                    IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel, targetCfg),
                 ],
                 Details = new Details
                 {
                     Title = "剪贴板链接已识别",
-                    HeroImage = IconCatalog.GetProviderIcon(targetCfg.ProviderId),
+                    HeroImage = IconCatalog.GetModelIcon(targetCfg, targetCfg.DefaultModel),
                     Body = $"检测到剪贴板包含网页链接：\n\n`{clipUrl.AbsoluteUri}`\n\n按 `Enter` 自动抓取正文并总结；也可直接在上方输入具体问题（如“提炼 API 变更点”）。",
                     Size = ContentSize.Small,
                 },
@@ -262,11 +262,11 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 Title = $"一键分析当前剪贴板（{clip.FormatSummary()}）",
                 Subtitle = $"使用 {targetCfg.GetShortDisplayTag()} · {targetCfg.DefaultModel}",
                 Icon = IconCatalog.Clipboard,
-                Tags = [IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel)],
+                Tags = [IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel, targetCfg)],
                 Details = new Details
                 {
                     Title = "剪贴板预览",
-                    HeroImage = IconCatalog.GetProviderIcon(targetCfg.ProviderId),
+                    HeroImage = IconCatalog.GetModelIcon(targetCfg, targetCfg.DefaultModel),
                     Body = clip.FormatPreviewMarkdown(340),
                     Size = ContentSize.Medium,
                     Metadata =
@@ -274,7 +274,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                         new DetailsElement
                         {
                             Key = "目标模型",
-                            Data = new DetailsTags { Tags = [IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel)] },
+                            Data = new DetailsTags { Tags = [IconCatalog.CreateModelTag(targetCfg.ProviderId, targetCfg.DefaultModel, targetCfg)] },
                         },
                     ],
                 },
@@ -348,7 +348,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             var tmplDetails = new Details
             {
                 Title = $"{tmpl.Command} · {tmpl.Title}",
-                HeroImage = IconCatalog.GetProviderIcon(tmplProviderCfg.ProviderId),
+                HeroImage = IconCatalog.GetModelIcon(tmplProviderCfg, tmplModel),
                 Body = tmpl.AttachClipboard
                     ? $"按 `Tab` 补全 `{tmplPrefix}` 后继续输入指令，提交时将自动附带当前剪贴板。\n\n{clip.FormatPreviewMarkdown(220)}"
                     : $"按 `Tab` 补全 `{tmplPrefix}` 后直接输入问题，回车即按该角色预设流式回答。\n\n> **角色预设**：{tmpl.SystemPrompt}",
@@ -553,18 +553,19 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 if (token.StartsWith('@') && providerHint.Token.TrimEnd().StartsWith(token, StringComparison.OrdinalIgnoreCase))
                 {
                     var pCfg = _services.Repository.GetProviderConfig(providerHint.ProviderId);
+                    var pIcon = IconCatalog.GetProviderIcon(pCfg);
                     items.Add(new ListItem(new AnonymousCommand(() => SearchText = providerHint.Token)
                     {
                         Name = $"路由至 {providerHint.DisplayLabel}",
-                        Icon = IconCatalog.GetProviderIcon(providerHint.ProviderId),
+                        Icon = pIcon,
                         Result = CommandResult.KeepOpen(),
                     })
                     {
                         Section = "临时指定服务商（按 Tab 或 Enter）",
                         Title = $"{providerHint.Token.Trim()}  使用 {providerHint.DisplayLabel}",
                         Subtitle = $"默认模型：{pCfg.DefaultModel}",
-                        Icon = IconCatalog.GetProviderIcon(providerHint.ProviderId),
-                        Tags = [IconCatalog.CreateModelTag(pCfg.ProviderId, pCfg.DefaultModel)],
+                        Icon = pIcon,
+                        Tags = [IconCatalog.CreateModelTag(pCfg.ProviderId, pCfg.DefaultModel, pCfg)],
                         TextToSuggest = providerHint.Token,
                     });
                 }
@@ -580,17 +581,19 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                          (modelHint.ModelId.Contains(modelQuery, StringComparison.OrdinalIgnoreCase) ||
                           modelHint.DisplayName.Contains(modelQuery, StringComparison.OrdinalIgnoreCase))))
                     {
+                        var mCfg = _services.Repository.GetProviderConfig(modelHint.ProviderId);
+                        var mIcon = IconCatalog.GetModelIcon(mCfg, modelHint.ModelId);
                         items.Add(new ListItem(new AnonymousCommand(() => SearchText = modelHint.Token)
                         {
                             Name = $"使用模型 {modelHint.DisplayName}",
-                            Icon = IconCatalog.GetProviderIcon(modelHint.ProviderId),
+                            Icon = mIcon,
                             Result = CommandResult.KeepOpen(),
                         })
                         {
                             Section = "快捷指定已启用模型（按 Tab 或 Enter）",
                             Title = $"{modelHint.Token.Trim()}  {modelHint.DisplayName}",
                             Subtitle = $"{modelHint.ProviderDisplayLabel} · {modelHint.ModelId}",
-                            Icon = IconCatalog.GetProviderIcon(modelHint.ProviderId),
+                            Icon = mIcon,
                             TextToSuggest = modelHint.Token,
                         });
                     }
@@ -736,7 +739,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             Section = "立即提问",
             Title = $"{titlePrefix}{IconCatalog.FormatShortTitle(titlePrompt, 36)}",
             Subtitle = $"{providerShort} · {resolvedModel}{webSuffix}{(attachClipPrimary && clip.HasAny ? $" · 附带 {clip.FormatSummary()}" : string.Empty)}",
-            Icon = parsed.ForceWebSearch ? IconCatalog.WebSearch : IconCatalog.GetProviderIcon(targetCfg.ProviderId),
+            Icon = parsed.ForceWebSearch ? IconCatalog.WebSearch : IconCatalog.GetModelIcon(targetCfg, resolvedModel),
             Tags = [.. primaryTags],
             Details = BuildPromptPreviewDetails(targetCfg, resolvedModel, promptText, parsed, attachClipPrimary ? clip : null),
             MoreCommands = [.. primaryMore],
@@ -1087,7 +1090,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
     {
         var global = _services.SettingsManager.GetSnapshot();
         var cfg = ResolveTargetProviderConfig(null, global);
-        AccentColor = IconCatalog.GetProviderAccentColor(cfg.ProviderId);
+        AccentColor = IconCatalog.GetProviderAccentColor(cfg);
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)
@@ -1143,7 +1146,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
 
         var tags = new List<ITag>
         {
-            IconCatalog.CreateModelTag(cfg.ProviderId, resolvedModel),
+            IconCatalog.CreateModelTag(cfg.ProviderId, resolvedModel, cfg),
         };
         if (!string.IsNullOrWhiteSpace(parsed.PresetKey))
         {
@@ -1157,7 +1160,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         return new Details
         {
             Title = $"{cfg.DisplayName} · {resolvedModel}",
-            HeroImage = IconCatalog.GetProviderIcon(cfg.ProviderId),
+            HeroImage = IconCatalog.GetModelIcon(cfg, resolvedModel),
             Body = sb.ToString().Trim(),
             Size = ContentSize.Medium,
             Metadata =
@@ -1189,7 +1192,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         return new Details
         {
             Title = session.Title,
-            HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+            HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
             Body = MarkdownConversationFormatter.FormatSessionPreviewMarkdown(session, latestTurn, live),
             Size = ContentSize.Medium,
             Metadata =
@@ -1228,7 +1231,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 {
                     Id = "default",
                     Name = $"默认 · {defaultCfg.GetShortDisplayTag()}",
-                    Icon = IconCatalog.GetProviderIcon(defaultCfg.ProviderId),
+                    Icon = IconCatalog.GetProviderIcon(defaultCfg),
                 },
                 new Separator("临时切换服务商"),
             };
@@ -1239,7 +1242,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 {
                     Id = $"provider:{cfg.ProviderId}",
                     Name = $"{cfg.GetShortDisplayTag()} ({IconCatalog.ShortenModelName(cfg.DefaultModel)})",
-                    Icon = IconCatalog.GetProviderIcon(cfg.ProviderId),
+                    Icon = IconCatalog.GetProviderIcon(cfg),
                 });
             }
 

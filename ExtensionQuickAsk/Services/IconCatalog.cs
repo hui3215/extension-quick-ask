@@ -10,79 +10,204 @@ namespace ExtensionQuickAsk.Services;
 
 internal static class IconCatalog
 {
-    // Dual-theme brand SVG icons (app brand + 5 AI providers)
+    // Extension brand icon (dual-theme Fluent 2 gradient, path preserved for README.md & build-msix.ps1)
     public static IconInfo AppBrand { get; } =
         IconHelpers.FromRelativePaths(@"Assets\Icons\ai-chat-light.svg", @"Assets\Icons\ai-chat-dark.svg");
 
+    // Official AI provider & model family brand logos (Direct2D-normalized SVGs)
     public static IconInfo OpenAiBrand { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\openai-light.svg", @"Assets\Icons\openai-dark.svg");
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\openai-light.svg", @"Assets\Icons\Brands\openai-dark.svg");
 
     public static IconInfo AnthropicBrand { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\anthropic-light.svg", @"Assets\Icons\anthropic-dark.svg");
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\anthropic-light.svg", @"Assets\Icons\Brands\anthropic-dark.svg");
+
+    public static IconInfo ClaudeBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\claude.svg");
 
     public static IconInfo DeepSeekBrand { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\deepseek-light.svg", @"Assets\Icons\deepseek-dark.svg");
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\deepseek.svg");
 
     public static IconInfo GeminiBrand { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\gemini-light.svg", @"Assets\Icons\gemini-dark.svg");
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\gemini.svg");
+
+    public static IconInfo GemmaBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\gemma.svg");
+
+    public static IconInfo GoogleBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\google.svg");
 
     public static IconInfo ZhipuBrand { get; } =
-        IconHelpers.FromRelativePaths(@"Assets\Icons\zhipu-light.svg", @"Assets\Icons\zhipu-dark.svg");
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\zhipu.svg");
 
-    // Functional icons aligned to native Windows 11 Segoe Fluent Icons
-    public static IconInfo QuickAsk { get; } = new("\uE945");        // LightningBolt
-    public static IconInfo TestConnection { get; } = new("\uE839");  // NetworkTower
-    public static IconInfo VisionCapability { get; } = new("\uE7B3"); // View / Eye
-    public static IconInfo AttachFile { get; } = new("\uE723");      // Attach
-    public static IconInfo AttachImage { get; } = new("\uE91B");     // Photo2
-    public static IconInfo NewSession { get; } = new("\uE710");      // Add
-    public static IconInfo Sessions { get; } = new("\uE8F2");        // ChatBubbles
-    public static IconInfo ActiveTasks { get; } = new("\uE9D9");     // Diagnostic / Activity
-    public static IconInfo ClearMessages { get; } = new("\uEA99");   // Erase
-    public static IconInfo Delete { get; } = new("\uE74D");          // Delete
-    public static IconInfo Settings { get; } = new("\uE713");        // Settings
-    public static IconInfo ProviderConfig { get; } = new("\uE99A");  // AI Chip / Robot
-    public static IconInfo SwitchModel { get; } = new("\uE8AB");     // Switch
-    public static IconInfo ModelList { get; } = new("\uE8FD");       // BulletedList
-    public static IconInfo SyncModels { get; } = new("\uE895");      // Sync
-    public static IconInfo Edit { get; } = new("\uE70F");            // Edit pencil
-    public static IconInfo ToggleEnabled { get; } = new("\uF19E");   // Toggle switch
-    public static IconInfo Clipboard { get; } = new("\uE77F");       // Paste / Clipboard
-    public static IconInfo Stop { get; } = new("\uE71A");            // Stop
-    public static IconInfo ContinuePlay { get; } = new("\uE768");    // Play
-    public static IconInfo Regenerate { get; } = new("\uE72C");      // Refresh
-    public static IconInfo Copy { get; } = new("\uE8C8");            // Copy
-    public static IconInfo CodeBlock { get; } = new("\uE943");       // Code
-    public static IconInfo Export { get; } = new("\uEDE1");          // Export
-    public static IconInfo History { get; } = new("\uE81C");         // History
-    public static IconInfo Pin { get; } = new("\uE718");             // Pin
-    public static IconInfo Unpin { get; } = new("\uE77A");           // Unpin
-    public static IconInfo Rename { get; } = new("\uE8AC");          // Rename
-    public static IconInfo SplitContext { get; } = new("\uE8B4");    // Split / New Context
-    public static IconInfo FollowUp { get; } = new("\uE724");        // Send
-    public static IconInfo CheckMark { get; } = new("\uE73E");       // CheckMark
-    public static IconInfo ReasoningCapability { get; } = new("\uEA80"); // Lightbulb / Reasoning
-    public static IconInfo TemplateSlash { get; } = new("\uE756");   // CommandPrompt / Slash
-    public static IconInfo TokenStats { get; } = new("\uE9D2");      // BarChart4 / Token usage stats
-    public static IconInfo Memory { get; } = new("\uE8F1");          // Library / Long-term memory
-    public static IconInfo TodoList { get; } = new("\uE9D5");        // Checklist / Todo list
-    public static IconInfo TodoUnchecked { get; } = new("\uE739");   // Checkbox
-    public static IconInfo TodoChecked { get; } = new("\uE73A");     // CheckboxComposite
-    public static IconInfo Calendar { get; } = new("\uE787");        // Calendar / Due date
-    public static IconInfo PriorityFlag { get; } = new("\uE7C1");    // Flag / Priority
-    public static IconInfo CategoryTag { get; } = new("\uE8EC");     // Tag / Category
-    public static IconInfo ReminderBell { get; } = new("\uEA8F");    // Ringer / Reminder
-    public static IconInfo Import { get; } = new("\uE8B5");          // Import
-    public static IconInfo AiSparkle { get; } = new("\uEA80");       // Lightbulb / AI Extract
-    public static IconInfo Clock { get; } = new("\uE823");           // Recent / Clock
-    public static IconInfo WebSearch { get; } = new("\uE774");       // Globe / Web Search
-    public static IconInfo Tools { get; } = new("\uEC7A");           // DeveloperTools / AI Tools
+    public static IconInfo ChatGlmBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\chatglm.svg");
 
-    // Unified status icons (Segoe Fluent Icons)
-    public static IconInfo StatusStreaming { get; } = new("\uE895"); // Sync / Generating
-    public static IconInfo StatusUnread { get; } = new("\uE734");    // Star / Unread highlight
-    public static IconInfo StatusPaused { get; } = new("\uE769");    // Pause
-    public static IconInfo StatusError { get; } = new("\uE7BA");     // Warning
+    public static IconInfo OllamaBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\ollama-light.svg", @"Assets\Icons\Brands\ollama-dark.svg");
+
+    public static IconInfo OpenRouterBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\openrouter-light.svg", @"Assets\Icons\Brands\openrouter-dark.svg");
+
+    public static IconInfo SiliconFlowBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\siliconflow.svg");
+
+    public static IconInfo VolcengineBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\volcengine.svg");
+
+    public static IconInfo DoubaoBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\doubao.svg");
+
+    public static IconInfo QwenBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\qwen-light.svg", @"Assets\Icons\Brands\qwen-dark.svg");
+
+    public static IconInfo MetaBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\meta.svg");
+
+    public static IconInfo MistralBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\mistral.svg");
+
+    public static IconInfo GrokBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\grok-light.svg", @"Assets\Icons\Brands\grok-dark.svg");
+
+    public static IconInfo XaiBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\xai-light.svg", @"Assets\Icons\Brands\xai-dark.svg");
+
+    public static IconInfo KimiBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\kimi-light.svg", @"Assets\Icons\Brands\kimi-dark.svg");
+
+    public static IconInfo MiniMaxBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\minimax.svg");
+
+    public static IconInfo HunyuanBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\hunyuan.svg");
+
+    public static IconInfo CohereBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\cohere.svg");
+
+    public static IconInfo PerplexityBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\perplexity.svg");
+
+    public static IconInfo YiBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\yi-light.svg", @"Assets\Icons\Brands\yi-dark.svg");
+
+    public static IconInfo StepFunBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\stepfun.svg");
+
+    public static IconInfo BaichuanBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\baichuan.svg");
+
+    public static IconInfo WenxinBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\wenxin.svg");
+
+    public static IconInfo SparkBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\spark.svg");
+
+    public static IconInfo MicrosoftBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\microsoft.svg");
+
+    public static IconInfo NvidiaBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\nvidia.svg");
+
+    public static IconInfo GroqBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\groq-light.svg", @"Assets\Icons\Brands\groq-dark.svg");
+
+    public static IconInfo TogetherBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\together.svg");
+
+    public static IconInfo FireworksBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\fireworks-light.svg", @"Assets\Icons\Brands\fireworks-dark.svg");
+
+    public static IconInfo AzureAiBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\azureai.svg");
+
+    public static IconInfo BedrockBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\bedrock.svg");
+
+    public static IconInfo VertexAiBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\vertexai.svg");
+
+    public static IconInfo HuggingFaceBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\huggingface.svg");
+
+    public static IconInfo GitHubBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\github-light.svg", @"Assets\Icons\Brands\github-dark.svg");
+
+    // Official Web Search Engine logos
+    public static IconInfo SearchAutoBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Commands\search-auto.svg");
+
+    public static IconInfo SearchBingBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\search-bing.svg");
+
+    public static IconInfo SearchDuckDuckGoBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\search-duckduckgo.svg");
+
+    public static IconInfo SearchTavilyBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\search-tavily.svg");
+
+    public static IconInfo SearchBraveBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\search-brave.svg");
+
+    public static IconInfo SearchBochaBrand { get; } =
+        IconHelpers.FromRelativePath(@"Assets\Icons\Brands\search-bocha.svg");
+
+    public static IconInfo SearchSearXngBrand { get; } =
+        IconHelpers.FromRelativePaths(@"Assets\Icons\Brands\search-searxng-light.svg", @"Assets\Icons\Brands\search-searxng-dark.svg");
+
+    // Rich-color Fluent 2 Color command, feature, item, and action icons (aligned to PowerToys Command Palette)
+    public static IconInfo QuickAsk { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\quick-ask.svg");
+    public static IconInfo TestConnection { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\test-connection.svg");
+    public static IconInfo VisionCapability { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\vision.svg");
+    public static IconInfo AttachFile { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\attach-file.svg");
+    public static IconInfo AttachImage { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\attach-image.svg");
+    public static IconInfo NewSession { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\new-session.svg");
+    public static IconInfo Sessions { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\sessions.svg");
+    public static IconInfo ActiveTasks { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\active-tasks.svg");
+    public static IconInfo ClearMessages { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\clear-messages.svg");
+    public static IconInfo Delete { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\delete.svg");
+    public static IconInfo Settings { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\settings.svg");
+    public static IconInfo ProviderConfig { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\provider-config.svg");
+    public static IconInfo SwitchModel { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\switch-model.svg");
+    public static IconInfo ModelList { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\model-list.svg");
+    public static IconInfo SyncModels { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\sync-models.svg");
+    public static IconInfo Edit { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\edit.svg");
+    public static IconInfo ToggleEnabled { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\toggle-enabled.svg");
+    public static IconInfo Clipboard { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\clipboard.svg");
+    public static IconInfo Stop { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\stop.svg");
+    public static IconInfo ContinuePlay { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\continue-play.svg");
+    public static IconInfo Regenerate { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\regenerate.svg");
+    public static IconInfo Copy { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\copy.svg");
+    public static IconInfo CodeBlock { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\code-block.svg");
+    public static IconInfo Export { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\export.svg");
+    public static IconInfo History { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\history.svg");
+    public static IconInfo Pin { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\pin.svg");
+    public static IconInfo Unpin { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\unpin.svg");
+    public static IconInfo Rename { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\rename.svg");
+    public static IconInfo SplitContext { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\split-context.svg");
+    public static IconInfo FollowUp { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\follow-up.svg");
+    public static IconInfo CheckMark { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\check-mark.svg");
+    public static IconInfo ReasoningCapability { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\reasoning.svg");
+    public static IconInfo TemplateSlash { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\template-slash.svg");
+    public static IconInfo TokenStats { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\token-stats.svg");
+    public static IconInfo Memory { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\memory.svg");
+    public static IconInfo TodoList { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\todo-list.svg");
+    public static IconInfo TodoUnchecked { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\todo-unchecked.svg");
+    public static IconInfo TodoChecked { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\todo-checked.svg");
+    public static IconInfo Calendar { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\calendar.svg");
+    public static IconInfo PriorityFlag { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\priority-flag.svg");
+    public static IconInfo CategoryTag { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\category-tag.svg");
+    public static IconInfo ReminderBell { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\reminder-bell.svg");
+    public static IconInfo Import { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\import.svg");
+    public static IconInfo AiSparkle { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\ai-sparkle.svg");
+    public static IconInfo Clock { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\clock.svg");
+    public static IconInfo WebSearch { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\web-search.svg");
+    public static IconInfo Tools { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\tools.svg");
+
+    // Rich-color Fluent 2 Color status icons
+    public static IconInfo StatusStreaming { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\status-streaming.svg");
+    public static IconInfo StatusUnread { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\status-unread.svg");
+    public static IconInfo StatusPaused { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\status-paused.svg");
+    public static IconInfo StatusError { get; } = IconHelpers.FromRelativePath(@"Assets\Icons\Commands\status-error.svg");
 
     // Fluent 2 calibrated semantic foreground colors (balanced readability on both Light & Dark Mica)
     public static OptionalColor StreamingColor { get; } = ColorHelpers.FromRgb(0, 120, 212);
@@ -100,12 +225,18 @@ internal static class IconCatalog
     public static OptionalColor PinnedBackground { get; } = ColorHelpers.FromArgb(34, 135, 100, 184);
     public static OptionalColor MutedBackground { get; } = ColorHelpers.FromArgb(26, 120, 132, 146);
 
-    // Subtle provider page accents
+    // Subtle brand page accents
     public static OptionalColor OpenAiAccent { get; } = ColorHelpers.FromRgb(16, 137, 105);
-    public static OptionalColor AnthropicAccent { get; } = ColorHelpers.FromRgb(196, 114, 72);
-    public static OptionalColor DeepSeekAccent { get; } = ColorHelpers.FromRgb(58, 114, 224);
+    public static OptionalColor AnthropicAccent { get; } = ColorHelpers.FromRgb(217, 119, 87);
+    public static OptionalColor DeepSeekAccent { get; } = ColorHelpers.FromRgb(77, 107, 254);
     public static OptionalColor GeminiAccent { get; } = ColorHelpers.FromRgb(66, 133, 244);
-    public static OptionalColor ZhipuAccent { get; } = ColorHelpers.FromRgb(94, 106, 210);
+    public static OptionalColor ZhipuAccent { get; } = ColorHelpers.FromRgb(56, 89, 255);
+    public static OptionalColor SiliconFlowAccent { get; } = ColorHelpers.FromRgb(110, 41, 246);
+    public static OptionalColor VolcengineAccent { get; } = ColorHelpers.FromRgb(0, 110, 255);
+    public static OptionalColor OpenRouterAccent { get; } = ColorHelpers.FromRgb(99, 102, 241);
+    public static OptionalColor QwenAccent { get; } = ColorHelpers.FromRgb(97, 92, 237);
+    public static OptionalColor MistralAccent { get; } = ColorHelpers.FromRgb(250, 80, 15);
+    public static OptionalColor MiniMaxAccent { get; } = ColorHelpers.FromRgb(226, 22, 126);
 
     // Feature page accents (Fluent 2 harmonized)
     public static OptionalColor TokenUsageAccent { get; } = ColorHelpers.FromRgb(0, 130, 114);
@@ -113,58 +244,128 @@ internal static class IconCatalog
     public static OptionalColor TodoAccent { get; } = ColorHelpers.FromRgb(0, 120, 212);
     public static OptionalColor WebSearchAccent { get; } = ColorHelpers.FromRgb(14, 138, 168);
 
-    public static IconInfo GetProviderIcon(string? providerId)
+    public static IconInfo GetBrandIcon(BrandIconKey key) => key switch
     {
-        if (!AiProviderMetadata.IsBuiltInProviderId(providerId) && !string.IsNullOrWhiteSpace(providerId))
-        {
-            return ProviderConfig;
-        }
+        BrandIconKey.OpenAI => OpenAiBrand,
+        BrandIconKey.Anthropic => AnthropicBrand,
+        BrandIconKey.Claude => ClaudeBrand,
+        BrandIconKey.DeepSeek => DeepSeekBrand,
+        BrandIconKey.Gemini => GeminiBrand,
+        BrandIconKey.Gemma => GemmaBrand,
+        BrandIconKey.Google => GoogleBrand,
+        BrandIconKey.Zhipu => ZhipuBrand,
+        BrandIconKey.ChatGlm => ChatGlmBrand,
+        BrandIconKey.Ollama => OllamaBrand,
+        BrandIconKey.OpenRouter => OpenRouterBrand,
+        BrandIconKey.SiliconFlow => SiliconFlowBrand,
+        BrandIconKey.Volcengine => VolcengineBrand,
+        BrandIconKey.Doubao => DoubaoBrand,
+        BrandIconKey.Qwen => QwenBrand,
+        BrandIconKey.Meta => MetaBrand,
+        BrandIconKey.Mistral => MistralBrand,
+        BrandIconKey.Grok => GrokBrand,
+        BrandIconKey.Xai => XaiBrand,
+        BrandIconKey.Kimi => KimiBrand,
+        BrandIconKey.MiniMax => MiniMaxBrand,
+        BrandIconKey.Hunyuan => HunyuanBrand,
+        BrandIconKey.Cohere => CohereBrand,
+        BrandIconKey.Perplexity => PerplexityBrand,
+        BrandIconKey.Yi => YiBrand,
+        BrandIconKey.StepFun => StepFunBrand,
+        BrandIconKey.Baichuan => BaichuanBrand,
+        BrandIconKey.Wenxin => WenxinBrand,
+        BrandIconKey.Spark => SparkBrand,
+        BrandIconKey.Microsoft => MicrosoftBrand,
+        BrandIconKey.Nvidia => NvidiaBrand,
+        BrandIconKey.Groq => GroqBrand,
+        BrandIconKey.Together => TogetherBrand,
+        BrandIconKey.Fireworks => FireworksBrand,
+        BrandIconKey.AzureAi => AzureAiBrand,
+        BrandIconKey.Bedrock => BedrockBrand,
+        BrandIconKey.VertexAi => VertexAiBrand,
+        BrandIconKey.HuggingFace => HuggingFaceBrand,
+        BrandIconKey.GitHub => GitHubBrand,
+        BrandIconKey.GenericGateway => ProviderConfig,
+        _ => AppBrand,
+    };
 
-        return AiProviderMetadata.ParseProviderId(providerId) switch
+    public static IconInfo GetProviderIcon(ProviderConfig? cfg) =>
+        GetBrandIcon(ModelBrandResolver.ResolveProviderBrandKey(cfg));
+
+    public static IconInfo GetProviderIcon(string? providerId) =>
+        GetBrandIcon(ModelBrandResolver.ResolveProviderBrandKey(providerId));
+
+    public static IconInfo GetPresetIcon(CustomProviderPreset? preset) =>
+        GetBrandIcon(ModelBrandResolver.ResolvePresetBrandKey(preset));
+
+    public static IconInfo GetModelIcon(ProviderConfig? cfg, string? modelId) =>
+        GetBrandIcon(ModelBrandResolver.ResolveModelBrandKey(modelId, cfg));
+
+    public static IconInfo GetModelIcon(string? providerId, string? modelId, ProviderConfig? cfg = null) =>
+        cfg is not null
+            ? GetBrandIcon(ModelBrandResolver.ResolveModelBrandKey(modelId, cfg))
+            : GetBrandIcon(ModelBrandResolver.ResolveModelBrandKey(modelId, providerId));
+
+    public static IconInfo GetWebSearchEngineIcon(string? engineId) =>
+        ModelBrandResolver.ResolveWebSearchEngineIconKey(engineId) switch
         {
-            AiProviderType.OpenAI => OpenAiBrand,
-            AiProviderType.Anthropic => AnthropicBrand,
-            AiProviderType.DeepSeek => DeepSeekBrand,
-            AiProviderType.Gemini => GeminiBrand,
-            AiProviderType.Zhipu => ZhipuBrand,
-            _ => AppBrand,
+            SearchEngineIconKey.Bing => SearchBingBrand,
+            SearchEngineIconKey.DuckDuckGo => SearchDuckDuckGoBrand,
+            SearchEngineIconKey.Tavily => SearchTavilyBrand,
+            SearchEngineIconKey.Brave => SearchBraveBrand,
+            SearchEngineIconKey.Google => GoogleBrand,
+            SearchEngineIconKey.Bocha => SearchBochaBrand,
+            SearchEngineIconKey.SearXng => SearchSearXngBrand,
+            _ => SearchAutoBrand,
         };
-    }
 
-    public static OptionalColor GetProviderAccentColor(string? providerId)
+    public static OptionalColor GetBrandAccentColor(BrandIconKey key) => key switch
     {
-        if (!AiProviderMetadata.IsBuiltInProviderId(providerId) && !string.IsNullOrWhiteSpace(providerId))
-        {
-            return StreamingColor;
-        }
+        BrandIconKey.OpenAI => OpenAiAccent,
+        BrandIconKey.Anthropic or BrandIconKey.Claude => AnthropicAccent,
+        BrandIconKey.DeepSeek => DeepSeekAccent,
+        BrandIconKey.Gemini or BrandIconKey.Gemma or BrandIconKey.Google or BrandIconKey.VertexAi => GeminiAccent,
+        BrandIconKey.Zhipu or BrandIconKey.ChatGlm => ZhipuAccent,
+        BrandIconKey.SiliconFlow or BrandIconKey.Fireworks => SiliconFlowAccent,
+        BrandIconKey.Volcengine or BrandIconKey.Doubao or BrandIconKey.Hunyuan or BrandIconKey.StepFun => VolcengineAccent,
+        BrandIconKey.OpenRouter or BrandIconKey.Bedrock => OpenRouterAccent,
+        BrandIconKey.Qwen => QwenAccent,
+        BrandIconKey.Mistral or BrandIconKey.Groq or BrandIconKey.Baichuan => MistralAccent,
+        BrandIconKey.MiniMax or BrandIconKey.Together => MiniMaxAccent,
+        BrandIconKey.Perplexity => WebSearchAccent,
+        BrandIconKey.Nvidia => UnreadColor,
+        _ => StreamingColor,
+    };
 
-        return AiProviderMetadata.ParseProviderId(providerId) switch
-        {
-            AiProviderType.OpenAI => OpenAiAccent,
-            AiProviderType.Anthropic => AnthropicAccent,
-            AiProviderType.DeepSeek => DeepSeekAccent,
-            AiProviderType.Gemini => GeminiAccent,
-            AiProviderType.Zhipu => ZhipuAccent,
-            _ => StreamingColor,
-        };
-    }
+    public static OptionalColor GetProviderAccentColor(ProviderConfig? cfg) =>
+        GetBrandAccentColor(ModelBrandResolver.ResolveProviderBrandKey(cfg));
 
-    public static OptionalColor GetPageAccentColor(SessionRunStatus status, string? providerId) => status switch
+    public static OptionalColor GetProviderAccentColor(string? providerId) =>
+        GetBrandAccentColor(ModelBrandResolver.ResolveProviderBrandKey(providerId));
+
+    public static OptionalColor GetPageAccentColor(SessionRunStatus status, string? providerId, string? modelId = null) => status switch
     {
         SessionRunStatus.Pending or SessionRunStatus.Streaming => StreamingColor,
         SessionRunStatus.Error => ErrorColor,
         SessionRunStatus.Paused => PausedColor,
         SessionRunStatus.CompletedUnread => UnreadColor,
-        _ => GetProviderAccentColor(providerId),
+        _ => GetBrandAccentColor(ModelBrandResolver.ResolveModelBrandKey(modelId, providerId)),
     };
 
-    public static IconInfo GetStatusOrProviderIcon(SessionRunStatus status, string? providerId) => status switch
+    public static IconInfo GetStatusOrProviderIcon(SessionRunStatus status, string? providerId) =>
+        GetStatusOrModelIcon(status, providerId, modelId: null);
+
+    public static IconInfo GetStatusOrModelIcon(
+        SessionRunStatus status,
+        string? providerId,
+        string? modelId,
+        ProviderConfig? cfg = null) => status switch
     {
         SessionRunStatus.Pending or SessionRunStatus.Streaming => StatusStreaming,
         SessionRunStatus.CompletedUnread => StatusUnread,
         SessionRunStatus.Paused => StatusPaused,
         SessionRunStatus.Error => StatusError,
-        _ => GetProviderIcon(providerId),
+        _ => GetModelIcon(providerId, modelId, cfg),
     };
 
     public static Tag? CreateStatusTag(SessionRunStatus status, ChatRuntimeSnapshot? live = null) => status switch
@@ -350,14 +551,17 @@ internal static class IconCatalog
         return tag;
     }
 
-    public static Tag CreateModelTag(string? providerId, string? model)
+    public static Tag CreateModelTag(string? providerId, string? model, ProviderConfig? cfg = null)
     {
         var label = string.IsNullOrWhiteSpace(model)
-            ? AiProviderMetadata.GetShortTagName(providerId)
+            ? (cfg?.GetShortDisplayTag() ?? AiProviderMetadata.GetShortTagName(providerId))
             : ShortenModelName(model);
+        var providerDisplay = cfg?.DisplayName
+            ?? AiProviderMetadata.GetDefaultDisplayName(AiProviderMetadata.ParseProviderId(providerId));
         return new Tag(label)
         {
-            ToolTip = $"{AiProviderMetadata.GetDefaultDisplayName(AiProviderMetadata.ParseProviderId(providerId))} / {model}",
+            Icon = GetModelIcon(providerId, model, cfg),
+            ToolTip = $"{providerDisplay} / {model}",
         };
     }
 

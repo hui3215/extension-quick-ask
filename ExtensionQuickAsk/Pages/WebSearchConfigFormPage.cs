@@ -30,7 +30,7 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
         Id = $"quickask.websearch.config.{_engineId}";
         Name = $"配置 {desc.ShortName}";
         Title = $"搜索引擎配置 · {desc.ShortName}";
-        Icon = IconCatalog.WebSearch;
+        Icon = IconCatalog.GetWebSearchEngineIcon(_engineId);
         AccentColor = IconCatalog.WebSearchAccent;
 
         _statusBanner = new MarkdownContent(BuildStatusMarkdown(desc, cfg, isDefault, feedback: null));

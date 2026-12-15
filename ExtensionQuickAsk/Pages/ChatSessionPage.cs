@@ -84,8 +84,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         Title = IconCatalog.FormatShortTitle(
             string.IsNullOrWhiteSpace(deferredRequest.Prompt) ? "剪贴板提问" : deferredRequest.Prompt,
             18);
-        Icon = deferredRequest.ProviderId is not null
-            ? IconCatalog.GetProviderIcon(deferredRequest.ProviderId)
+        Icon = deferredRequest.ProviderId is not null || !string.IsNullOrWhiteSpace(deferredRequest.Model)
+            ? IconCatalog.GetModelIcon(deferredRequest.ProviderId, deferredRequest.Model)
             : IconCatalog.QuickAsk;
 
         // Zero event subscriptions in constructor: discarded keystroke previews are immediately GC-eligible.
@@ -185,8 +185,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                                    recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
 
                 Title = session.Title;
-                Icon = IconCatalog.GetStatusOrProviderIcon(effectiveStatus, session.ProviderId);
-                AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId);
+                Icon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model, providerCfg);
+                AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId, session.Model);
                 IsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
 
                 var formatOptions = new ConversationFormatOptions(
@@ -743,7 +743,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         return new Details
         {
             Title = session.Title,
-            HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+            HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
             Body = bodySb.ToString(),
             Size = ContentSize.Small,
             Metadata = [.. metadata],

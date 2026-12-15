@@ -139,7 +139,7 @@ internal sealed partial class SwitchModelPage : ListPage
                     Section = cfg.DisplayName,
                     Title = resolved.DisplayName.Value,
                     Subtitle = $"{model} · 最大输出 {resolved.MaxOutputBadge}{(resolved.IsDeprecated ? " · 已弃用" : string.Empty)}",
-                    Icon = IconCatalog.GetProviderIcon(cfg.ProviderId),
+                    Icon = IconCatalog.GetModelIcon(cfg, model),
                     Tags = [.. tags],
                 });
             }

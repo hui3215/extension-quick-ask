@@ -25,7 +25,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         PlaceholderText = "搜索会话标题、模型或历史消息…（↑/↓ 预览末轮问答 · Ctrl+Shift+C 直接复制）";
         ShowDetails = true;
 
-        _filters = new SessionListFilters();
+        _filters = new SessionListFilters(_services);
         _filters.PropChanged += (_, _) => RaiseItemsChanged();
         Filters = _filters;
 
@@ -122,7 +122,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
             Section = sectionName,
             Title = IconCatalog.FormatShortTitle(session.Title, 22),
             Subtitle = subtitle,
-            Icon = IconCatalog.GetStatusOrProviderIcon(effectiveStatus, session.ProviderId),
+            Icon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model),
             Tags = [.. tags],
             Details = details,
             MoreCommands = moreCommands,
@@ -403,7 +403,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         return new Details
         {
             Title = session.Title,
-            HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+            HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
             Body = MarkdownConversationFormatter.FormatSessionPreviewMarkdown(session, latestTurn, live),
             Size = ContentSize.Medium,
             Metadata = [.. metadata],
@@ -420,23 +420,41 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
 
     private sealed partial class SessionListFilters : Filters
     {
-        public SessionListFilters()
+        private readonly AppServices _services;
+
+        public SessionListFilters(AppServices services)
         {
+            _services = services;
             CurrentFilterId = "all";
         }
 
-        public override IFilterItem[] GetFilters() =>
-        [
-            new Filter { Id = "all", Name = "全部会话", Icon = IconCatalog.Sessions },
-            new Filter { Id = "active", Name = "后台进行中 / 暂停", Icon = IconCatalog.StatusStreaming },
-            new Filter { Id = "unread", Name = "未读新回复", Icon = IconCatalog.StatusUnread },
-            new Filter { Id = "error", Name = "请求异常", Icon = IconCatalog.StatusError },
-            new Separator("按 AI 平台筛选"),
-            new Filter { Id = $"provider:{AiProviderMetadata.OpenAiId}", Name = "OpenAI", Icon = IconCatalog.OpenAiBrand },
-            new Filter { Id = $"provider:{AiProviderMetadata.AnthropicId}", Name = "Claude", Icon = IconCatalog.AnthropicBrand },
-            new Filter { Id = $"provider:{AiProviderMetadata.DeepSeekId}", Name = "DeepSeek", Icon = IconCatalog.DeepSeekBrand },
-            new Filter { Id = $"provider:{AiProviderMetadata.GeminiId}", Name = "Gemini", Icon = IconCatalog.GeminiBrand },
-            new Filter { Id = $"provider:{AiProviderMetadata.ZhipuId}", Name = "智谱 GLM", Icon = IconCatalog.ZhipuBrand },
-        ];
+        public override IFilterItem[] GetFilters()
+        {
+            var items = new List<IFilterItem>
+            {
+                new Filter { Id = "all", Name = "全部会话", Icon = IconCatalog.Sessions },
+                new Filter { Id = "active", Name = "后台进行中 / 暂停", Icon = IconCatalog.StatusStreaming },
+                new Filter { Id = "unread", Name = "未读新回复", Icon = IconCatalog.StatusUnread },
+                new Filter { Id = "error", Name = "请求异常", Icon = IconCatalog.StatusError },
+                new Separator("按 AI 平台筛选"),
+                new Filter { Id = $"provider:{AiProviderMetadata.OpenAiId}", Name = "OpenAI", Icon = IconCatalog.OpenAiBrand },
+                new Filter { Id = $"provider:{AiProviderMetadata.AnthropicId}", Name = "Claude", Icon = IconCatalog.ClaudeBrand },
+                new Filter { Id = $"provider:{AiProviderMetadata.DeepSeekId}", Name = "DeepSeek", Icon = IconCatalog.DeepSeekBrand },
+                new Filter { Id = $"provider:{AiProviderMetadata.GeminiId}", Name = "Gemini", Icon = IconCatalog.GeminiBrand },
+                new Filter { Id = $"provider:{AiProviderMetadata.ZhipuId}", Name = "智谱 GLM", Icon = IconCatalog.ZhipuBrand },
+            };
+
+            foreach (var cfg in _services.Repository.GetAllProviderConfigs().Where(c => c.IsCustom && c.Enabled))
+            {
+                items.Add(new Filter
+                {
+                    Id = $"provider:{cfg.ProviderId}",
+                    Name = cfg.GetShortDisplayTag(),
+                    Icon = IconCatalog.GetProviderIcon(cfg),
+                });
+            }
+
+            return [.. items];
+        }
     }
 }

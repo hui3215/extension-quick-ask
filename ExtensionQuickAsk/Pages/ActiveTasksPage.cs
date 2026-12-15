@@ -229,12 +229,12 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
                 Section = GetSectionTitle(eff),
                 Title = IconCatalog.FormatShortTitle(session.Title, 22),
                 Subtitle = subtitle,
-                Icon = IconCatalog.GetStatusOrProviderIcon(eff, session.ProviderId),
+                Icon = IconCatalog.GetStatusOrModelIcon(eff, session.ProviderId, session.Model),
                 Tags = [.. tags],
                 Details = new Details
                 {
                     Title = session.Title,
-                    HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+                    HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
                     Body = MarkdownConversationFormatter.FormatSessionPreviewMarkdown(session, latestTurn, live),
                     Size = ContentSize.Medium,
                     Metadata =

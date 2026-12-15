@@ -260,8 +260,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                            recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
 
         Title = session.Title;
-        Icon = IconCatalog.GetStatusOrProviderIcon(effectiveStatus, session.ProviderId);
-        AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId);
+        Icon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model);
+        AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId, session.Model);
         IsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
 
         var formatOptions = new ConversationFormatOptions(
@@ -303,7 +303,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             Details = new Details
             {
                 Title = session.Title,
-                HeroImage = IconCatalog.GetProviderIcon(session.ProviderId),
+                HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
                 Body = $"上下文携带 **{stats.ActiveTurns}/{stats.MaxTurns} 轮**（~{stats.EstimatedTokens} tokens）。",
                 Size = ContentSize.Small,
                 Metadata =

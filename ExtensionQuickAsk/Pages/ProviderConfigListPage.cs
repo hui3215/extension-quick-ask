@@ -72,7 +72,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 });
             }
 
-            tags.Add(IconCatalog.CreateModelTag(cfg.ProviderId, cfg.DefaultModel));
+            tags.Add(IconCatalog.CreateModelTag(cfg.ProviderId, cfg.DefaultModel, cfg));
 
             var formPage = new ProviderConfigFormPage(_services, cfg.ProviderId, () => RaiseItemsChanged());
             var modelsPage = new ProviderModelsPage(_services, cfg.ProviderId, () => RaiseItemsChanged());
@@ -237,13 +237,13 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 Section = cfg.IsCustom ? "自定义服务商" : "内置 AI 服务商",
                 Title = cfg.DisplayName,
                 Subtitle = $"{cfg.DefaultModel} · {cfg.BaseUrl}",
-                Icon = IconCatalog.GetProviderIcon(cfg.ProviderId),
+                Icon = IconCatalog.GetProviderIcon(cfg),
                 Tags = [.. tags],
                 Details = new Details
                 {
                     Title = cfg.DisplayName,
                     Body = detailsBody.ToString(),
-                    HeroImage = IconCatalog.GetProviderIcon(cfg.ProviderId),
+                    HeroImage = IconCatalog.GetProviderIcon(cfg),
                     Size = ContentSize.Medium,
                     Metadata =
                     [

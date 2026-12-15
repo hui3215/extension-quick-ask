@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
@@ -206,11 +207,19 @@ public sealed class GeminiProvider : AiProviderBase
             int? inputLimit = item.TryGetProperty("inputTokenLimit", out var limitProp) && limitProp.TryGetInt32(out var l) && l > 0
                 ? l
                 : null;
-            var info = AiModelInfo.InferMetadata(id, inputLimit, apiVision: id.Contains("gemini", StringComparison.OrdinalIgnoreCase));
-            if (item.TryGetProperty("displayName", out var disp) && disp.ValueKind == JsonValueKind.String)
-            {
-                info.DisplayName = disp.GetString();
-            }
+            int? outputLimit = item.TryGetProperty("outputTokenLimit", out var outLimitProp) && outLimitProp.TryGetInt32(out var ol) && ol > 0
+                ? ol
+                : null;
+            string? displayName = item.TryGetProperty("displayName", out var disp) && disp.ValueKind == JsonValueKind.String
+                ? disp.GetString()
+                : null;
+            var info = AiModelInfo.InferMetadata(
+                id,
+                apiContextTokens: inputLimit,
+                apiVision: id.Contains("gemini", StringComparison.OrdinalIgnoreCase),
+                apiMaxOutputTokens: outputLimit,
+                apiDisplayName: displayName,
+                isFromRemoteApi: true);
 
             list.Add(info);
         }
@@ -251,6 +260,12 @@ public sealed class GeminiProvider : AiProviderBase
             m.ToolCalls is { Count: > 0 } ||
             string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
 
+        var thinkingCfg = BuildGeminiThinkingConfig(request);
+        double? effectiveTemp = request.SupportsTemperature && request.Temperature.HasValue
+            ? Math.Clamp(request.Temperature.Value, 0.0, 2.0)
+            : null;
+        int? effectiveMaxOut = request.MaxOutputTokens is > 0 ? request.MaxOutputTokens : null;
+
         if (!hasImages && !hasTools && !hasToolMessages)
         {
             var contents = new List<GeminiContentDto>();
@@ -277,19 +292,50 @@ public sealed class GeminiProvider : AiProviderBase
                 Contents = contents,
                 GenerationConfig = new GeminiGenerationConfigDto
                 {
-                    Temperature = Math.Clamp(request.Temperature, 0.0, 2.0),
+                    Temperature = effectiveTemp,
+                    MaxOutputTokens = effectiveMaxOut,
+                    ThinkingConfig = thinkingCfg,
                 },
             };
 
             return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.GeminiRequestDto);
         }
 
+        var genConfigObj = new JsonObject();
+        if (effectiveTemp.HasValue)
+        {
+            genConfigObj["temperature"] = effectiveTemp.Value;
+        }
+
+        if (effectiveMaxOut.HasValue)
+        {
+            genConfigObj["maxOutputTokens"] = effectiveMaxOut.Value;
+        }
+
+        if (thinkingCfg is not null)
+        {
+            var thinkObj = new JsonObject();
+            if (!string.IsNullOrEmpty(thinkingCfg.ThinkingLevel))
+            {
+                thinkObj["thinkingLevel"] = thinkingCfg.ThinkingLevel;
+            }
+
+            if (thinkingCfg.ThinkingBudget.HasValue)
+            {
+                thinkObj["thinkingBudget"] = thinkingCfg.ThinkingBudget.Value;
+            }
+
+            if (thinkingCfg.IncludeThoughts.HasValue)
+            {
+                thinkObj["includeThoughts"] = thinkingCfg.IncludeThoughts.Value;
+            }
+
+            genConfigObj["thinkingConfig"] = thinkObj;
+        }
+
         var root = new JsonObject
         {
-            ["generationConfig"] = new JsonObject
-            {
-                ["temperature"] = Math.Clamp(request.Temperature, 0.0, 2.0),
-            },
+            ["generationConfig"] = genConfigObj,
         };
         if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
         {
@@ -446,6 +492,84 @@ public sealed class GeminiProvider : AiProviderBase
         }
 
         return $"{trimmed}/v1beta/models/{Uri.EscapeDataString(normalizedModel)}:streamGenerateContent?alt=sse";
+    }
+
+    private static GeminiThinkingConfigDto? BuildGeminiThinkingConfig(AiChatRequest request)
+    {
+        if (request.ReasoningStrategy is not (ReasoningMappingStrategy.GeminiThinkingLevel or ReasoningMappingStrategy.GeminiThinkingBudget))
+        {
+            return null;
+        }
+
+        var level = request.IsReasoningEffortExplicit
+            ? ModelCatalogDisplayHelpers.NormalizeReasoningLevel(request.ReasoningEffort)
+            : null;
+
+        if (request.ReasoningStrategy == ReasoningMappingStrategy.GeminiThinkingLevel)
+        {
+            if (level is null)
+            {
+                // Auto: respect model default level while enabling visible thoughts
+                return new GeminiThinkingConfigDto
+                {
+                    IncludeThoughts = true,
+                };
+            }
+
+            var mapped = level switch
+            {
+                "off" or "minimal" => "MINIMAL",
+                "low" => "LOW",
+                "medium" => "MEDIUM",
+                "high" => "HIGH",
+                "xhigh" or "max" => "XHIGH",
+                _ => "MEDIUM",
+            };
+
+            return new GeminiThinkingConfigDto
+            {
+                ThinkingLevel = mapped,
+                IncludeThoughts = true,
+            };
+        }
+
+        // Legacy Gemini 2.5 thinkingBudget
+        if (level is null)
+        {
+            return new GeminiThinkingConfigDto
+            {
+                ThinkingBudget = -1,
+                IncludeThoughts = true,
+            };
+        }
+
+        if (level == "off")
+        {
+            return new GeminiThinkingConfigDto
+            {
+                ThinkingBudget = 0,
+            };
+        }
+
+        var budget = request.ReasoningBudgetTokens is not null &&
+                     request.ReasoningBudgetTokens.TryGetValue(level, out var configured) &&
+                     configured > 0
+            ? configured
+            : level switch
+            {
+                "minimal" => 1024,
+                "low" => 2048,
+                "medium" => 8192,
+                "high" => 24576,
+                "xhigh" or "max" => 32768,
+                _ => 8192,
+            };
+
+        return new GeminiThinkingConfigDto
+        {
+            ThinkingBudget = budget,
+            IncludeThoughts = true,
+        };
     }
 
     private static IEnumerable<AiStreamChunk> ParseGeminiEvent(string json)

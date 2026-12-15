@@ -10,7 +10,4 @@ public sealed class DeepSeekProvider : OpenAiCompatibleProvider
     }
 
     public override AiProviderType ProviderType => AiProviderType.DeepSeek;
-
-    protected override bool SupportsTemperature(string model) =>
-        !model.Contains("reasoner", StringComparison.OrdinalIgnoreCase);
 }

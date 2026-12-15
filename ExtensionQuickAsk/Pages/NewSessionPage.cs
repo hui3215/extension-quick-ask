@@ -393,8 +393,9 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
             foreach (var cfg in configs)
             {
-                foreach (var m in cfg.GetAllSelectableModels())
+                foreach (var resolved in cfg.GetResolvedEnabledModels(_services.ModelCatalog, global))
                 {
+                    var m = resolved.Id;
                     var val = $"{cfg.ProviderId}||{m}";
                     if (string.IsNullOrEmpty(defaultVal) &&
                         string.Equals(cfg.ProviderId, global.DefaultProviderId, StringComparison.OrdinalIgnoreCase) &&
@@ -403,7 +404,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                         defaultVal = val;
                     }
 
-                    var label = $"{AiProviderMetadata.GetShortTagName(cfg.ProviderId)} · {m}";
+                    var label = $"{cfg.GetShortDisplayTag()} · {resolved.DisplayName.Value}";
                     modelChoices.Add($$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(label)}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString(val)}}" }""");
                 }
             }

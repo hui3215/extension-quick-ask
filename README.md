@@ -264,6 +264,7 @@ flowchart TB
 
     subgraph CoreGroup["ExtensionQuickAsk.Core (Domain & Services)"]
         TaskMgr["ChatTaskManager<br/>并发后台流式调度 · 断点续传 · 摘要压缩"]
+        Catalog["ModelCatalogService<br/>远程 YAML 模型目录 · 三级缓存 · 推断规则"]
         Providers["AI Providers<br/>OpenAI · Anthropic · DeepSeek · Gemini · Zhipu · Custom"]
         Render["Rich Rendering & Parsing<br/>QuickPromptParser · 29-Lang SyntaxEngine<br/>CodeBlockCardBuilder · MermaidDiagramRenderer"]
         Storage["Persistence & Security<br/>SqliteChatRepository (WAL + FTS5)<br/>DpapiSecretProtector · AttachmentStorage"]
@@ -280,7 +281,11 @@ flowchart TB
 
 ```text
 ExtensionQuickAsk/
-├── .github/workflows/                 # CI 构建校验、Release 自动打包与 WinGet 清单更新工作流
+├── .github/workflows/                 # CI（YAML Schema 校验 + 构建测试 + Release 打包 + WinGet 更新）
+├── catalog/
+│   ├── models.yaml                    # 唯一远程模型目录（内置厂商、自定义预设、能力/价格与推断规则）
+│   ├── models.schema.json             # JSON Schema（Draft 2020-12）结构定义
+│   └── validate_catalog.py            # 本地与 CI 校验脚本
 ├── docs/
 │   └── winget-release.md              # WinGet 发版与维护完整手册
 ├── ExtensionQuickAsk/                 # Command Palette 宿主扩展（MSIX 自包含打包 + WinRT COM Server）
@@ -297,7 +302,8 @@ ExtensionQuickAsk/
 │   ├── build-msix.ps1                 # 双架构自包含 MSIX 构建与签名脚本
 │   └── Install-ExtensionQuickAsk.ps1  # MSIX 证书信任与一键安装脚本
 ├── ExtensionQuickAsk.Core/            # 核心业务逻辑库（无 UI 依赖，可独立测试）
-│   ├── Models/                        # 会话、消息、服务商、模型元数据与提示词模板模型
+│   ├── Catalog/                       # AOT 安全 YAML 子集解析器、模型目录服务与三级回退缓存
+│   ├── Models/                        # 会话、消息、服务商、可空覆盖式模型配置与提示词模板模型
 │   ├── Providers/                     # 5 大内置平台 + OpenAI/Anthropic/Gemini 协议适配与 SSE 流式解析
 │   ├── Security/                      # Windows DPAPI 密钥加密保护
 │   ├── Services/                      # 任务调度、上下文构建、网页抓取、语法高亮引擎、Mermaid 缓存、导出
@@ -349,10 +355,52 @@ dotnet build ExtensionQuickAsk.sln -c Release -p:Platform=ARM64
 
 ---
 
+## 📦 远程模型目录（Model Catalog）与模型管理
+
+QuickAsk 使用仓库中的 [`catalog/models.yaml`](catalog/models.yaml) 作为统一的模型元数据来源（取代代码中的硬编码模型列表、能力、推理参数与参考价格），无需重新发版即可获取各厂商最新模型规格。
+
+### 工作机制与三级回退
+
+1. **双源远程拉取**：主源使用 `https://raw.githubusercontent.com/hui3215/extension-quick-ask/main/catalog/models.yaml`，失败时自动切换至 jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/hui3215/extension-quick-ask@main/catalog/models.yaml`（单源 5 秒超时、512 KB 大小上限，支持全局代理配置）。
+2. **三级回退保障**：**本地缓存**（扩展 `LocalState\ModelCatalog\models.yaml` + `meta.json`）→ **远程拉取** → **程序集内嵌快照**（构建时作为 `EmbeddedResource` 打包），确保离线、首次启动或远程配置损坏/版本不兼容时始终可用。
+3. **非阻塞缓存策略（stale-while-revalidate）**：
+   - 缓存 TTL 默认 **24 小时**，TTL 内零网络请求；
+   - 过期后先立即返回现有缓存不阻塞 UI，后台携带 `If-None-Match` / `If-Modified-Since` 发起条件请求，收到 `304` 仅刷新时间戳；
+   - 若远程目录的 `schemaVersion` 不兼容或 `minAppVersion` 高于当前客户端版本，自动忽略并继续使用本地缓存或内嵌快照。
+4. **手动刷新**：在**服务商配置页**或**模型列表页**按 `Ctrl+R`（或点击「刷新模型目录」）可强制绕过 TTL 拉取最新目录，并通过 Toast 展示当前 `catalogVersion`。
+
+### 只存覆盖项与生效优先级
+
+用户配置（SQLite `ProviderConfigs.ModelsJson`）仅持久化**显式修改过的覆盖项**（`null` 表示跟随智能默认），生效优先级为：
+
+> **用户自定义覆盖 ＞ 远程接口返回值（`/models`） ＞ 模型目录条目 ＞ 目录推断规则（`inferenceRules`） ＞ 全局兜底**
+
+- 目录更新永远不会覆盖用户改过的参数或默认模型；目录新增模型以「未启用 / 推荐」状态出现；当前默认模型若被标为 `deprecated` 会在列表与详情面板中给出迁移提醒。
+- 在**模型列表页**支持按名称 / 视觉 / 推理 / 已停用 / 上下文过滤，主命令 `Enter` 打开单模型配置页，支持 `Ctrl+D` 启用/停用、`Ctrl+E` 编辑、`Ctrl+Enter` 设为默认、`Ctrl+T` 单模型测试、`Ctrl+R` 刷新目录、`Ctrl+Delete` 删除手动添加模型。
+- 单模型配置页支持「恢复为智能默认」一键清空覆盖项；推理等级按模型支持范围动态映射至 OpenAI `reasoning_effort` / Responses `reasoning.effort`、Anthropic Adaptive `output_config.effort` & Legacy `thinking.budget_tokens`、Gemini `thinkingConfig`（`thinkingLevel` / `thinkingBudget`）、DeepSeek 与智谱 GLM `thinking` 参数；发送请求时自动按生效上下文窗口截断历史并保证 `输入估算 + maxOutputTokens ≤ contextWindow`。
+
+### 如何通过 PR 更新 `catalog/models.yaml`
+
+欢迎社区直接提交 PR 更新最新模型信息：
+
+1. 编辑 [`catalog/models.yaml`](catalog/models.yaml)：
+   - 在对应厂商的 `models` 下新增或更新模型条目（`id`、`displayName`、`contextWindow`、`maxOutputTokens`、`supportsTemperature`、`capabilities`、`reasoning`、`pricing`、`deprecated`、`releasedAt`）。
+   - 若需将旧模型标为弃用，请设置 `deprecated: true` 并附 `deprecatedNote` 迁移建议，**不要直接删除仍在被用户使用的旧模型条目**。
+   - **YAML 注意事项**：`reasoning.levels` 或 `defaultLevel` 中若包含 `off`，请务必加双引号写作 `"off"`（避免 YAML 1.1 解析器将其识别为布尔值 `false`）。
+   - 更新顶层 `catalogVersion`（日期版本号格式 `YYYY.MM.DD` 或 `YYYY.MM.DD.N`）。
+2. 本地运行校验脚本确认语法、JSON Schema（[`catalog/models.schema.json`](catalog/models.schema.json)）与语义不变量全部通过：
+   ```powershell
+   python -m pip install pyyaml jsonschema
+   python catalog/validate_catalog.py
+   ```
+3. 运行 `dotnet test ExtensionQuickAsk.Tests\ExtensionQuickAsk.Tests.csproj -c Debug -p:Platform=x64` 确保内嵌快照与解析测试全部通过，提交 PR 即可（CI 会自动执行 Schema 校验）。
+
+---
+
 ## 🧪 持续集成与自动发布
 
 仓库已配置完整的 GitHub Actions 流水线：
-- **持续集成**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 `push` 和 `pull_request` 时自动在 `windows-latest` 上验证 `Debug (x64)` 构建、`ExtensionQuickAsk.Tests` 全量单元测试、`Release (x64 / ARM64)` 带 Trimming & AOT 分析器构建，以及双架构 MSIX 打包校验。
+- **持续集成**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 `push` 和 `pull_request` 时自动在 `windows-latest` 上校验 `catalog/models.yaml` 语法与 JSON Schema，验证 `Debug (x64)` 构建、`ExtensionQuickAsk.Tests` 全量单元测试、`Release (x64 / ARM64)` 带 Trimming & AOT 分析器构建，以及双架构 MSIX 打包校验。
 - **自动打包发布**（[`.github/workflows/release-extension.yml`](.github/workflows/release-extension.yml)）：推送版本标签（如 `0.2.0.0`）或手动触发时，自动执行单元测试、构建并签名 `x64` / `ARM64` 自包含 `.msix` 包（支持 `MSIX_CERT_BASE64` 正式签名证书，未配置时自动自签名并导出 `.cer` 与一键安装脚本）和 `SHA256SUMS.txt` 并创建 GitHub Release。
 - **WinGet 清单更新**（[`.github/workflows/update-winget.yml`](.github/workflows/update-winget.yml)）：配合受信任签名证书与仓库 Secret `WINGET_PAT` 自动向 `microsoft/winget-pkgs` 提交后续 MSIX 版本更新 PR（完整发版说明见 [`docs/winget-release.md`](docs/winget-release.md)）。
 

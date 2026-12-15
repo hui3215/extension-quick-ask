@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
@@ -16,13 +17,20 @@ public class OpenAiCompatibleProvider : AiProviderBase
 
     public override AiProviderType ProviderType => AiProviderType.OpenAI;
 
+    protected virtual bool SupportsTemperature(AiChatRequest request)
+    {
+        if (!request.SupportsTemperature || !request.Temperature.HasValue)
+        {
+            return false;
+        }
+
+        return SupportsTemperature(request.Model);
+    }
+
     protected virtual bool SupportsTemperature(string model)
     {
-        var lower = model.Trim().ToLowerInvariant();
-        return !(lower.StartsWith("o1", StringComparison.Ordinal) ||
-                 lower.StartsWith("o3", StringComparison.Ordinal) ||
-                 lower.StartsWith("o4", StringComparison.Ordinal) ||
-                 lower.Contains("reasoner", StringComparison.Ordinal));
+        var resolved = ModelCatalogService.Default.ResolveModel(null, model);
+        return resolved.SupportsTemperature.Value;
     }
 
     protected virtual string ResolveEndpoint(string baseUrl, out bool isResponsesApi)
@@ -410,7 +418,22 @@ public class OpenAiCompatibleProvider : AiProviderBase
             int? ctx = TryGetPositiveInt(item, "context_length")
                 ?? TryGetPositiveInt(item, "context_window")
                 ?? TryGetPositiveInt(item, "max_model_len")
+                ?? TryGetPositiveInt(item, "max_input_tokens")
                 ?? TryGetPositiveInt(item, "input_token_limit");
+
+            int? maxOut = TryGetPositiveInt(item, "max_completion_tokens")
+                ?? TryGetPositiveInt(item, "max_output_tokens")
+                ?? TryGetPositiveInt(item, "max_tokens")
+                ?? TryGetPositiveInt(item, "output_token_limit");
+
+            if (maxOut is null &&
+                item.TryGetProperty("top_provider", out var topProvider) &&
+                topProvider.ValueKind == JsonValueKind.Object)
+            {
+                maxOut = TryGetPositiveInt(topProvider, "max_completion_tokens");
+            }
+
+            string? displayName = TryGetNonEmptyString(item, "display_name", out var dispName) ? dispName : null;
 
             bool? vision = null;
             if (item.TryGetProperty("architecture", out var arch) &&
@@ -421,7 +444,29 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 vision = true;
             }
 
-            list.Add(AiModelInfo.InferMetadata(id, ctx, vision));
+            bool? reasoning = null;
+            if (item.TryGetProperty("supported_parameters", out var supportedParams) &&
+                supportedParams.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var p in supportedParams.EnumerateArray())
+                {
+                    if (p.ValueKind == JsonValueKind.String &&
+                        string.Equals(p.GetString(), "reasoning", StringComparison.OrdinalIgnoreCase))
+                    {
+                        reasoning = true;
+                        break;
+                    }
+                }
+            }
+
+            list.Add(AiModelInfo.InferMetadata(
+                id,
+                apiContextTokens: ctx,
+                apiVision: vision,
+                apiReasoning: reasoning,
+                apiMaxOutputTokens: maxOut,
+                apiDisplayName: displayName,
+                isFromRemoteApi: true));
         }
 
         return list.OrderBy(m => m.Id, StringComparer.OrdinalIgnoreCase).ToList();
@@ -445,6 +490,9 @@ public class OpenAiCompatibleProvider : AiProviderBase
             m.ToolCalls is { Count: > 0 } ||
             string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
 
+        var useMaxCompletionTokens = request.ReasoningStrategy == ReasoningMappingStrategy.OpenAiEffort;
+        ResolveOpenAiChatReasoningFields(request, out var wireEffort, out var wireThinkingType);
+
         if (!hasImages && !hasTools && !hasToolMessages)
         {
             var messages = new List<OpenAiMessageDto>();
@@ -463,7 +511,11 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 Model = request.Model,
                 Messages = messages,
                 Stream = true,
-                Temperature = SupportsTemperature(request.Model) ? Math.Clamp(request.Temperature, 0.0, 2.0) : null,
+                Temperature = SupportsTemperature(request) ? Math.Clamp(request.Temperature!.Value, 0.0, 2.0) : null,
+                MaxTokens = !useMaxCompletionTokens && request.MaxOutputTokens is > 0 ? request.MaxOutputTokens : null,
+                MaxCompletionTokens = useMaxCompletionTokens && request.MaxOutputTokens is > 0 ? request.MaxOutputTokens : null,
+                ReasoningEffort = wireEffort,
+                Thinking = wireThinkingType is not null ? new OpenAiThinkingToggleDto { Type = wireThinkingType } : null,
                 StreamOptions = includeUsageOption ? new OpenAiStreamOptionsDto { IncludeUsage = true } : null,
             };
 
@@ -480,9 +532,24 @@ public class OpenAiCompatibleProvider : AiProviderBase
             root["stream_options"] = new JsonObject { ["include_usage"] = true };
         }
 
-        if (SupportsTemperature(request.Model))
+        if (SupportsTemperature(request))
         {
-            root["temperature"] = Math.Clamp(request.Temperature, 0.0, 2.0);
+            root["temperature"] = Math.Clamp(request.Temperature!.Value, 0.0, 2.0);
+        }
+
+        if (request.MaxOutputTokens is > 0)
+        {
+            root[useMaxCompletionTokens ? "max_completion_tokens" : "max_tokens"] = request.MaxOutputTokens.Value;
+        }
+
+        if (wireEffort is not null)
+        {
+            root["reasoning_effort"] = wireEffort;
+        }
+
+        if (wireThinkingType is not null)
+        {
+            root["thinking"] = new JsonObject { ["type"] = wireThinkingType };
         }
 
         var msgArray = new JsonArray();
@@ -606,6 +673,8 @@ public class OpenAiCompatibleProvider : AiProviderBase
             m.ToolCalls is { Count: > 0 } ||
             string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
 
+        var responsesEffort = ResolveOpenAiResponsesEffort(request);
+
         if (!hasTools && !hasToolMessages)
         {
             var input = request.Messages
@@ -618,7 +687,9 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 Instructions = string.IsNullOrWhiteSpace(request.SystemPrompt) ? null : request.SystemPrompt.Trim(),
                 Input = input,
                 Stream = true,
-                Temperature = SupportsTemperature(request.Model) ? Math.Clamp(request.Temperature, 0.0, 2.0) : null,
+                Temperature = SupportsTemperature(request) ? Math.Clamp(request.Temperature!.Value, 0.0, 2.0) : null,
+                MaxOutputTokens = request.MaxOutputTokens is > 0 ? request.MaxOutputTokens : null,
+                Reasoning = responsesEffort is not null ? new OpenAiResponsesReasoningDto { Effort = responsesEffort } : null,
             };
 
             return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.OpenAiResponsesRequestDto);
@@ -634,9 +705,19 @@ public class OpenAiCompatibleProvider : AiProviderBase
             root["instructions"] = request.SystemPrompt.Trim();
         }
 
-        if (SupportsTemperature(request.Model))
+        if (SupportsTemperature(request))
         {
-            root["temperature"] = Math.Clamp(request.Temperature, 0.0, 2.0);
+            root["temperature"] = Math.Clamp(request.Temperature!.Value, 0.0, 2.0);
+        }
+
+        if (request.MaxOutputTokens is > 0)
+        {
+            root["max_output_tokens"] = request.MaxOutputTokens.Value;
+        }
+
+        if (responsesEffort is not null)
+        {
+            root["reasoning"] = new JsonObject { ["effort"] = responsesEffort };
         }
 
         var inputArr = new JsonArray();
@@ -1121,6 +1202,104 @@ public class OpenAiCompatibleProvider : AiProviderBase
         }
 
         return new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() };
+    }
+
+    private static void ResolveOpenAiChatReasoningFields(
+        AiChatRequest request,
+        out string? wireEffort,
+        out string? wireThinkingType)
+    {
+        wireEffort = null;
+        wireThinkingType = null;
+
+        if (!request.IsReasoningEffortExplicit)
+        {
+            return;
+        }
+
+        var level = ModelCatalogDisplayHelpers.NormalizeReasoningLevel(request.ReasoningEffort);
+        if (level is null)
+        {
+            return;
+        }
+
+        switch (request.ReasoningStrategy)
+        {
+            case ReasoningMappingStrategy.OpenAiEffort:
+                wireEffort = level == "off" ? "none" : level;
+                break;
+
+            case ReasoningMappingStrategy.DeepSeekThinking:
+                if (level == "off")
+                {
+                    wireThinkingType = "disabled";
+                }
+                else
+                {
+                    wireThinkingType = "enabled";
+                    wireEffort = level switch
+                    {
+                        "minimal" or "low" => "low",
+                        "max" => "max",
+                        _ => "high",
+                    };
+                }
+
+                break;
+
+            case ReasoningMappingStrategy.ZhipuThinking:
+                if (level == "off")
+                {
+                    wireThinkingType = "disabled";
+                }
+                else
+                {
+                    wireThinkingType = "enabled";
+                    var lowerModel = request.Model.Trim().ToLowerInvariant();
+                    var supportsEffortParam = lowerModel.StartsWith("glm-5.2", StringComparison.Ordinal) ||
+                                              lowerModel.StartsWith("glm-5.3", StringComparison.Ordinal) ||
+                                              lowerModel.StartsWith("glm-5.4", StringComparison.Ordinal) ||
+                                              level is "low" or "max";
+                    if (supportsEffortParam)
+                    {
+                        wireEffort = level switch
+                        {
+                            "minimal" or "low" => "low",
+                            "xhigh" or "max" => "max",
+                            _ => "high",
+                        };
+                    }
+                }
+
+                break;
+        }
+    }
+
+    private static string? ResolveOpenAiResponsesEffort(AiChatRequest request)
+    {
+        if (!request.IsReasoningEffortExplicit)
+        {
+            return null;
+        }
+
+        var level = ModelCatalogDisplayHelpers.NormalizeReasoningLevel(request.ReasoningEffort);
+        if (level is null)
+        {
+            return null;
+        }
+
+        return request.ReasoningStrategy switch
+        {
+            ReasoningMappingStrategy.OpenAiEffort => level == "off" ? "none" : level,
+            ReasoningMappingStrategy.DeepSeekThinking => level switch
+            {
+                "off" => "none",
+                "minimal" or "low" => "low",
+                "max" => "max",
+                _ => "high",
+            },
+            _ => null,
+        };
     }
 
     private sealed class ToolCallAccumulator

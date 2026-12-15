@@ -166,9 +166,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
                 var contextMessages = _services.Repository.GetMessagesForContext(_sessionId, session.ContextBoundaryId, global.MaxContextTurns);
                 var providerCfg = _services.Repository.GetProviderConfig(session.ProviderId);
-                var modelCtxWindow = providerCfg.GetEffectiveModels()
-                    .FirstOrDefault(m => string.Equals(m.Id, session.Model, StringComparison.OrdinalIgnoreCase))
-                    ?.ContextWindowTokens ?? AiModelInfo.InferMetadata(session.Model).ContextWindowTokens;
+                var modelCtxWindow = _services.ModelCatalog.ResolveModel(providerCfg, session.Model, global).ContextWindowTokens.Value;
                 var (memHitCount, memHitChars) = _services.TaskManager.GetLastSessionMemoryHit(_sessionId);
                 var stats = ContextWindowBuilder.ComputeStats(session, contextMessages, global, modelCtxWindow);
                 if (memHitCount > 0 && memHitChars > 0)

@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Serialization;
@@ -12,6 +13,7 @@ namespace ExtensionQuickAsk.Core.Serialization;
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(List<AiModelInfo>))]
 [JsonSerializable(typeof(AiModelInfo))]
+[JsonSerializable(typeof(ModelCatalogCacheMeta))]
 [JsonSerializable(typeof(List<PersistedAttachmentMeta>))]
 [JsonSerializable(typeof(PersistedAttachmentMeta))]
 [JsonSerializable(typeof(UserMemory))]

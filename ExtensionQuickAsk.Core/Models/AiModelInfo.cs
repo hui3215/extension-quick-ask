@@ -1,27 +1,47 @@
 using System.Globalization;
 using System.Text.Json.Serialization;
+using ExtensionQuickAsk.Core.Catalog;
 
 namespace ExtensionQuickAsk.Core.Models;
 
+/// <summary>
+/// Persisted per-model user overrides and optional remote API metadata.
+/// Nullable override properties mean "null = follow smart default (Remote API > Catalog > Inference > Fallback)".
+/// </summary>
 public sealed class AiModelInfo
 {
+    public const int CurrentOverrideSchemaVersion = 2;
+
     [JsonPropertyName("id")]
     public string Id { get; set; } = string.Empty;
 
+    // --- User Overrides (null = follow smart default) ---
     [JsonPropertyName("displayName")]
     public string? DisplayName { get; set; }
 
     [JsonPropertyName("contextWindowTokens")]
-    public int ContextWindowTokens { get; set; } = 128_000;
+    public int? ContextWindowTokens { get; set; }
+
+    [JsonPropertyName("maxOutputTokens")]
+    public int? MaxOutputTokens { get; set; }
 
     [JsonPropertyName("supportsVision")]
-    public bool SupportsVision { get; set; }
+    public bool? SupportsVision { get; set; }
 
     [JsonPropertyName("supportsReasoning")]
-    public bool SupportsReasoning { get; set; }
+    public bool? SupportsReasoning { get; set; }
+
+    [JsonPropertyName("supportsToolCalling")]
+    public bool? SupportsToolCalling { get; set; }
+
+    [JsonPropertyName("reasoningEffort")]
+    public string? ReasoningEffort { get; set; }
+
+    [JsonPropertyName("temperature")]
+    public double? Temperature { get; set; }
 
     [JsonPropertyName("enabled")]
-    public bool Enabled { get; set; } = true;
+    public bool? Enabled { get; set; }
 
     [JsonPropertyName("inputPricePerMillionUsd")]
     public double? InputPricePerMillionUsd { get; set; }
@@ -32,55 +52,142 @@ public sealed class AiModelInfo
     [JsonPropertyName("cachedInputPricePerMillionUsd")]
     public double? CachedInputPricePerMillionUsd { get; set; }
 
+    // --- Origin & Provenance ---
+    [JsonPropertyName("isUserAdded")]
+    public bool IsUserAdded { get; set; }
+
+    [JsonPropertyName("isFromRemoteApi")]
+    public bool IsFromRemoteApi { get; set; }
+
+    // --- Remote API Metadata (Priority #2: below User Override, above Catalog) ---
+    [JsonPropertyName("apiDisplayName")]
+    public string? ApiDisplayName { get; set; }
+
+    [JsonPropertyName("apiContextWindowTokens")]
+    public int? ApiContextWindowTokens { get; set; }
+
+    [JsonPropertyName("apiMaxOutputTokens")]
+    public int? ApiMaxOutputTokens { get; set; }
+
+    [JsonPropertyName("apiSupportsVision")]
+    public bool? ApiSupportsVision { get; set; }
+
+    [JsonPropertyName("apiSupportsReasoning")]
+    public bool? ApiSupportsReasoning { get; set; }
+
+    [JsonPropertyName("apiSupportsToolCalling")]
+    public bool? ApiSupportsToolCalling { get; set; }
+
+    [JsonPropertyName("overrideSchemaVersion")]
+    public int OverrideSchemaVersion { get; set; }
+
+    public bool HasAnyUserOverride() =>
+        !string.IsNullOrWhiteSpace(DisplayName) ||
+        ContextWindowTokens.HasValue ||
+        MaxOutputTokens.HasValue ||
+        SupportsVision.HasValue ||
+        SupportsReasoning.HasValue ||
+        SupportsToolCalling.HasValue ||
+        !string.IsNullOrWhiteSpace(ReasoningEffort) ||
+        Temperature.HasValue ||
+        InputPricePerMillionUsd.HasValue ||
+        OutputPricePerMillionUsd.HasValue ||
+        CachedInputPricePerMillionUsd.HasValue;
+
+    public void ClearUserOverrides()
+    {
+        DisplayName = null;
+        ContextWindowTokens = null;
+        MaxOutputTokens = null;
+        SupportsVision = null;
+        SupportsReasoning = null;
+        SupportsToolCalling = null;
+        ReasoningEffort = null;
+        Temperature = null;
+        InputPricePerMillionUsd = null;
+        OutputPricePerMillionUsd = null;
+        CachedInputPricePerMillionUsd = null;
+        OverrideSchemaVersion = CurrentOverrideSchemaVersion;
+    }
+
     public string FormatContextBadge()
     {
-        if (ContextWindowTokens <= 0)
+        var tokens = ContextWindowTokens
+            ?? ApiContextWindowTokens
+            ?? ModelCatalogService.Default.ResolveModel(null, Id).ContextWindowTokens.Value;
+        return FormatTokensBadge(tokens);
+    }
+
+    public static string FormatTokensBadge(int tokens)
+    {
+        if (tokens <= 0)
         {
             return string.Empty;
         }
 
-        if (ContextWindowTokens >= 1_000_000)
+        if (tokens >= 1_000_000)
         {
-            var millions = ContextWindowTokens / 1_000_000.0;
-            return millions % 1 == 0
-                ? $"{(int)millions}M"
-                : $"{millions.ToString("0.#", CultureInfo.InvariantCulture)}M";
+            var millions = tokens / 1_000_000.0;
+            if (Math.Abs(millions - Math.Round(millions)) < 0.055)
+            {
+                return $"{(int)Math.Round(millions)}M";
+            }
+
+            return $"{millions.ToString("0.#", CultureInfo.InvariantCulture)}M";
         }
 
-        var k = (int)Math.Round(ContextWindowTokens / 1000.0);
+        if (tokens >= 4096 && tokens % 1024 == 0)
+        {
+            return $"{tokens / 1024}K";
+        }
+
+        var k = (int)Math.Round(tokens / 1000.0);
         return $"{Math.Max(1, k)}K";
     }
 
-    public static AiModelInfo InferMetadata(string modelId, int? apiContextTokens = null, bool? apiVision = null, bool? apiReasoning = null)
+    /// <summary>
+    /// Creates an override-only <see cref="AiModelInfo"/> record carrying optional remote API metadata.
+    /// Actual effective defaults are resolved dynamically through <see cref="IModelCatalogService"/>.
+    /// </summary>
+    public static AiModelInfo InferMetadata(
+        string modelId,
+        int? apiContextTokens = null,
+        bool? apiVision = null,
+        bool? apiReasoning = null,
+        int? apiMaxOutputTokens = null,
+        string? apiDisplayName = null,
+        bool? apiToolCalling = null,
+        bool isFromRemoteApi = false,
+        bool isUserAdded = false)
     {
         var id = modelId.Trim();
-        var lower = id.ToLowerInvariant();
-
-        var context = apiContextTokens is > 0
-            ? apiContextTokens.Value
-            : InferContextWindow(lower);
-
-        var vision = apiVision ?? InferSupportsVision(lower);
-        var reasoning = apiReasoning ?? InferSupportsReasoning(lower);
-
         return new AiModelInfo
         {
             Id = id,
-            ContextWindowTokens = context,
-            SupportsVision = vision,
-            SupportsReasoning = reasoning,
             Enabled = true,
+            IsFromRemoteApi = isFromRemoteApi || apiContextTokens.HasValue || apiVision.HasValue || apiReasoning.HasValue || apiMaxOutputTokens.HasValue,
+            IsUserAdded = isUserAdded,
+            ApiDisplayName = string.IsNullOrWhiteSpace(apiDisplayName) ? null : apiDisplayName.Trim(),
+            ApiContextWindowTokens = apiContextTokens is > 0 ? apiContextTokens : null,
+            ApiMaxOutputTokens = apiMaxOutputTokens is > 0 ? apiMaxOutputTokens : null,
+            ApiSupportsVision = apiVision,
+            ApiSupportsReasoning = apiReasoning,
+            ApiSupportsToolCalling = apiToolCalling,
+            OverrideSchemaVersion = CurrentOverrideSchemaVersion,
         };
     }
 
-    public static int ParseContextWindowText(string? text, int fallback = 128_000)
+    public static int ParseContextWindowText(string? text, int fallback = 128_000) =>
+        ParseNullableTokenCount(text, treatSmallIntAsK: true) ?? fallback;
+
+    public static int? ParseNullableTokenCount(string? text, bool treatSmallIntAsK = false)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
-            return fallback;
+            return null;
         }
 
-        var trimmed = text.Trim().ToUpperInvariant().Replace(",", string.Empty, StringComparison.Ordinal);
+        var trimmed = text.Trim().ToUpperInvariant().Replace(",", string.Empty, StringComparison.Ordinal).Replace("_", string.Empty, StringComparison.Ordinal);
         if (trimmed.EndsWith('M') &&
             double.TryParse(trimmed[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out var m) && m > 0)
         {
@@ -95,71 +202,11 @@ public sealed class AiModelInfo
 
         if (int.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw) && raw > 0)
         {
-            return raw < 4096 ? raw * 1000 : raw;
+            return treatSmallIntAsK && raw < 4096 ? raw * 1000 : raw;
         }
 
-        return fallback;
+        return null;
     }
-
-    private static int InferContextWindow(string lower)
-    {
-        if (lower.Contains("gemini-2.5", StringComparison.Ordinal) ||
-            lower.Contains("gemini-2.0", StringComparison.Ordinal) ||
-            lower.Contains("gemini-1.5", StringComparison.Ordinal) ||
-            lower.Contains("gpt-4.1", StringComparison.Ordinal))
-        {
-            return 1_000_000;
-        }
-
-        if (lower.Contains("glm-5", StringComparison.Ordinal))
-        {
-            return 200_000;
-        }
-
-        if (lower.Contains("claude", StringComparison.Ordinal) ||
-            lower.Contains("o3", StringComparison.Ordinal) ||
-            lower.Contains("o4", StringComparison.Ordinal))
-        {
-            return 200_000;
-        }
-
-        if (lower.Contains("deepseek", StringComparison.Ordinal))
-        {
-            return 64_000;
-        }
-
-        return 128_000;
-    }
-
-    private static bool InferSupportsVision(string lower) =>
-        lower.Contains("gpt-4o", StringComparison.Ordinal) ||
-        lower.Contains("gpt-4.1", StringComparison.Ordinal) ||
-        lower.Contains("gpt-5", StringComparison.Ordinal) ||
-        lower.Contains("o4", StringComparison.Ordinal) ||
-        lower.Contains("claude-3", StringComparison.Ordinal) ||
-        lower.Contains("claude-4", StringComparison.Ordinal) ||
-        lower.Contains("claude-sonnet-4", StringComparison.Ordinal) ||
-        lower.Contains("claude-opus-4", StringComparison.Ordinal) ||
-        lower.Contains("gemini", StringComparison.Ordinal) ||
-        lower.Contains("glm-4v", StringComparison.Ordinal) ||
-        lower.Contains("glm-4.5v", StringComparison.Ordinal) ||
-        lower.Contains("glm-5", StringComparison.Ordinal) ||
-        lower.Contains("vision", StringComparison.Ordinal) ||
-        lower.Contains("-vl", StringComparison.Ordinal);
-
-    private static bool InferSupportsReasoning(string lower) =>
-        lower.Contains("reasoner", StringComparison.Ordinal) ||
-        lower.Contains("-r1", StringComparison.Ordinal) ||
-        lower.StartsWith("o1", StringComparison.Ordinal) ||
-        lower.StartsWith("o3", StringComparison.Ordinal) ||
-        lower.StartsWith("o4", StringComparison.Ordinal) ||
-        lower.Contains("glm-z1", StringComparison.Ordinal) ||
-        lower.Contains("glm-4.5", StringComparison.Ordinal) ||
-        lower.Contains("glm-5", StringComparison.Ordinal) ||
-        lower.Contains("gemini-2.5", StringComparison.Ordinal) ||
-        lower.Contains("claude-3-7", StringComparison.Ordinal) ||
-        lower.Contains("claude-sonnet-4", StringComparison.Ordinal) ||
-        lower.Contains("claude-opus-4", StringComparison.Ordinal);
 }
 
 public sealed record ChatAttachment(

@@ -32,8 +32,9 @@ internal sealed partial class AddCustomProviderPage : ListPage
             .Select(c => c.ProviderId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var items = new List<IListItem>(ProviderConfig.CustomPresets.Count);
-        foreach (var preset in ProviderConfig.CustomPresets)
+        var presets = _services.ModelCatalog.GetCustomPresets();
+        var items = new List<IListItem>(presets.Count);
+        foreach (var preset in presets)
         {
             var slug = GenerateUniqueSlug(preset.PresetId, existingIds);
             var draft = ProviderConfig.CreateFromCustomPreset(preset, slug);

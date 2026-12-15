@@ -275,6 +275,7 @@ internal static class SqliteSchemaInitializer
         }
 
         SeedDefaultProviders(connection);
+        ProviderModelMigrator.MigrateDatabaseIfNeeded(connection);
         SeedDefaultPromptTemplates(connection);
         SeedDefaultWebSearchEngines(connection);
         SeedDefaultAiTools(connection);
@@ -465,9 +466,9 @@ internal static class SqliteSchemaInitializer
             using var cmd = connection.CreateCommand();
             cmd.CommandText = """
                 INSERT OR IGNORE INTO ProviderConfigs
-                    (ProviderId, DisplayName, Enabled, Protocol, Alias, CustomHeadersJson, IsCustom, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
+                    (ProviderId, DisplayName, Enabled, Protocol, Alias, CustomHeadersJson, IsCustom, BaseUrl, DefaultModel, PresetModelsJson, ModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
                 VALUES
-                    ($id, $displayName, $enabled, $protocol, NULL, NULL, 0, $baseUrl, $defaultModel, $presets, NULL, NULL, $updated);
+                    ($id, $displayName, $enabled, $protocol, NULL, NULL, 0, $baseUrl, $defaultModel, $presets, $modelsJson, NULL, NULL, $updated);
                 """;
             cmd.Parameters.AddWithValue("$id", cfg.ProviderId);
             cmd.Parameters.AddWithValue("$displayName", cfg.DisplayName);
@@ -476,6 +477,7 @@ internal static class SqliteSchemaInitializer
             cmd.Parameters.AddWithValue("$baseUrl", cfg.BaseUrl);
             cmd.Parameters.AddWithValue("$defaultModel", cfg.DefaultModel);
             cmd.Parameters.AddWithValue("$presets", JsonSerializer.Serialize(cfg.PresetModels, CoreJsonContext.Default.ListString));
+            cmd.Parameters.AddWithValue("$modelsJson", JsonSerializer.Serialize(cfg.Models, CoreJsonContext.Default.ListAiModelInfo));
             cmd.Parameters.AddWithValue("$updated", cfg.UpdatedAtUtc);
             cmd.ExecuteNonQuery();
         }

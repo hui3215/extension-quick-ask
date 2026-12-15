@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
@@ -23,6 +24,7 @@ public sealed class ChatTaskManager : IDisposable
     private readonly AttachmentStorageService? _attachmentStorage;
     private readonly WebSearchService _webSearchService;
     private readonly HttpClient? _overrideWebFetchClient;
+    private readonly IModelCatalogService _modelCatalog;
     private readonly ConcurrentDictionary<string, ActiveTaskEntry> _activeTasks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _lastViewedTimestamps = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, (int Count, int Chars)> _lastSessionMemoryHits = new(StringComparer.Ordinal);
@@ -37,7 +39,8 @@ public sealed class ChatTaskManager : IDisposable
         Func<bool>? isHostForegroundChecker = null,
         AttachmentStorageService? attachmentStorage = null,
         WebSearchService? webSearchService = null,
-        HttpClient? overrideWebFetchClient = null)
+        HttpClient? overrideWebFetchClient = null,
+        IModelCatalogService? modelCatalog = null)
     {
         _repository = repository;
         _secretProtector = secretProtector;
@@ -47,6 +50,7 @@ public sealed class ChatTaskManager : IDisposable
         _attachmentStorage = attachmentStorage;
         _webSearchService = webSearchService ?? new WebSearchService();
         _overrideWebFetchClient = overrideWebFetchClient;
+        _modelCatalog = modelCatalog ?? ModelCatalogService.Default;
     }
 
     public event Action<SessionUpdateInfo>? SessionUpdated;
@@ -541,6 +545,7 @@ public sealed class ChatTaskManager : IDisposable
             transcript.Append(label).Append('：').Append(snippet).Append("\n\n");
         }
 
+        var todoResolved = _modelCatalog.ResolveModel(providerConfig, session.Model, settings);
         var todayText = DateTimeOffset.Now.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
         var extractRequest = new AiChatRequest(
             Model: session.Model,
@@ -553,7 +558,9 @@ public sealed class ChatTaskManager : IDisposable
                 3. 若无明确可执行行动项，返回空数组 []。最多提取 8 条。
                 """,
             Messages: [new AiChatMessage(ChatMessageRole.User, $"请从以下对话中提取 Todo 待办事项：\n\n{transcript}")],
-            Temperature: 0.1);
+            Temperature: todoResolved.SupportsTemperature.Value ? 0.1 : null,
+            MaxOutputTokens: Math.Min(todoResolved.MaxOutputTokens.Value, 4096),
+            SupportsTemperature: todoResolved.SupportsTemperature.Value);
 
         var sb = new StringBuilder();
         var sw = Stopwatch.StartNew();
@@ -670,6 +677,7 @@ public sealed class ChatTaskManager : IDisposable
             transcript.Append(label).Append('：').Append(snippet).Append("\n\n");
         }
 
+        var memResolved = _modelCatalog.ResolveModel(providerConfig, session.Model, settings);
         var extractRequest = new AiChatRequest(
             Model: session.Model,
             SystemPrompt: """
@@ -680,7 +688,9 @@ public sealed class ChatTaskManager : IDisposable
                 3. 忽略一次性琐碎问答；若无值得长期记住的信息，返回空数组 []。最多提炼 5 条。
                 """,
             Messages: [new AiChatMessage(ChatMessageRole.User, $"请从以下对话中提炼长期记忆：\n\n{transcript}")],
-            Temperature: 0.1);
+            Temperature: memResolved.SupportsTemperature.Value ? 0.1 : null,
+            MaxOutputTokens: Math.Min(memResolved.MaxOutputTokens.Value, 4096),
+            SupportsTemperature: memResolved.SupportsTemperature.Value);
 
         var sb = new StringBuilder();
         var sw = Stopwatch.StartNew();
@@ -832,11 +842,14 @@ public sealed class ChatTaskManager : IDisposable
             transcript.Append(label).Append('：').Append(snippet).Append("\n\n");
         }
 
+        var summaryResolved = _modelCatalog.ResolveModel(providerConfig, session.Model, settings);
         var summaryRequest = new AiChatRequest(
             Model: session.Model,
             SystemPrompt: "你是一名精准的对话上下文压缩助手。请将对话提炼为 200~300 字的结构化中文摘要，必须保留关键结论、已确认约束、代码/接口名与未解决待办，不要添加任何客套话。",
             Messages: [new AiChatMessage(ChatMessageRole.User, $"请压缩以下对话历史：\n\n{transcript}")],
-            Temperature: 0.2);
+            Temperature: summaryResolved.SupportsTemperature.Value ? 0.2 : null,
+            MaxOutputTokens: Math.Min(summaryResolved.MaxOutputTokens.Value, 2048),
+            SupportsTemperature: summaryResolved.SupportsTemperature.Value);
 
         var sb = new StringBuilder();
         var sw = Stopwatch.StartNew();
@@ -1130,6 +1143,7 @@ public sealed class ChatTaskManager : IDisposable
                 }
             }
 
+            var resolvedModel = _modelCatalog.ResolveModel(providerConfig, freshSession.Model, settings);
             var buildResult = isContinuation
                 ? ContextWindowBuilder.BuildContinuationRequest(
                     freshSession,
@@ -1137,8 +1151,10 @@ public sealed class ChatTaskManager : IDisposable
                     assistantMsg,
                     settings,
                     attachmentLoader: loader,
+                    modelContextWindowTokens: resolvedModel.ContextWindowTokens.Value,
                     injectedMemoryBlock: memoryResult.FormattedPromptBlock,
-                    injectedMemoryCount: memoryResult.SelectedMemories.Count)
+                    injectedMemoryCount: memoryResult.SelectedMemories.Count,
+                    resolvedModel: resolvedModel)
                 : ContextWindowBuilder.BuildRequest(
                     freshSession,
                     eligibleMessages,
@@ -1146,8 +1162,10 @@ public sealed class ChatTaskManager : IDisposable
                     excludeMessageId: assistantMsg.Id,
                     latestUserAttachments: attachments,
                     attachmentLoader: loader,
+                    modelContextWindowTokens: resolvedModel.ContextWindowTokens.Value,
                     injectedMemoryBlock: memoryResult.FormattedPromptBlock,
-                    injectedMemoryCount: memoryResult.SelectedMemories.Count);
+                    injectedMemoryCount: memoryResult.SelectedMemories.Count,
+                    resolvedModel: resolvedModel);
 
             var storedToolConfigs = _repository.GetAllAiToolConfigs();
             var activeToolsResolution = AiToolRegistry.ResolveActiveTools(settings, freshSession, storedToolConfigs, forceWebSearch);
@@ -1171,7 +1189,7 @@ public sealed class ChatTaskManager : IDisposable
                     : $"{effectiveSystemPrompt}\n\n---\n\n{webHint}";
             }
 
-            var hasActiveTools = activeToolsResolution.Definitions.Count > 0;
+            var hasActiveTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.Definitions.Count > 0;
             var workingMessages = new List<AiChatMessage>(buildResult.Request.Messages);
             var provider = _providerFactory.GetProvider(providerConfig);
             entry.SetStatus(SessionRunStatus.Streaming);
@@ -1181,11 +1199,20 @@ public sealed class ChatTaskManager : IDisposable
             for (var round = 0; round <= MaxToolRounds; round++)
             {
                 var attachToolsThisRound = hasActiveTools && round < MaxToolRounds;
+                var roundPromptChars = (effectiveSystemPrompt?.Length ?? 0) +
+                                       workingMessages.Sum(m => m.Content.Length + (m.ToolCalls?.Sum(tc => tc.Name.Length + tc.ArgumentsJson.Length) ?? 0));
+                var roundEstimatedInput = ContextWindowBuilder.EstimateTokens(roundPromptChars);
+                var roundMaxOutput = _modelCatalog.ClampMaxOutputTokens(
+                    resolvedModel.MaxOutputTokens.Value,
+                    roundEstimatedInput,
+                    resolvedModel.ContextWindowTokens.Value);
+
                 var roundRequest = buildResult.Request with
                 {
                     SystemPrompt = effectiveSystemPrompt,
                     Messages = workingMessages,
                     Tools = attachToolsThisRound ? activeToolsResolution.Definitions : null,
+                    MaxOutputTokens = roundMaxOutput,
                 };
 
                 currentRoundStartMs = sw.ElapsedMilliseconds;

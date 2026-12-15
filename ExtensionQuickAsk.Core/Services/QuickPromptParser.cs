@@ -16,6 +16,13 @@ public sealed record QuickProviderShortcut(
     string ProviderId,
     string DisplayLabel);
 
+public sealed record QuickModelShortcut(
+    string Token,
+    string ProviderId,
+    string ModelId,
+    string DisplayName,
+    string ProviderDisplayLabel);
+
 public enum QuickActionKind
 {
     Chat = 0,
@@ -97,6 +104,40 @@ public static class QuickPromptParser
         return list;
     }
 
+    public static IReadOnlyList<QuickModelShortcut> BuildModelShortcuts(IReadOnlyList<ProviderConfig>? providers)
+    {
+        if (providers is null || providers.Count == 0)
+        {
+            return [];
+        }
+
+        var list = new List<QuickModelShortcut>();
+        var seenTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var cfg in providers)
+        {
+            if (!cfg.Enabled)
+            {
+                continue;
+            }
+
+            foreach (var model in cfg.GetResolvedEnabledModels())
+            {
+                var token = "@" + model.Id.Trim();
+                if (seenTokens.Add(token))
+                {
+                    list.Add(new QuickModelShortcut(
+                        Token: token + " ",
+                        ProviderId: cfg.ProviderId,
+                        ModelId: model.Id,
+                        DisplayName: model.DisplayName.Value,
+                        ProviderDisplayLabel: cfg.DisplayName));
+                }
+            }
+        }
+
+        return list;
+    }
+
     public static ParsedQuickPrompt Parse(string? rawInput) =>
         Parse(rawInput, templates: null, providers: null);
 
@@ -117,6 +158,7 @@ public static class QuickPromptParser
         var prefixMap = BuildPrefixMap(effectiveTemplates);
 
         var providerShortcuts = BuildProviderShortcuts(providers);
+        var modelShortcuts = BuildModelShortcuts(providers);
         var providerTokenMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["@openai"] = AiProviderMetadata.OpenAiId,
@@ -141,6 +183,16 @@ public static class QuickPromptParser
 
                 var aliasToken = "@" + cfg.Alias.Trim().TrimStart('@').ToLowerInvariant();
                 providerTokenMap[aliasToken] = cfg.ProviderId;
+            }
+        }
+
+        var modelTokenMap = new Dictionary<string, (string ProviderId, string ModelId)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ms in modelShortcuts)
+        {
+            var key = ms.Token.Trim();
+            if (!providerTokenMap.ContainsKey(key))
+            {
+                modelTokenMap.TryAdd(key, (ms.ProviderId, ms.ModelId));
             }
         }
 
@@ -186,6 +238,7 @@ public static class QuickPromptParser
         }
 
         string? providerId = null;
+        string? explicitModelId = null;
         QuickPromptTemplate? matchedTemplate = null;
         var attachClipboard = false;
         var forceWebSearch = false;
@@ -224,6 +277,15 @@ public static class QuickPromptParser
                 continue;
             }
 
+            if (explicitModelId is null && modelTokenMap.TryGetValue(token, out var resolvedModelEntry))
+            {
+                providerId ??= resolvedModelEntry.ProviderId;
+                explicitModelId = resolvedModelEntry.ModelId;
+                consumedAnyDirective = true;
+                working = remainder;
+                continue;
+            }
+
             if (matchedTemplate is null && prefixMap.TryGetValue(token, out var tmpl))
             {
                 matchedTemplate = tmpl;
@@ -253,6 +315,7 @@ public static class QuickPromptParser
         {
             var matchesPartial = effectiveTemplates.Any(t => t.Prefix.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase)) ||
                                  providerShortcuts.Any(p => p.Token.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase)) ||
+                                 modelShortcuts.Any(m => m.Token.TrimEnd().StartsWith(working, StringComparison.OrdinalIgnoreCase)) ||
                                  "/mem".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
                                  "/remember".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
                                  "/todo".StartsWith(working, StringComparison.OrdinalIgnoreCase) ||
@@ -269,11 +332,12 @@ public static class QuickPromptParser
         var presetTitle = matchedTemplate?.Title ?? (forceWebSearch ? "联网搜索" : null);
         var sysPrompt = string.IsNullOrWhiteSpace(matchedTemplate?.SystemPrompt) ? null : matchedTemplate.SystemPrompt;
 
-        // Explicit @provider beats template's default provider
+        // Explicit @provider / @model beats template's default provider/model
         var resolvedProviderId = providerId ?? (string.IsNullOrWhiteSpace(matchedTemplate?.DefaultProviderId) ? null : matchedTemplate.DefaultProviderId);
-        var resolvedModelId = providerId is null && !string.IsNullOrWhiteSpace(matchedTemplate?.DefaultModel)
-            ? matchedTemplate.DefaultModel
-            : null;
+        var resolvedModelId = explicitModelId
+            ?? (providerId is null && !string.IsNullOrWhiteSpace(matchedTemplate?.DefaultModel)
+                ? matchedTemplate.DefaultModel
+                : null);
 
         return new ParsedQuickPrompt(
             RawInput: raw,

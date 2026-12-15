@@ -1,4 +1,6 @@
+using System.Collections.Generic;
 using System.Globalization;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -211,8 +213,8 @@ internal static class IconCatalog
 
     public static Tag CreateDefaultTag() => new("默认")
     {
-        Foreground = PinnedColor,
-        Background = PinnedBackground,
+        Foreground = UnreadColor,
+        Background = UnreadBackground,
     };
 
     public static Tag CreateDisabledTag() => new("已停用")
@@ -220,6 +222,108 @@ internal static class IconCatalog
         Foreground = MutedColor,
         Background = MutedBackground,
     };
+
+    public static Tag CreateDeprecatedTag(string? toolTip = null) => new("已弃用")
+    {
+        Icon = StatusError,
+        Foreground = PausedColor,
+        Background = PausedBackground,
+        ToolTip = string.IsNullOrWhiteSpace(toolTip) ? "该模型已被厂商标为弃用" : toolTip,
+    };
+
+    public static Tag CreateRecommendedTag() => new("推荐")
+    {
+        Foreground = WebSearchAccent,
+        Background = StreamingBackground,
+        ToolTip = "来自模型目录的推荐模型",
+    };
+
+    public static Tag CreateContextTag(int contextWindowTokens, ModelValueSource? source = null)
+    {
+        var badge = AiModelInfo.FormatTokensBadge(contextWindowTokens);
+        var tip = source.HasValue
+            ? $"上下文窗口 {contextWindowTokens:N0} tokens（{ModelCatalogDisplayHelpers.GetSourceLabel(source.Value)}）"
+            : $"上下文窗口 {contextWindowTokens:N0} tokens";
+        return new Tag(string.IsNullOrWhiteSpace(badge) ? "128K" : badge)
+        {
+            Background = MutedBackground,
+            ToolTip = tip,
+        };
+    }
+
+    public static Tag CreateVisionTag(ModelValueSource? source = null) => new("视觉")
+    {
+        Icon = VisionCapability,
+        Foreground = StreamingColor,
+        Background = StreamingBackground,
+        ToolTip = source.HasValue
+            ? $"支持视觉与多模态理解（{ModelCatalogDisplayHelpers.GetSourceLabel(source.Value)}）"
+            : "支持视觉与多模态理解",
+    };
+
+    public static Tag CreateReasoningTag(ModelValueSource? source = null) => new("推理")
+    {
+        Icon = ReasoningCapability,
+        Foreground = PinnedColor,
+        Background = PinnedBackground,
+        ToolTip = source.HasValue
+            ? $"支持深度推理（{ModelCatalogDisplayHelpers.GetSourceLabel(source.Value)}）"
+            : "支持深度推理",
+    };
+
+    /// <summary>
+    /// Builds model row pills in fixed semantic order (max 4 pills):
+    /// 1. Context window (e.g. 200K / 1M)
+    /// 2. Vision ("视觉", guaranteed whenever supported)
+    /// 3. Reasoning ("推理", optional)
+    /// 4. Status ("默认" / "已停用" / "已弃用" / "推荐")
+    /// </summary>
+    public static ITag[] CreateModelRowTags(ResolvedModelConfig resolved, bool showStatusTag = true)
+    {
+        var tags = new List<ITag>(4)
+        {
+            CreateContextTag(resolved.ContextWindowTokens.Value, resolved.ContextWindowTokens.Source),
+        };
+
+        if (resolved.SupportsVision.Value)
+        {
+            tags.Add(CreateVisionTag(resolved.SupportsVision.Source));
+        }
+
+        if (resolved.SupportsReasoning.Value)
+        {
+            tags.Add(CreateReasoningTag(resolved.SupportsReasoning.Source));
+        }
+
+        if (showStatusTag && tags.Count < 4)
+        {
+            if (resolved.IsDefault && resolved.IsDeprecated)
+            {
+                tags.Add(CreateDeprecatedTag(
+                    string.IsNullOrWhiteSpace(resolved.DeprecatedNote)
+                        ? "当前默认模型已弃用，建议切换至推荐模型"
+                        : $"当前默认模型已弃用：{resolved.DeprecatedNote}"));
+            }
+            else if (resolved.IsDefault)
+            {
+                tags.Add(CreateDefaultTag());
+            }
+            else if (resolved.IsDeprecated)
+            {
+                tags.Add(CreateDeprecatedTag(resolved.DeprecatedNote));
+            }
+            else if (!resolved.IsEnabled && resolved.IsRecommended)
+            {
+                tags.Add(CreateRecommendedTag());
+            }
+            else if (!resolved.IsEnabled)
+            {
+                tags.Add(CreateDisabledTag());
+            }
+        }
+
+        return [.. tags];
+    }
 
     public static Tag CreateSemanticTag(
         string text,

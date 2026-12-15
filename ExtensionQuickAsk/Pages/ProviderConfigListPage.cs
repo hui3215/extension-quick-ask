@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Services;
@@ -79,33 +80,50 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 ? $"已安全加密保存 ({cfg.ApiKeyHint ?? "••••"})"
                 : (IsLikelyLocalUrl(cfg.BaseUrl) ? "本地免密钥端点" : "尚未配置");
 
-            var effectiveModels = cfg.GetEffectiveModels();
-            var enabledModelsCount = effectiveModels.Count(m => m.Enabled);
+            var resolvedModels = _services.ModelCatalog.ResolveProviderModels(cfg, global);
+            var enabledModelsCount = resolvedModels.Count(m => m.IsEnabled);
+            var defaultModelInfo = resolvedModels.FirstOrDefault(m => m.IsDefault);
 
             var detailsBody = new StringBuilder();
             detailsBody.Append("**Base URL**：`").Append(cfg.BaseUrl).Append("`\n\n");
             detailsBody.Append("**默认模型**：`").Append(cfg.DefaultModel).Append("` · 协议：`").Append(cfg.Protocol).Append("`\n\n");
+            if (defaultModelInfo?.IsDeprecated == true)
+            {
+                detailsBody.Append("> **弃用提醒**：当前默认模型已被标为弃用");
+                if (!string.IsNullOrWhiteSpace(defaultModelInfo.DeprecatedNote))
+                {
+                    detailsBody.Append('（').Append(defaultModelInfo.DeprecatedNote).Append('）');
+                }
+
+                detailsBody.Append("\n\n");
+            }
+
             if (!string.IsNullOrWhiteSpace(cfg.Alias))
             {
                 detailsBody.Append("**快捷路由**：`").Append('@').Append(cfg.Alias).Append(" 你的问题`\n\n");
             }
 
             detailsBody.Append("**API Key 状态**：").Append(keyStatusText).Append("\n\n");
-            detailsBody.Append("**模型列表**（共 ").Append(effectiveModels.Count).Append(" 个，已启用 ").Append(enabledModelsCount).Append(" 个）：\n");
-            foreach (var m in effectiveModels.Take(10))
+            detailsBody.Append("**模型列表**（已启用 ").Append(enabledModelsCount).Append(" / 共 ").Append(resolvedModels.Count).Append(" 个）：\n");
+            foreach (var m in resolvedModels.OrderByDescending(x => x.IsDefault).ThenByDescending(x => x.IsEnabled).Take(10))
             {
-                var badges = m.FormatContextBadge();
-                if (m.SupportsVision)
+                var badges = m.ContextBadge;
+                if (m.SupportsVision.Value)
                 {
                     badges += " · 视觉";
                 }
 
-                if (m.SupportsReasoning)
+                if (m.SupportsReasoning.Value)
                 {
                     badges += " · 推理";
                 }
 
-                detailsBody.Append("- `").Append(m.Id).Append("` (").Append(badges).Append(m.Enabled ? ")\n" : " · 已停用)\n");
+                if (m.IsDeprecated)
+                {
+                    badges += " · 已弃用";
+                }
+
+                detailsBody.Append("- `").Append(m.Id).Append("` (").Append(badges).Append(m.IsEnabled ? ")\n" : " · 未启用)\n");
             }
 
             var capturedProviderId = cfg.ProviderId;
@@ -114,21 +132,33 @@ internal sealed partial class ProviderConfigListPage : ListPage
             {
                 new CommandContextItem(modelsPage)
                 {
-                    Title = $"管理模型列表（{enabledModelsCount}/{effectiveModels.Count} 已启用）",
-                    Subtitle = "拉取远程模型、编辑上下文长度与视觉/推理能力",
+                    Title = $"管理模型列表（{enabledModelsCount}/{resolvedModels.Count} 已启用）",
+                    Subtitle = "查看与配置上下文、推理等级、视觉能力与启停开关",
                     Icon = IconCatalog.ModelList,
                     RequestedShortcut = KeyboardShortcuts.SwitchModel,
                 },
+                new CommandContextItem(new AnonymousCommand(RunRefreshCatalog)
+                {
+                    Name = "刷新模型目录",
+                    Icon = IconCatalog.Regenerate,
+                    Result = CommandResult.KeepOpen(),
+                })
+                {
+                    Title = "刷新模型目录",
+                    Subtitle = $"更新远程模型目录快照（当前 v{_services.ModelCatalog.CurrentCatalog.CatalogVersion}）",
+                    Icon = IconCatalog.Regenerate,
+                    RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+                },
                 new CommandContextItem(new AnonymousCommand(() => RunFetchProviderModels(capturedProviderId))
                 {
-                    Name = "自动获取模型列表",
+                    Name = "从远程接口拉取模型",
                     Icon = IconCatalog.SyncModels,
                     Result = CommandResult.KeepOpen(),
                 })
                 {
-                    Title = "自动获取远程模型列表",
-                    Subtitle = "从接口拉取该平台可用模型并识别上下文与能力",
-                    RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+                    Title = "从远程接口拉取模型",
+                    Subtitle = "从服务商 /models 接口拉取可用模型列表",
+                    Icon = IconCatalog.SyncModels,
                 },
                 new CommandContextItem(new AnonymousCommand(() => RunQuickConnectivityTest(capturedProviderId))
                 {
@@ -277,6 +307,36 @@ internal sealed partial class ProviderConfigListPage : ListPage
             Icon = IconCatalog.TemplateSlash,
         });
 
+        var catalogVer = _services.ModelCatalog.CurrentCatalog.CatalogVersion;
+        var catalogSrc = ModelCatalogDisplayHelpers.GetLoadSourceLabel(_services.ModelCatalog.CurrentSource);
+        items.Add(new ListItem(new AnonymousCommand(RunRefreshCatalog)
+        {
+            Name = "刷新模型目录",
+            Icon = IconCatalog.Regenerate,
+            Result = CommandResult.KeepOpen(),
+        })
+        {
+            Section = "全局偏好",
+            Title = "刷新模型目录",
+            Subtitle = $"当前版本 v{catalogVer} · 来源：{catalogSrc} · 强制检查远程更新",
+            Icon = IconCatalog.Regenerate,
+            Tags = [new Tag($"v{catalogVer}") { Background = IconCatalog.MutedBackground }],
+            MoreCommands =
+            [
+                new CommandContextItem(new AnonymousCommand(RunRefreshCatalog)
+                {
+                    Name = "立即刷新模型目录",
+                    Icon = IconCatalog.Regenerate,
+                    Result = CommandResult.KeepOpen(),
+                })
+                {
+                    Title = "刷新模型目录",
+                    Icon = IconCatalog.Regenerate,
+                    RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+                },
+            ],
+        });
+
         items.Add(new ListItem(new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () => RaiseItemsChanged()))
         {
             Section = "全局偏好",
@@ -349,6 +409,46 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 new ToastStatusMessage(new StatusMessage
                 {
                     Message = $"测试异常：{ex.Message}",
+                    State = MessageState.Error,
+                }).Show();
+            }
+        });
+    }
+
+    private void RunRefreshCatalog()
+    {
+        var statusMsg = new StatusMessage
+        {
+            Message = "正在刷新远程模型目录…",
+            State = MessageState.Info,
+            Progress = new ProgressState { IsIndeterminate = true },
+        };
+        ExtensionHost.ShowStatus(statusMsg, StatusContext.Page);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                var result = await _services.ModelCatalog.RefreshAsync(force: true, cts.Token).ConfigureAwait(false);
+                ExtensionHost.HideStatus(statusMsg);
+                if (result.Success)
+                {
+                    RaiseItemsChanged();
+                }
+
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = result.Message,
+                    State = result.Success ? MessageState.Success : MessageState.Warning,
+                }).Show();
+            }
+            catch (Exception ex)
+            {
+                ExtensionHost.HideStatus(statusMsg);
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = $"刷新模型目录异常：{ex.Message}",
                     State = MessageState.Error,
                 }).Show();
             }

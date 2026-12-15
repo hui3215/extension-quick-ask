@@ -13,4 +13,8 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
   </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\catalog\models.yaml" LogicalName="ExtensionQuickAsk.Core.Catalog.models.yaml" Link="Catalog\models.yaml" />
+  </ItemGroup>
 </Project>

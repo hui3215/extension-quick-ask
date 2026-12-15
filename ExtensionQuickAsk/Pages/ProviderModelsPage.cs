@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -30,7 +33,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
         Title = $"模型列表 · {cfg.DisplayName}";
         Icon = IconCatalog.GetProviderIcon(_providerId);
         AccentColor = IconCatalog.GetProviderAccentColor(_providerId);
-        PlaceholderText = "搜索模型名称或能力（视觉 / 推理 / 已停用）…";
+        PlaceholderText = "搜索模型名称、上下文大小或能力（视觉 / 推理 / 已停用 / 已弃用）…";
         ShowDetails = true;
     }
 
@@ -39,43 +42,48 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
     public override IListItem[] GetItems()
     {
         var cfg = _services.Repository.GetProviderConfig(_providerId);
-        var models = cfg.GetEffectiveModels();
+        var global = _services.SettingsManager.GetSnapshot();
+        var resolvedModels = _services.ModelCatalog.ResolveProviderModels(cfg, global, includeUnenabledCatalogModels: true);
         var query = SearchText?.Trim() ?? string.Empty;
 
         var filtered = string.IsNullOrWhiteSpace(query)
-            ? models
-            : models.Where(m =>
-                m.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                m.FormatContextBadge().Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                (m.SupportsVision && "视觉 vision".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                (m.SupportsReasoning && "推理 reasoning".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                (m.Enabled && "已启用".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
-                (!m.Enabled && "已停用".Contains(query, StringComparison.OrdinalIgnoreCase))).ToList();
+            ? resolvedModels
+            : resolvedModels.Where(m => MatchesSearch(m, query)).ToList();
 
-        var enabledCount = models.Count(m => m.Enabled);
-        var items = new List<IListItem>(filtered.Count + 2);
+        var enabledCount = resolvedModels.Count(m => m.IsEnabled);
+        var catalogVer = _services.ModelCatalog.CurrentCatalog.CatalogVersion;
+        var catalogSrc = ModelCatalogDisplayHelpers.GetLoadSourceLabel(_services.ModelCatalog.CurrentSource);
+        var items = new List<IListItem>(filtered.Count + 3);
 
         if (string.IsNullOrWhiteSpace(query))
         {
             var fetchCmd = new AnonymousCommand(RunFetchModelsAsync)
             {
-                Name = "自动获取模型列表",
+                Name = "从远程接口拉取模型",
                 Icon = IconCatalog.SyncModels,
+                Result = CommandResult.KeepOpen(),
+            };
+
+            var refreshCatalogCmd = new AnonymousCommand(RunRefreshCatalogAsync)
+            {
+                Name = "刷新模型目录",
+                Icon = IconCatalog.Regenerate,
                 Result = CommandResult.KeepOpen(),
             };
 
             items.Add(new ListItem(fetchCmd)
             {
-                Section = "模型管理",
-                Title = "自动获取远程模型列表",
-                Subtitle = $"{cfg.BaseUrl} · 已启用 {enabledCount}/{models.Count}",
+                Section = "操作",
+                Title = "从远程接口拉取模型",
+                Subtitle = $"{cfg.BaseUrl} · 已启用 {enabledCount}/{resolvedModels.Count}",
                 Icon = IconCatalog.SyncModels,
                 MoreCommands =
                 [
-                    new CommandContextItem(fetchCmd)
+                    new CommandContextItem(refreshCatalogCmd)
                     {
-                        Title = "立即拉取远程模型列表",
-                        Icon = IconCatalog.SyncModels,
+                        Title = "刷新模型目录",
+                        Subtitle = $"当前版本 v{catalogVer}（{catalogSrc}）",
+                        Icon = IconCatalog.Regenerate,
                         RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
                     },
                 ],
@@ -83,257 +91,374 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
 
             items.Add(new ListItem(new EditModelFormPage(_services, _providerId, originalModelId: null, onSaved: NotifyChanged))
             {
-                Section = "模型管理",
+                Section = "操作",
                 Title = "手动添加模型",
-                Subtitle = "自定义模型名称、上下文窗口与视觉/推理能力标记",
+                Subtitle = "添加自定义模型并配置上下文、最大输出、推理等级与价格",
                 Icon = IconCatalog.NewSession,
+            });
+
+            items.Add(new ListItem(refreshCatalogCmd)
+            {
+                Section = "操作",
+                Title = "刷新模型目录",
+                Subtitle = $"当前版本 v{catalogVer} · 来源：{catalogSrc}",
+                Icon = IconCatalog.Regenerate,
+                Tags = [new Tag($"v{catalogVer}") { Background = IconCatalog.MutedBackground }],
+                MoreCommands =
+                [
+                    new CommandContextItem(refreshCatalogCmd)
+                    {
+                        Title = "强制刷新模型目录",
+                        Icon = IconCatalog.Regenerate,
+                        RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+                    },
+                ],
             });
         }
 
-        foreach (var model in filtered.OrderByDescending(m => m.Enabled).ThenByDescending(m => string.Equals(cfg.DefaultModel, m.Id, StringComparison.OrdinalIgnoreCase)))
+        var ordered = filtered
+            .OrderByDescending(m => m.IsEnabled)
+            .ThenByDescending(m => m.IsDefault)
+            .ThenByDescending(m => m.IsRecommended)
+            .ThenBy(m => m.IsDeprecated)
+            .ThenBy(m => m.DisplayName.Value, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var resolved in ordered)
         {
-            items.Add(BuildModelListItem(cfg, model));
+            items.Add(BuildModelListItem(cfg, resolved));
         }
 
         return [.. items];
     }
 
-    private ListItem BuildModelListItem(ProviderConfig cfg, AiModelInfo model)
+    private static bool MatchesSearch(ResolvedModelConfig m, string query) =>
+        m.Id.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        m.DisplayName.Value.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        m.ContextBadge.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        m.MaxOutputBadge.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+        (m.SupportsVision.Value && "视觉 vision".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+        (m.SupportsReasoning.Value && "推理 reasoning".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+        (m.SupportsToolCalling.Value && "工具 tool".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+        (m.IsEnabled && "已启用 enabled".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+        (!m.IsEnabled && "已停用 未启用 disabled".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+        (m.IsDeprecated && "已弃用 弃用 deprecated".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+        (m.IsRecommended && "推荐 recommended".Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+        (m.HasAnyUserOverride && "自定义 custom".Contains(query, StringComparison.OrdinalIgnoreCase));
+
+    private ListItem BuildModelListItem(ProviderConfig cfg, ResolvedModelConfig resolved)
     {
-        var isDefault = string.Equals(cfg.DefaultModel, model.Id, StringComparison.OrdinalIgnoreCase);
-        var ctxBadge = model.FormatContextBadge();
+        var capturedModelId = resolved.Id;
+        var rowTags = IconCatalog.CreateModelRowTags(resolved, showStatusTag: true);
 
-        // Quiet by default: omit redundant "已启用" badge, keep row tags <= 3
-        var rowTags = new List<ITag>(3);
-        if (!model.Enabled)
-        {
-            rowTags.Add(IconCatalog.CreateDisabledTag());
-        }
-        else if (isDefault)
-        {
-            rowTags.Add(IconCatalog.CreateDefaultTag());
-        }
+        var editPage = new EditModelFormPage(_services, _providerId, capturedModelId, NotifyChanged);
 
-        if (!string.IsNullOrWhiteSpace(ctxBadge))
-        {
-            rowTags.Add(new Tag(ctxBadge)
-            {
-                ToolTip = $"上下文窗口约 {model.ContextWindowTokens:N0} tokens",
-            });
-        }
-
-        if (rowTags.Count < 3 && model.SupportsReasoning)
-        {
-            rowTags.Add(new Tag("推理")
-            {
-                Icon = IconCatalog.ReasoningCapability,
-                Foreground = IconCatalog.PinnedColor,
-                Background = IconCatalog.PinnedBackground,
-            });
-        }
-        else if (rowTags.Count < 3 && model.SupportsVision)
-        {
-            rowTags.Add(new Tag("视觉")
-            {
-                Icon = IconCatalog.VisionCapability,
-                Foreground = IconCatalog.StreamingColor,
-                Background = IconCatalog.StreamingBackground,
-            });
-        }
-
-        // Full capability tags in Details metadata
-        var detailTags = new List<ITag>();
-        if (isDefault)
-        {
-            detailTags.Add(IconCatalog.CreateDefaultTag());
-        }
-
-        if (!model.Enabled)
-        {
-            detailTags.Add(IconCatalog.CreateDisabledTag());
-        }
-
-        if (!string.IsNullOrWhiteSpace(ctxBadge))
-        {
-            detailTags.Add(new Tag(ctxBadge));
-        }
-
-        if (model.SupportsVision)
-        {
-            detailTags.Add(new Tag("视觉")
-            {
-                Icon = IconCatalog.VisionCapability,
-                Foreground = IconCatalog.StreamingColor,
-                Background = IconCatalog.StreamingBackground,
-            });
-        }
-
-        if (model.SupportsReasoning)
-        {
-            detailTags.Add(new Tag("推理")
-            {
-                Icon = IconCatalog.ReasoningCapability,
-                Foreground = IconCatalog.PinnedColor,
-                Background = IconCatalog.PinnedBackground,
-            });
-        }
-
-        var capturedModelId = model.Id;
         var toggleCmd = new AnonymousCommand(() => ToggleModelEnabled(capturedModelId))
         {
-            Name = model.Enabled ? "停用此模型" : "启用此模型",
+            Name = resolved.IsEnabled ? "停用模型" : "启用模型",
             Icon = IconCatalog.ToggleEnabled,
-            Result = CommandResult.ShowToast(new ToastArgs
-            {
-                Message = model.Enabled ? $"已停用模型 {capturedModelId}" : $"已启用模型 {capturedModelId}",
-                Result = CommandResult.KeepOpen(),
-            }),
+            Result = CommandResult.KeepOpen(),
+        };
+
+        var setDefaultCmd = new AnonymousCommand(() => SetDefaultModel(capturedModelId))
+        {
+            Name = "设为默认模型",
+            Icon = IconCatalog.CheckMark,
+            Result = CommandResult.KeepOpen(),
         };
 
         var testCmd = new AnonymousCommand(() => RunTestSingleModel(capturedModelId))
         {
-            Name = "测试此模型连通性",
+            Name = "测试连通性",
             Icon = IconCatalog.TestConnection,
             Result = CommandResult.KeepOpen(),
         };
 
-        var editPage = new EditModelFormPage(_services, _providerId, capturedModelId, NotifyChanged);
-
-        var setDefaultCmd = new AnonymousCommand(() => SetDefaultModel(capturedModelId))
+        var refreshCatalogCmd = new AnonymousCommand(RunRefreshCatalogAsync)
         {
-            Name = "设为平台默认模型",
-            Icon = IconCatalog.CheckMark,
-            Result = CommandResult.ShowToast(new ToastArgs
-            {
-                Message = $"已将 {capturedModelId} 设为 {cfg.DisplayName} 默认模型",
-                Result = CommandResult.KeepOpen(),
-            }),
+            Name = "刷新模型目录",
+            Icon = IconCatalog.Regenerate,
+            Result = CommandResult.KeepOpen(),
         };
 
-        var deleteCmd = new AnonymousCommand(null)
+        var fetchCmd = new AnonymousCommand(RunFetchModelsAsync)
         {
-            Name = "删除模型",
-            Icon = IconCatalog.Delete,
-            Result = CommandResult.Confirm(new ConfirmationArgs
-            {
-                Title = $"确认移除模型「{capturedModelId}」？",
-                Description = "将从本地列表中删除该模型条目（可随时重新自动拉取或手动添加）。",
-                IsPrimaryCommandCritical = true,
-                PrimaryCommand = new AnonymousCommand(() => DeleteModel(capturedModelId))
-                {
-                    Name = "确认移除",
-                    Result = CommandResult.ShowToast(new ToastArgs
-                    {
-                        Message = $"已移除模型 {capturedModelId}",
-                        Result = CommandResult.KeepOpen(),
-                    }),
-                },
-            }),
+            Name = "从远程接口拉取模型",
+            Icon = IconCatalog.SyncModels,
+            Result = CommandResult.KeepOpen(),
         };
 
-        var capDesc = new List<string>();
-        if (isDefault)
+        var moreCommands = new List<IContextItem>
         {
-            capDesc.Add("平台默认");
-        }
-
-        if (!string.IsNullOrWhiteSpace(ctxBadge))
-        {
-            capDesc.Add($"{ctxBadge} 上下文");
-        }
-
-        if (model.SupportsVision)
-        {
-            capDesc.Add("视觉理解");
-        }
-
-        if (model.SupportsReasoning)
-        {
-            capDesc.Add("深度推理");
-        }
-
-        var subtitle = capDesc.Count > 0 ? string.Join(" · ", capDesc) : "标准文本对话";
-
-        return new ListItem(toggleCmd)
-        {
-            Section = model.Enabled ? "已启用模型" : "已停用模型",
-            Title = model.Id,
-            Subtitle = subtitle,
-            Icon = IconCatalog.GetProviderIcon(_providerId),
-            Tags = [.. rowTags],
-            Details = new Details
+            new CommandContextItem(editPage)
             {
-                Title = model.Id,
-                HeroImage = IconCatalog.GetProviderIcon(_providerId),
-                Body = $"**平台**：{cfg.DisplayName}\n\n**状态**：{(model.Enabled ? "已启用" : "已停用")}{(isDefault ? "（平台默认）" : string.Empty)}",
-                Size = ContentSize.Small,
-                Metadata =
-                [
-                    new DetailsElement
-                    {
-                        Key = "能力标签",
-                        Data = new DetailsTags { Tags = [.. detailTags] },
-                    },
-                    new DetailsElement
-                    {
-                        Key = "上下文窗口",
-                        Data = new DetailsLink { Text = $"{ctxBadge} ({model.ContextWindowTokens:N0} tokens)" },
-                    },
-                    new DetailsElement
-                    {
-                        Key = "Base URL",
-                        Data = new DetailsLink { Text = cfg.BaseUrl },
-                    },
-                ],
+                Title = "编辑模型配置",
+                Subtitle = "配置名称、上下文窗口、最大输出、推理等级与参考单价",
+                Icon = IconCatalog.Edit,
+                RequestedShortcut = KeyboardShortcuts.EditItem,
             },
-            MoreCommands =
+            new CommandContextItem(toggleCmd)
+            {
+                Title = resolved.IsEnabled ? "停用模型" : "启用模型",
+                Subtitle = resolved.IsEnabled ? "停用后不出现在模型切换器与 @模型 快捷选择" : "启用后可在模型切换器与 @模型 中使用",
+                Icon = IconCatalog.ToggleEnabled,
+                RequestedShortcut = KeyboardShortcuts.ToggleEnable,
+            },
+            new CommandContextItem(setDefaultCmd)
+            {
+                Title = "设为默认模型",
+                Subtitle = $"将 {capturedModelId} 设为 {cfg.DisplayName} 默认模型",
+                Icon = IconCatalog.CheckMark,
+                RequestedShortcut = KeyboardShortcuts.SecondaryAction,
+            },
+            new CommandContextItem(testCmd)
+            {
+                Title = "测试连通性",
+                Subtitle = $"向 {capturedModelId} 发送轻量探测请求",
+                Icon = IconCatalog.TestConnection,
+                RequestedShortcut = KeyboardShortcuts.TestConnection,
+            },
+            new CommandContextItem(refreshCatalogCmd)
+            {
+                Title = "刷新模型目录",
+                Subtitle = $"强制刷新远程目录（当前 v{resolved.CatalogVersion}）",
+                Icon = IconCatalog.Regenerate,
+                RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+            },
+            new CommandContextItem(fetchCmd)
+            {
+                Title = "从远程接口拉取模型",
+                Icon = IconCatalog.SyncModels,
+            },
+        };
+
+        // Delete is strictly restricted to user-added / non-built-in catalog models with secondary confirmation
+        if (!resolved.IsBuiltInCatalogModel)
+        {
+            var deleteCmd = new AnonymousCommand(null)
+            {
+                Name = "删除模型",
+                Icon = IconCatalog.Delete,
+                Result = CommandResult.Confirm(new ConfirmationArgs
+                {
+                    Title = $"确认删除模型「{capturedModelId}」",
+                    Description = "将从本地列表中移除该手动添加的模型配置，操作不可撤销。",
+                    IsPrimaryCommandCritical = true,
+                    PrimaryCommand = new AnonymousCommand(() => DeleteModel(capturedModelId))
+                    {
+                        Name = "确认删除",
+                        Result = CommandResult.KeepOpen(),
+                    },
+                }),
+            };
+
+            moreCommands.Add(new Separator());
+            moreCommands.Add(new CommandContextItem(deleteCmd)
+            {
+                Title = "删除模型",
+                Icon = IconCatalog.Delete,
+                IsCritical = true,
+                RequestedShortcut = KeyboardShortcuts.DeleteSession,
+            });
+        }
+
+        var subtitleParts = new List<string>(3)
+        {
+            resolved.Id,
+            $"最大输出 {resolved.MaxOutputBadge}",
+        };
+        if (resolved.IsDefault && resolved.IsDeprecated)
+        {
+            subtitleParts.Add("默认模型已弃用，建议更换");
+        }
+        else if (resolved.IsDeprecated && !string.IsNullOrWhiteSpace(resolved.DeprecatedNote))
+        {
+            subtitleParts.Add(resolved.DeprecatedNote);
+        }
+        else if (!resolved.IsEnabled && resolved.IsRecommended)
+        {
+            subtitleParts.Add("目录推荐");
+        }
+        else if (resolved.HasAnyUserOverride)
+        {
+            subtitleParts.Add("含自定义覆盖");
+        }
+
+        return new ListItem(editPage)
+        {
+            Section = resolved.IsEnabled ? "已启用" : "未启用",
+            Title = resolved.DisplayName.Value,
+            Subtitle = string.Join(" · ", subtitleParts),
+            Icon = IconCatalog.GetProviderIcon(_providerId),
+            Tags = rowTags,
+            Details = BuildModelDetails(cfg, resolved, rowTags),
+            MoreCommands = [.. moreCommands],
+        };
+    }
+
+    private static Details BuildModelDetails(ProviderConfig cfg, ResolvedModelConfig m, ITag[] rowTags)
+    {
+        var sb = new StringBuilder();
+        if (m.IsDeprecated)
+        {
+            sb.Append("> **已弃用提醒**：");
+            if (m.IsDefault)
+            {
+                sb.Append("该模型是当前服务商的默认模型，建议切换至较新的推荐模型。");
+            }
+            else
+            {
+                sb.Append("该模型已被厂商标记为弃用。");
+            }
+
+            if (!string.IsNullOrWhiteSpace(m.DeprecatedNote))
+            {
+                sb.Append(' ').Append(m.DeprecatedNote);
+            }
+
+            sb.Append("\n\n");
+        }
+
+        var statusLabel = m.IsDefault
+            ? (m.IsDeprecated ? "默认（已弃用）" : "默认 · 已启用")
+            : (m.IsEnabled ? "已启用" : (m.IsRecommended ? "未启用 · 目录推荐" : "未启用"));
+
+        sb.Append("**模型 ID**：`").Append(m.Id).Append("`\n\n");
+        sb.Append("**服务商**：").Append(cfg.DisplayName).Append(" · **状态**：").Append(statusLabel).Append("\n\n");
+        sb.Append("| 参数 | 生效值 | 来源 |\n| :--- | :--- | :--- |\n");
+        sb.Append("| 显示名称 | ").Append(m.DisplayName.Value).Append(" | ").Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.DisplayName.Source)).Append(" |\n");
+        sb.Append("| 上下文窗口 | ").Append(m.ContextBadge).Append(" (").Append(m.ContextWindowTokens.Value.ToString("N0", CultureInfo.InvariantCulture)).Append(") | ")
+            .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.ContextWindowTokens.Source)).Append(" |\n");
+        sb.Append("| 最大输出 | ").Append(m.MaxOutputBadge).Append(" (").Append(m.MaxOutputTokens.Value.ToString("N0", CultureInfo.InvariantCulture)).Append(") | ")
+            .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.MaxOutputTokens.Source)).Append(" |\n");
+        sb.Append("| 视觉理解 | ").Append(m.SupportsVision.Value ? "支持" : "不支持").Append(" | ")
+            .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.SupportsVision.Source)).Append(" |\n");
+        sb.Append("| 深度推理 | ").Append(m.SupportsReasoning.Value ? "支持" : "不支持").Append(" | ")
+            .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.SupportsReasoning.Source)).Append(" |\n");
+
+        if (m.SupportsReasoning.Value)
+        {
+            var effortLabel = m.ReasoningEffort.Source == ModelValueSource.UserOverride
+                ? ModelCatalogDisplayHelpers.GetReasoningLevelLabel(m.ReasoningEffort.Value)
+                : $"自动（{ModelCatalogDisplayHelpers.GetReasoningLevelLabel(m.ReasoningEffort.Value)}）";
+            var levelsText = m.SupportedReasoningLevels.Count > 0
+                ? string.Join("/", m.SupportedReasoningLevels.Select(ModelCatalogDisplayHelpers.GetReasoningLevelLabel))
+                : "默认";
+            sb.Append("| 推理等级 | ").Append(effortLabel).Append(" · 支持：").Append(levelsText).Append(" | ")
+                .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.ReasoningEffort.Source)).Append(" |\n");
+            sb.Append("| 推理映射 | ").Append(ModelCatalogDisplayHelpers.GetStrategyLabel(m.ReasoningStrategy)).Append(" | ")
+                .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.SupportsReasoning.Source)).Append(" |\n");
+        }
+
+        sb.Append("| 工具调用 | ").Append(m.SupportsToolCalling.Value ? "支持" : "不支持").Append(" | ")
+            .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.SupportsToolCalling.Source)).Append(" |\n");
+
+        if (m.SupportsTemperature.Value)
+        {
+            var tempText = m.Temperature.Value.HasValue
+                ? m.Temperature.Value.Value.ToString("0.##", CultureInfo.InvariantCulture)
+                : "跟随全局";
+            sb.Append("| 采样温度 | ").Append(tempText).Append(" | ")
+                .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.Temperature.Source)).Append(" |\n");
+        }
+        else
+        {
+            sb.Append("| 采样温度 | 不支持（模型限制） | ")
+                .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.SupportsTemperature.Source)).Append(" |\n");
+        }
+
+        if (m.Pricing.Value is { } price)
+        {
+            var cachedText = price.CachedInputPricePerMillionUsd.HasValue
+                ? $" / 缓存 ${price.CachedInputPricePerMillionUsd.Value:0.####}"
+                : string.Empty;
+            sb.Append("| 参考单价 | 输入 $").Append(price.InputPricePerMillionUsd.ToString("0.####", CultureInfo.InvariantCulture))
+                .Append(" / 输出 $").Append(price.OutputPricePerMillionUsd.ToString("0.####", CultureInfo.InvariantCulture))
+                .Append(cachedText).Append(" (USD/1M) | ")
+                .Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.Pricing.Source)).Append(" |\n");
+        }
+        else
+        {
+            sb.Append("| 参考单价 | 未配置 | ").Append(ModelCatalogDisplayHelpers.GetSourceLabel(m.Pricing.Source)).Append(" |\n");
+        }
+
+        if (!string.IsNullOrWhiteSpace(m.ReleasedAt))
+        {
+            sb.Append("\n发布日期：").Append(m.ReleasedAt);
+        }
+
+        var originLabel = m.IsBuiltInCatalogModel
+            ? "内置目录模型"
+            : (m.IsFromRemoteApi ? "远程接口拉取" : "用户手动添加");
+
+        return new Details
+        {
+            Title = m.DisplayName.Value,
+            HeroImage = IconCatalog.GetProviderIcon(cfg.ProviderId),
+            Body = sb.ToString(),
+            Size = ContentSize.Medium,
+            Metadata =
             [
-                new CommandContextItem(setDefaultCmd)
+                new DetailsElement
                 {
-                    Title = "设为该平台默认模型",
-                    Icon = IconCatalog.CheckMark,
-                    RequestedShortcut = KeyboardShortcuts.SecondaryAction,
+                    Key = "能力与状态",
+                    Data = new DetailsTags { Tags = rowTags },
                 },
-                new CommandContextItem(testCmd)
+                new DetailsElement
                 {
-                    Title = "测试此模型连通性",
-                    Subtitle = $"向 {capturedModelId} 发送轻量探测请求",
-                    Icon = IconCatalog.TestConnection,
-                    RequestedShortcut = KeyboardShortcuts.TestConnection,
+                    Key = "条目来源",
+                    Data = new DetailsLink { Text = originLabel },
                 },
-                new CommandContextItem(editPage)
+                new DetailsElement
                 {
-                    Title = "编辑模型参数（上下文 / 视觉 / 推理）",
-                    Icon = IconCatalog.Edit,
-                    RequestedShortcut = KeyboardShortcuts.EditItem,
-                },
-                new CommandContextItem(toggleCmd)
-                {
-                    Title = model.Enabled ? "停用此模型" : "启用此模型",
-                    Icon = IconCatalog.ToggleEnabled,
-                    RequestedShortcut = KeyboardShortcuts.ToggleEnable,
-                },
-                new CommandContextItem(new AnonymousCommand(RunFetchModelsAsync)
-                {
-                    Name = "重新自动获取远程模型列表",
-                    Icon = IconCatalog.SyncModels,
-                    Result = CommandResult.KeepOpen(),
-                })
-                {
-                    Title = "自动获取远程模型列表",
-                    Icon = IconCatalog.SyncModels,
-                    RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
-                },
-                new Separator(),
-                new CommandContextItem(deleteCmd)
-                {
-                    Title = "从列表移除此模型",
-                    Icon = IconCatalog.Delete,
-                    IsCritical = true,
-                    RequestedShortcut = KeyboardShortcuts.DeleteSession,
+                    Key = "目录版本",
+                    Data = new DetailsLink { Text = $"v{m.CatalogVersion}（{ModelCatalogDisplayHelpers.GetLoadSourceLabel(m.CatalogSource)}）" },
                 },
             ],
         };
+    }
+
+    private void RunRefreshCatalogAsync()
+    {
+        IsLoading = true;
+        var status = new StatusMessage
+        {
+            Message = "正在刷新远程模型目录…",
+            State = MessageState.Info,
+            Progress = new ProgressState { IsIndeterminate = true },
+        };
+        ExtensionHost.ShowStatus(status, StatusContext.Page);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                var result = await _services.ModelCatalog.RefreshAsync(force: true, cts.Token).ConfigureAwait(false);
+                ExtensionHost.HideStatus(status);
+                IsLoading = false;
+
+                if (result.Success)
+                {
+                    NotifyChanged();
+                }
+
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = result.Message,
+                    State = result.Success ? MessageState.Success : MessageState.Warning,
+                }).Show();
+            }
+            catch (Exception ex)
+            {
+                ExtensionHost.HideStatus(status);
+                IsLoading = false;
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = $"刷新模型目录异常：{ex.Message}",
+                    State = MessageState.Error,
+                }).Show();
+            }
+        });
     }
 
     private void RunFetchModelsAsync()
@@ -342,7 +467,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
         IsLoading = true;
         var status = new StatusMessage
         {
-            Message = $"正在从 {cfg.DisplayName} 自动获取模型列表…",
+            Message = $"正在从 {cfg.DisplayName} 拉取远程模型列表…",
             State = MessageState.Info,
             Progress = new ProgressState { IsIndeterminate = true },
         };
@@ -445,28 +570,88 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
     private void ToggleModelEnabled(string modelId)
     {
         var cfg = _services.Repository.GetProviderConfig(_providerId);
-        var models = cfg.GetEffectiveModels().ToList();
-        var target = models.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
-        if (target is null)
+        var resolvedAll = _services.ModelCatalog.ResolveProviderModels(cfg, _services.SettingsManager.GetSnapshot());
+        var targetResolved = resolvedAll.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
+        if (targetResolved is null)
         {
             return;
         }
 
-        target.Enabled = !target.Enabled;
+        if (targetResolved.IsEnabled)
+        {
+            if (targetResolved.IsDefault)
+            {
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = $"无法停用当前默认模型 {modelId}，请先将其他模型设为默认",
+                    State = MessageState.Warning,
+                }).Show();
+                return;
+            }
+
+            var enabledCount = resolvedAll.Count(m => m.IsEnabled);
+            if (enabledCount <= 1)
+            {
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = "至少需要保留一个已启用的模型",
+                    State = MessageState.Warning,
+                }).Show();
+                return;
+            }
+        }
+
+        var models = cfg.GetEffectiveModels().ToList();
+        var existing = models.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
+        var nextEnabled = !targetResolved.IsEnabled;
+        if (existing is not null)
+        {
+            existing.Enabled = nextEnabled;
+            existing.OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion;
+        }
+        else
+        {
+            models.Add(new AiModelInfo
+            {
+                Id = modelId,
+                Enabled = nextEnabled,
+                IsUserAdded = !targetResolved.IsBuiltInCatalogModel,
+                OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion,
+            });
+        }
+
         cfg.Models = models;
         cfg.SyncPresetsFromModels();
         _services.Repository.SaveProviderConfig(cfg);
         NotifyChanged();
+
+        new ToastStatusMessage(new StatusMessage
+        {
+            Message = nextEnabled ? $"已启用模型 {modelId}" : $"已停用模型 {modelId}",
+            State = MessageState.Success,
+        }).Show();
     }
 
     private void SetDefaultModel(string modelId)
     {
         var cfg = _services.Repository.GetProviderConfig(_providerId);
         var models = cfg.GetEffectiveModels().ToList();
-        var target = models.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
-        if (target is not null)
+        var existing = models.FirstOrDefault(m => string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
         {
-            target.Enabled = true;
+            existing.Enabled = true;
+            existing.OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion;
+        }
+        else
+        {
+            var isCatalog = _services.ModelCatalog.CurrentCatalog.IsCatalogModelForProvider(_providerId, modelId);
+            models.Insert(0, new AiModelInfo
+            {
+                Id = modelId,
+                Enabled = true,
+                IsUserAdded = !isCatalog,
+                OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion,
+            });
         }
 
         cfg.DefaultModel = modelId;
@@ -474,23 +659,58 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
         cfg.SyncPresetsFromModels();
         _services.Repository.SaveProviderConfig(cfg);
         NotifyChanged();
+
+        new ToastStatusMessage(new StatusMessage
+        {
+            Message = $"已将 {modelId} 设为 {cfg.DisplayName} 默认模型",
+            State = MessageState.Success,
+        }).Show();
     }
 
     private void DeleteModel(string modelId)
     {
         var cfg = _services.Repository.GetProviderConfig(_providerId);
-        var models = cfg.GetEffectiveModels()
-            .Where(m => !string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase))
-            .ToList();
-        cfg.Models = models;
-        cfg.SyncPresetsFromModels();
-        if (string.Equals(cfg.DefaultModel, modelId, StringComparison.OrdinalIgnoreCase) && models.Count > 0)
+        if (_services.ModelCatalog.CurrentCatalog.IsCatalogModelForProvider(_providerId, modelId))
         {
-            cfg.DefaultModel = models[0].Id;
+            new ToastStatusMessage(new StatusMessage
+            {
+                Message = "内置目录模型不支持删除，可按 Ctrl+D 停用",
+                State = MessageState.Warning,
+            }).Show();
+            return;
         }
 
+        var resolvedAll = _services.ModelCatalog.ResolveProviderModels(cfg, _services.SettingsManager.GetSnapshot());
+        var enabledRemaining = resolvedAll.Where(m => m.IsEnabled && !string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (enabledRemaining.Count == 0)
+        {
+            new ToastStatusMessage(new StatusMessage
+            {
+                Message = "至少需要保留一个已启用的模型，无法删除最后一个模型",
+                State = MessageState.Warning,
+            }).Show();
+            return;
+        }
+
+        var models = cfg.Models
+            .Where(m => !string.Equals(m.Id, modelId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (string.Equals(cfg.DefaultModel, modelId, StringComparison.OrdinalIgnoreCase))
+        {
+            cfg.DefaultModel = enabledRemaining[0].Id;
+        }
+
+        cfg.Models = models;
+        cfg.SyncPresetsFromModels();
         _services.Repository.SaveProviderConfig(cfg);
         NotifyChanged();
+
+        new ToastStatusMessage(new StatusMessage
+        {
+            Message = $"已删除模型 {modelId}",
+            State = MessageState.Success,
+        }).Show();
     }
 
     private void NotifyChanged()

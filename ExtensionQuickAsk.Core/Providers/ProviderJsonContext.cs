@@ -19,8 +19,23 @@ internal sealed class OpenAiChatRequestDto
     [JsonPropertyName("max_tokens")]
     public int? MaxTokens { get; set; }
 
+    [JsonPropertyName("max_completion_tokens")]
+    public int? MaxCompletionTokens { get; set; }
+
+    [JsonPropertyName("reasoning_effort")]
+    public string? ReasoningEffort { get; set; }
+
+    [JsonPropertyName("thinking")]
+    public OpenAiThinkingToggleDto? Thinking { get; set; }
+
     [JsonPropertyName("stream_options")]
     public OpenAiStreamOptionsDto? StreamOptions { get; set; }
+}
+
+internal sealed class OpenAiThinkingToggleDto
+{
+    [JsonPropertyName("type")]
+    public string Type { get; set; } = "enabled";
 }
 
 internal sealed class OpenAiStreamOptionsDto
@@ -57,6 +72,15 @@ internal sealed class OpenAiResponsesRequestDto
 
     [JsonPropertyName("max_output_tokens")]
     public int? MaxOutputTokens { get; set; }
+
+    [JsonPropertyName("reasoning")]
+    public OpenAiResponsesReasoningDto? Reasoning { get; set; }
+}
+
+internal sealed class OpenAiResponsesReasoningDto
+{
+    [JsonPropertyName("effort")]
+    public string Effort { get; set; } = "medium";
 }
 
 internal sealed class AnthropicRequestDto
@@ -76,8 +100,29 @@ internal sealed class AnthropicRequestDto
     [JsonPropertyName("temperature")]
     public double? Temperature { get; set; }
 
+    [JsonPropertyName("thinking")]
+    public AnthropicThinkingDto? Thinking { get; set; }
+
+    [JsonPropertyName("output_config")]
+    public AnthropicOutputConfigDto? OutputConfig { get; set; }
+
     [JsonPropertyName("stream")]
     public bool Stream { get; set; } = true;
+}
+
+internal sealed class AnthropicThinkingDto
+{
+    [JsonPropertyName("type")]
+    public string Type { get; set; } = "adaptive";
+
+    [JsonPropertyName("budget_tokens")]
+    public int? BudgetTokens { get; set; }
+}
+
+internal sealed class AnthropicOutputConfigDto
+{
+    [JsonPropertyName("effort")]
+    public string Effort { get; set; } = "medium";
 }
 
 internal sealed class GeminiRequestDto
@@ -114,16 +159,36 @@ internal sealed class GeminiGenerationConfigDto
 
     [JsonPropertyName("maxOutputTokens")]
     public int? MaxOutputTokens { get; set; }
+
+    [JsonPropertyName("thinkingConfig")]
+    public GeminiThinkingConfigDto? ThinkingConfig { get; set; }
+}
+
+internal sealed class GeminiThinkingConfigDto
+{
+    [JsonPropertyName("thinkingLevel")]
+    public string? ThinkingLevel { get; set; }
+
+    [JsonPropertyName("thinkingBudget")]
+    public int? ThinkingBudget { get; set; }
+
+    [JsonPropertyName("includeThoughts")]
+    public bool? IncludeThoughts { get; set; }
 }
 
 [JsonSourceGenerationOptions(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     WriteIndented = false)]
 [JsonSerializable(typeof(OpenAiChatRequestDto))]
+[JsonSerializable(typeof(OpenAiThinkingToggleDto))]
 [JsonSerializable(typeof(OpenAiStreamOptionsDto))]
 [JsonSerializable(typeof(OpenAiResponsesRequestDto))]
+[JsonSerializable(typeof(OpenAiResponsesReasoningDto))]
 [JsonSerializable(typeof(AnthropicRequestDto))]
+[JsonSerializable(typeof(AnthropicThinkingDto))]
+[JsonSerializable(typeof(AnthropicOutputConfigDto))]
 [JsonSerializable(typeof(GeminiRequestDto))]
+[JsonSerializable(typeof(GeminiThinkingConfigDto))]
 internal sealed partial class ProviderJsonContext : JsonSerializerContext
 {
 }

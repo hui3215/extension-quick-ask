@@ -15,6 +15,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Setup Python for Catalog Validation
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate Model Catalog (YAML & JSON Schema)
+        run: |
+          python -m pip install --quiet pyyaml jsonschema
+          python catalog/validate_catalog.py
+
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v4
         with:

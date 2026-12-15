@@ -136,7 +136,29 @@ public sealed partial class SqliteChatRepository : IChatRepository
                     ApiKeyHint = excluded.ApiKeyHint,
                     UpdatedAtUtc = excluded.UpdatedAtUtc;
                 """;
-            var effectiveModels = config.GetEffectiveModels().ToList();
+            var effectiveModels = config.Models.Count > 0
+                ? config.Models.Where(m => !string.IsNullOrWhiteSpace(m.Id)).ToList()
+                : config.GetEffectiveModels().ToList();
+            if (!string.IsNullOrWhiteSpace(config.DefaultModel) &&
+                !effectiveModels.Any(m => string.Equals(m.Id.Trim(), config.DefaultModel.Trim(), StringComparison.OrdinalIgnoreCase)))
+            {
+                effectiveModels.Insert(0, new AiModelInfo
+                {
+                    Id = config.DefaultModel.Trim(),
+                    Enabled = true,
+                    OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion,
+                });
+            }
+
+            foreach (var model in effectiveModels)
+            {
+                model.Id = model.Id.Trim();
+                if (model.OverrideSchemaVersion < AiModelInfo.CurrentOverrideSchemaVersion)
+                {
+                    model.OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion;
+                }
+            }
+
             var effectivePresets = effectiveModels.Select(m => m.Id).ToList();
             var headersJson = config.CustomHeaders is { Count: > 0 }
                 ? JsonSerializer.Serialize(config.CustomHeaders, CoreJsonContext.Default.DictionaryStringString)
@@ -1464,9 +1486,9 @@ public sealed partial class SqliteChatRepository : IChatRepository
             UpdatedAtUtc = r.GetInt64(8),
         };
 
-        if (cfg.Models.Count == 0)
+        if (cfg.Models.Count == 0 || cfg.Models.Any(m => m.OverrideSchemaVersion < AiModelInfo.CurrentOverrideSchemaVersion))
         {
-            cfg.Models = [.. cfg.GetEffectiveModels()];
+            ProviderModelMigrator.MigrateProviderConfig(cfg);
         }
 
         return cfg;

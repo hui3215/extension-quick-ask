@@ -1,3 +1,5 @@
+using ExtensionQuickAsk.Core.Catalog;
+
 namespace ExtensionQuickAsk.Core.Models;
 
 public sealed record ChatTurn(
@@ -46,8 +48,14 @@ public sealed record AiChatRequest(
     string Model,
     string? SystemPrompt,
     IReadOnlyList<AiChatMessage> Messages,
-    double Temperature,
-    IReadOnlyList<AiToolDefinition>? Tools = null);
+    double? Temperature,
+    IReadOnlyList<AiToolDefinition>? Tools = null,
+    int? MaxOutputTokens = null,
+    string? ReasoningEffort = null,
+    bool IsReasoningEffortExplicit = false,
+    ReasoningMappingStrategy ReasoningStrategy = ReasoningMappingStrategy.None,
+    IReadOnlyDictionary<string, int>? ReasoningBudgetTokens = null,
+    bool SupportsTemperature = true);
 
 public sealed record ConnectionTestResult(
     bool Success,

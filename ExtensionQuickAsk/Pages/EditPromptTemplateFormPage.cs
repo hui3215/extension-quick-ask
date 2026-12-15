@@ -49,12 +49,13 @@ internal sealed partial class EditPromptTemplateFormPage : ContentPage
                 defaultBinding = $"{existing.DefaultProviderId}||{existing.DefaultModel}";
             }
 
+            var globalSnap = services.SettingsManager.GetSnapshot();
             foreach (var cfg in services.Repository.GetAllProviderConfigs().Where(c => c.Enabled))
             {
-                foreach (var m in cfg.GetEnabledModels().Take(8))
+                foreach (var m in cfg.GetResolvedEnabledModels(services.ModelCatalog, globalSnap).Take(8))
                 {
                     var val = $"{cfg.ProviderId}||{m.Id}";
-                    var label = $"{cfg.GetShortDisplayTag()} · {m.Id}";
+                    var label = $"{cfg.GetShortDisplayTag()} · {m.DisplayName.Value}";
                     modelChoices.Add($$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(label)}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString(val)}}" }""");
                 }
             }

@@ -1,3 +1,5 @@
+using ExtensionQuickAsk.Core.Catalog;
+
 namespace ExtensionQuickAsk.Core.Models;
 
 public enum AiProviderType
@@ -46,55 +48,63 @@ public static class AiProviderMetadata
         _ => AiProviderType.OpenAI,
     };
 
-    public static string GetDefaultDisplayName(AiProviderType provider) => provider switch
-    {
-        AiProviderType.OpenAI => "OpenAI / 兼容接口",
-        AiProviderType.Anthropic => "Anthropic (Claude)",
-        AiProviderType.DeepSeek => "DeepSeek",
-        AiProviderType.Gemini => "Google Gemini",
-        AiProviderType.Zhipu => "智谱 GLM (ZhipuAI)",
-        _ => "OpenAI / 兼容接口",
-    };
+    public static string GetDefaultDisplayName(AiProviderType provider) =>
+        ModelCatalogService.Default.GetBuiltInProvider(provider.ToProviderId())?.DisplayName
+        ?? provider switch
+        {
+            AiProviderType.OpenAI => "OpenAI / 兼容接口",
+            AiProviderType.Anthropic => "Anthropic (Claude)",
+            AiProviderType.DeepSeek => "DeepSeek",
+            AiProviderType.Gemini => "Google Gemini",
+            AiProviderType.Zhipu => "智谱 GLM (ZhipuAI)",
+            _ => "OpenAI / 兼容接口",
+        };
 
-    public static string GetShortTagName(string? providerId) => ParseProviderId(providerId) switch
+    public static string GetShortTagName(string? providerId)
     {
-        AiProviderType.OpenAI => "OpenAI",
-        AiProviderType.Anthropic => "Claude",
-        AiProviderType.DeepSeek => "DeepSeek",
-        AiProviderType.Gemini => "Gemini",
-        AiProviderType.Zhipu => "GLM",
-        _ => "AI",
-    };
+        var fromCatalog = ModelCatalogService.Default.GetBuiltInProvider(providerId)?.ShortName;
+        if (!string.IsNullOrWhiteSpace(fromCatalog))
+        {
+            return fromCatalog;
+        }
 
-    public static string GetDefaultBaseUrl(AiProviderType provider) => provider switch
-    {
-        AiProviderType.OpenAI => "https://api.openai.com/v1",
-        AiProviderType.Anthropic => "https://api.anthropic.com",
-        AiProviderType.DeepSeek => "https://api.deepseek.com",
-        AiProviderType.Gemini => "https://generativelanguage.googleapis.com",
-        AiProviderType.Zhipu => "https://open.bigmodel.cn/api/paas/v4",
-        _ => "https://api.openai.com/v1",
-    };
+        return ParseProviderId(providerId) switch
+        {
+            AiProviderType.OpenAI => "OpenAI",
+            AiProviderType.Anthropic => "Claude",
+            AiProviderType.DeepSeek => "DeepSeek",
+            AiProviderType.Gemini => "Gemini",
+            AiProviderType.Zhipu => "GLM",
+            _ => "AI",
+        };
+    }
 
-    public static string GetDefaultModel(AiProviderType provider) => provider switch
-    {
-        AiProviderType.OpenAI => "gpt-4.1-mini",
-        AiProviderType.Anthropic => "claude-sonnet-4-6",
-        AiProviderType.DeepSeek => "deepseek-chat",
-        AiProviderType.Gemini => "gemini-2.5-flash",
-        AiProviderType.Zhipu => "glm-4.5-flash",
-        _ => "gpt-4.1-mini",
-    };
+    public static string GetDefaultBaseUrl(AiProviderType provider) =>
+        ModelCatalogService.Default.GetBuiltInProvider(provider.ToProviderId())?.DefaultBaseUrl
+        ?? provider switch
+        {
+            AiProviderType.OpenAI => "https://api.openai.com/v1",
+            AiProviderType.Anthropic => "https://api.anthropic.com",
+            AiProviderType.DeepSeek => "https://api.deepseek.com",
+            AiProviderType.Gemini => "https://generativelanguage.googleapis.com",
+            AiProviderType.Zhipu => "https://open.bigmodel.cn/api/paas/v4",
+            _ => "https://api.openai.com/v1",
+        };
 
-    public static IReadOnlyList<string> GetDefaultPresetModels(AiProviderType provider) => provider switch
+    public static string GetDefaultModel(AiProviderType provider) =>
+        ModelCatalogService.Default.GetBuiltInProvider(provider.ToProviderId())?.DefaultModel
+        ?? "gpt-6.2-sol";
+
+    public static IReadOnlyList<string> GetDefaultPresetModels(AiProviderType provider)
     {
-        AiProviderType.OpenAI => ["gpt-4.1", "gpt-4.1-mini", "gpt-4o", "gpt-4o-mini", "o4-mini"],
-        AiProviderType.Anthropic => ["claude-sonnet-4-6", "claude-opus-4-6", "claude-3-7-sonnet-latest", "claude-3-5-haiku-latest"],
-        AiProviderType.DeepSeek => ["deepseek-chat", "deepseek-reasoner"],
-        AiProviderType.Gemini => ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
-        AiProviderType.Zhipu => ["glm-4.5", "glm-4.5-flash", "glm-4-plus", "glm-4-flash", "glm-z1-flash"],
-        _ => ["gpt-4.1-mini"],
-    };
+        var entry = ModelCatalogService.Default.GetBuiltInProvider(provider.ToProviderId());
+        if (entry is not null && entry.RecommendedModels.Count > 0)
+        {
+            return entry.RecommendedModels;
+        }
+
+        return [GetDefaultModel(provider)];
+    }
 
     public static bool IsBuiltInProviderId(string? providerId) => providerId?.Trim().ToLowerInvariant() switch
     {
@@ -102,21 +112,59 @@ public static class AiProviderMetadata
         _ => false,
     };
 
-    public static ProviderConfig CreateDefaultConfig(AiProviderType provider) => new()
+    public static ProviderConfig CreateDefaultConfig(AiProviderType provider, IModelCatalogService? catalog = null)
     {
-        ProviderId = provider.ToProviderId(),
-        DisplayName = GetDefaultDisplayName(provider),
-        Enabled = true,
-        Protocol = provider switch
+        var svc = catalog ?? ModelCatalogService.Default;
+        var providerId = provider.ToProviderId();
+        var entry = svc.GetBuiltInProvider(providerId);
+
+        var defaultModel = entry?.DefaultModel ?? GetDefaultModel(provider);
+        var recommended = entry?.RecommendedModels is { Count: > 0 }
+            ? entry.RecommendedModels
+            : [defaultModel];
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var models = new List<AiModelInfo>();
+        if (seen.Add(defaultModel))
         {
-            AiProviderType.Anthropic => ProviderProtocols.Anthropic,
-            AiProviderType.Gemini => ProviderProtocols.Gemini,
-            _ => ProviderProtocols.OpenAi,
-        },
-        IsCustom = false,
-        BaseUrl = GetDefaultBaseUrl(provider),
-        DefaultModel = GetDefaultModel(provider),
-        PresetModels = [.. GetDefaultPresetModels(provider)],
-        UpdatedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-    };
+            models.Add(new AiModelInfo
+            {
+                Id = defaultModel,
+                Enabled = true,
+                OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion,
+            });
+        }
+
+        foreach (var rec in recommended)
+        {
+            if (!string.IsNullOrWhiteSpace(rec) && seen.Add(rec.Trim()))
+            {
+                models.Add(new AiModelInfo
+                {
+                    Id = rec.Trim(),
+                    Enabled = true,
+                    OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion,
+                });
+            }
+        }
+
+        return new ProviderConfig
+        {
+            ProviderId = providerId,
+            DisplayName = entry?.DisplayName ?? GetDefaultDisplayName(provider),
+            Enabled = true,
+            Protocol = entry?.Protocol ?? provider switch
+            {
+                AiProviderType.Anthropic => ProviderProtocols.Anthropic,
+                AiProviderType.Gemini => ProviderProtocols.Gemini,
+                _ => ProviderProtocols.OpenAi,
+            },
+            IsCustom = false,
+            BaseUrl = entry?.DefaultBaseUrl ?? GetDefaultBaseUrl(provider),
+            DefaultModel = defaultModel,
+            PresetModels = [.. models.Select(m => m.Id)],
+            Models = models,
+            UpdatedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+        };
+    }
 }

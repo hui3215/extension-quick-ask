@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/hui3215/extension-quick-ask/main/catalog/models.schema.json",
+  "title": "QuickAsk Remote Model Catalog",
+  "description": "Schema for QuickAsk model catalog YAML (providers, custom presets, model metadata, pricing, and inference rules).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "catalogVersion",
+    "minAppVersion",
+    "providers",
+    "customPresets",
+    "inferenceRules"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Catalog schema version. Clients reject incompatible major schema versions."
+    },
+    "catalogVersion": {
+      "type": "string",
+      "pattern": "^[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}(\\.[0-9]+)?$",
+      "description": "Date-based version string, e.g. 2026.12.14 or 2026.12.14.1."
+    },
+    "minAppVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+){0,2}$",
+      "description": "Minimum QuickAsk application version required to load this catalog."
+    },
+    "providers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/provider"
+      }
+    },
+    "customPresets": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/customPreset"
+      }
+    },
+    "inferenceRules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/inferenceRule"
+      }
+    }
+  },
+  "$defs": {
+    "protocol": {
+      "type": "string",
+      "enum": ["openai", "anthropic", "gemini"]
+    },
+    "reasoningLevel": {
+      "type": "string",
+      "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+    },
+    "reasoningStrategy": {
+      "type": "string",
+      "enum": [
+        "none",
+        "always_on",
+        "openai_effort",
+        "anthropic_adaptive",
+        "anthropic_budget",
+        "gemini_thinking_level",
+        "gemini_thinking_budget",
+        "deepseek_thinking",
+        "zhipu_thinking"
+      ]
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "vision": { "type": "boolean" },
+        "reasoning": { "type": "boolean" },
+        "toolCalling": { "type": "boolean" }
+      }
+    },
+    "reasoningConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["levels", "defaultLevel", "strategy"],
+      "properties": {
+        "levels": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/reasoningLevel" }
+        },
+        "defaultLevel": { "$ref": "#/$defs/reasoningLevel" },
+        "strategy": { "$ref": "#/$defs/reasoningStrategy" },
+        "budgetTokens": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "pricing": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input": { "type": "number", "minimum": 0 },
+        "output": { "type": "number", "minimum": 0 },
+        "cachedInput": { "type": "number", "minimum": 0 }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "contextWindow", "capabilities"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string", "minLength": 1 },
+        "contextWindow": { "type": "integer", "minimum": 1024 },
+        "maxOutputTokens": { "type": "integer", "minimum": 1 },
+        "supportsTemperature": { "type": "boolean" },
+        "capabilities": { "$ref": "#/$defs/capabilities" },
+        "reasoning": { "$ref": "#/$defs/reasoningConfig" },
+        "pricing": { "$ref": "#/$defs/pricing" },
+        "deprecated": { "type": "boolean" },
+        "deprecatedNote": { "type": "string" },
+        "releasedAt": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "displayName",
+        "protocol",
+        "defaultBaseUrl",
+        "defaultModel",
+        "recommendedModels",
+        "models"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string", "minLength": 1 },
+        "shortName": { "type": "string", "minLength": 1 },
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "defaultBaseUrl": { "type": "string", "minLength": 1 },
+        "defaultModel": { "type": "string", "minLength": 1 },
+        "defaultMaxOutputTokensCap": { "type": "integer", "minimum": 256 },
+        "recommendedModels": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "models": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/model" }
+        }
+      }
+    },
+    "customPreset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "presetId",
+        "displayName",
+        "protocol",
+        "defaultBaseUrl",
+        "defaultModel",
+        "alias",
+        "requiresApiKey"
+      ],
+      "properties": {
+        "presetId": { "type": "string", "minLength": 1 },
+        "displayName": { "type": "string", "minLength": 1 },
+        "subtitle": { "type": "string" },
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "defaultBaseUrl": { "type": "string", "minLength": 1 },
+        "defaultModel": { "type": "string", "minLength": 1 },
+        "recommendedModels": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "alias": { "type": "string", "minLength": 1 },
+        "requiresApiKey": { "type": "boolean" },
+        "defaultHeaders": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "inferenceRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "matchType", "pattern"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "matchType": { "type": "string", "enum": ["prefix", "contains", "regex"] },
+        "pattern": { "type": "string", "minLength": 1 },
+        "providerId": { "type": "string", "minLength": 1 },
+        "contextWindow": { "type": "integer", "minimum": 1024 },
+        "maxOutputTokens": { "type": "integer", "minimum": 1 },
+        "supportsTemperature": { "type": "boolean" },
+        "capabilities": { "$ref": "#/$defs/capabilities" },
+        "reasoning": { "$ref": "#/$defs/reasoningConfig" }
+      }
+    }
+  }
+}

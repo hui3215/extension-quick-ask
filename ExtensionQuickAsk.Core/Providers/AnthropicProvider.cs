@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
@@ -225,16 +226,26 @@ public sealed class AnthropicProvider : AiProviderBase
             m.ToolCalls is { Count: > 0 } ||
             string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
 
+        var effectiveMaxTokens = request.MaxOutputTokens is > 0 ? request.MaxOutputTokens.Value : 8192;
+        ResolveAnthropicThinkingAndTemp(
+            request,
+            effectiveMaxTokens,
+            out var thinkingDto,
+            out var outputConfigDto,
+            out var effectiveTemperature);
+
         if (!hasImages && !hasTools && !hasToolMessages)
         {
             var normalizedMessages = NormalizeAnthropicMessages(request.Messages);
             var dto = new AnthropicRequestDto
             {
                 Model = request.Model,
-                MaxTokens = 8192,
+                MaxTokens = effectiveMaxTokens,
                 System = string.IsNullOrWhiteSpace(request.SystemPrompt) ? null : request.SystemPrompt.Trim(),
                 Messages = normalizedMessages,
-                Temperature = Math.Clamp(request.Temperature, 0.0, 1.0),
+                Temperature = effectiveTemperature,
+                Thinking = thinkingDto,
+                OutputConfig = outputConfigDto,
                 Stream = true,
             };
             return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.AnthropicRequestDto);
@@ -243,10 +254,29 @@ public sealed class AnthropicProvider : AiProviderBase
         var root = new JsonObject
         {
             ["model"] = request.Model,
-            ["max_tokens"] = 8192,
-            ["temperature"] = Math.Clamp(request.Temperature, 0.0, 1.0),
+            ["max_tokens"] = effectiveMaxTokens,
             ["stream"] = true,
         };
+        if (effectiveTemperature.HasValue)
+        {
+            root["temperature"] = effectiveTemperature.Value;
+        }
+
+        if (thinkingDto is not null)
+        {
+            var thinkObj = new JsonObject { ["type"] = thinkingDto.Type };
+            if (thinkingDto.BudgetTokens.HasValue)
+            {
+                thinkObj["budget_tokens"] = thinkingDto.BudgetTokens.Value;
+            }
+
+            root["thinking"] = thinkObj;
+        }
+
+        if (outputConfigDto is not null)
+        {
+            root["output_config"] = new JsonObject { ["effort"] = outputConfigDto.Effort };
+        }
         if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
         {
             root["system"] = request.SystemPrompt.Trim();
@@ -690,6 +720,94 @@ public sealed class AnthropicProvider : AiProviderBase
         }
 
         return [];
+    }
+
+    private static void ResolveAnthropicThinkingAndTemp(
+        AiChatRequest request,
+        int effectiveMaxTokens,
+        out AnthropicThinkingDto? thinking,
+        out AnthropicOutputConfigDto? outputConfig,
+        out double? effectiveTemperature)
+    {
+        thinking = null;
+        outputConfig = null;
+
+        var thinkingActive = false;
+        var level = request.IsReasoningEffortExplicit
+            ? ModelCatalogDisplayHelpers.NormalizeReasoningLevel(request.ReasoningEffort)
+            : null;
+
+        switch (request.ReasoningStrategy)
+        {
+            case ReasoningMappingStrategy.AnthropicAdaptive:
+                if (level == "off")
+                {
+                    thinking = new AnthropicThinkingDto { Type = "disabled" };
+                }
+                else if (level is not null)
+                {
+                    thinking = new AnthropicThinkingDto { Type = "adaptive" };
+                    outputConfig = new AnthropicOutputConfigDto { Effort = level };
+                    thinkingActive = true;
+                }
+                else
+                {
+                    // Auto: keep adaptive thinking enabled without overriding effort so prompt cache stays warm
+                    thinking = new AnthropicThinkingDto { Type = "adaptive" };
+                    thinkingActive = true;
+                }
+
+                break;
+
+            case ReasoningMappingStrategy.AnthropicBudget:
+                if (level == "off")
+                {
+                    thinking = new AnthropicThinkingDto { Type = "disabled" };
+                }
+                else if (level is not null)
+                {
+                    var desiredBudget = ResolveAnthropicBudgetTokens(level, request.ReasoningBudgetTokens);
+                    // Anthropic requires budget_tokens >= 1024 and strictly < max_tokens
+                    var maxAllowedBudget = effectiveMaxTokens - 256;
+                    if (maxAllowedBudget >= 1024)
+                    {
+                        var clampedBudget = Math.Clamp(desiredBudget, 1024, maxAllowedBudget);
+                        thinking = new AnthropicThinkingDto { Type = "enabled", BudgetTokens = clampedBudget };
+                        thinkingActive = true;
+                    }
+                }
+
+                break;
+        }
+
+        // Claude 4.7+/5.x reject temperature outright; legacy Claude rejects custom temperature when thinking is enabled
+        if (!request.SupportsTemperature || thinkingActive || !request.Temperature.HasValue)
+        {
+            effectiveTemperature = null;
+        }
+        else
+        {
+            effectiveTemperature = Math.Clamp(request.Temperature.Value, 0.0, 1.0);
+        }
+    }
+
+    private static int ResolveAnthropicBudgetTokens(string level, IReadOnlyDictionary<string, int>? customBudgets)
+    {
+        if (customBudgets is not null && customBudgets.TryGetValue(level, out var configured) && configured >= 1024)
+        {
+            return configured;
+        }
+
+        return level switch
+        {
+            "minimal" => 2048,
+            "low" => 4096,
+            "medium" => 10240,
+            "high" => 24576,
+            "xhigh" => 32768,
+            "max" => 49152,
+            _ => 10240,
+        };
     }
 
     private static int ReadIntProp(JsonElement obj, string name) =>

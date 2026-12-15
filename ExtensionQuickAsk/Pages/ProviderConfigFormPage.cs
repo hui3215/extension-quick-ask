@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -40,7 +41,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         Title = isNewCustomProvider ? $"新增服务商 · {initialConfig.DisplayName}" : $"配置 · {initialConfig.DisplayName}";
         Icon = IconCatalog.GetProviderIcon(_providerId);
 
-        _statusBanner = new MarkdownContent(BuildStatusMarkdown(initialConfig, null, isNewCustomProvider));
+        _statusBanner = new MarkdownContent(BuildStatusMarkdown(_services, initialConfig, null, isNewCustomProvider));
         _form = new ProviderConfigForm(_services, initialConfig, isNewCustomProvider, OnStatusUpdated, RebuildForm);
         Commands = BuildCommands(initialConfig, isNewCustomProvider);
     }
@@ -54,12 +55,25 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         {
             list.Add(new CommandContextItem(new ProviderModelsPage(_services, _providerId, () => RebuildForm(null)))
             {
-                Title = "管理模型列表（自动获取 / 能力标签 / 开关）",
-                Subtitle = "查看与管理上下文窗口、视觉能力、单模型测试与启用开关",
+                Title = "管理模型列表",
+                Subtitle = "管理启用状态、上下文窗口、推理等级、价格与自动拉取",
                 Icon = IconCatalog.ModelList,
                 RequestedShortcut = KeyboardShortcuts.SwitchModel,
             });
         }
+
+        list.Add(new CommandContextItem(new AnonymousCommand(RunRefreshCatalogAsync)
+        {
+            Name = "刷新模型目录",
+            Icon = IconCatalog.Regenerate,
+            Result = CommandResult.KeepOpen(),
+        })
+        {
+            Title = "刷新模型目录",
+            Subtitle = $"强制拉取最新远程模型目录（当前 v{_services.ModelCatalog.CurrentCatalog.CatalogVersion}）",
+            Icon = IconCatalog.Regenerate,
+            RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
+        });
 
         if (cfg.IsCustom && !isUnsavedCustom)
         {
@@ -104,29 +118,80 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         _statusBanner.Body = markdownMessage;
     }
 
+    private void RunRefreshCatalogAsync()
+    {
+        IsLoading = true;
+        var status = new StatusMessage
+        {
+            Message = "正在刷新远程模型目录…",
+            State = MessageState.Info,
+            Progress = new ProgressState { IsIndeterminate = true },
+        };
+        ExtensionHost.ShowStatus(status, StatusContext.Page);
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+                var result = await _services.ModelCatalog.RefreshAsync(force: true, cts.Token).ConfigureAwait(false);
+                ExtensionHost.HideStatus(status);
+                IsLoading = false;
+
+                if (result.Success)
+                {
+                    RebuildForm($"> 模型目录状态：{result.Message}");
+                }
+
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = result.Message,
+                    State = result.Success ? MessageState.Success : MessageState.Warning,
+                }).Show();
+            }
+            catch (Exception ex)
+            {
+                ExtensionHost.HideStatus(status);
+                IsLoading = false;
+                new ToastStatusMessage(new StatusMessage
+                {
+                    Message = $"刷新模型目录失败：{ex.Message}",
+                    State = MessageState.Error,
+                }).Show();
+            }
+        });
+    }
+
     private void RebuildForm(string? feedbackMarkdown)
     {
         _isSavedOnce = true;
         var cfg = _services.Repository.GetProviderConfig(_providerId);
         Title = $"配置 · {cfg.DisplayName}";
-        _statusBanner.Body = BuildStatusMarkdown(cfg, feedbackMarkdown, isUnsavedCustom: false);
+        _statusBanner.Body = BuildStatusMarkdown(_services, cfg, feedbackMarkdown, isUnsavedCustom: false);
         _form = new ProviderConfigForm(_services, cfg, isNewCustomProvider: false, OnStatusUpdated, RebuildForm);
         Commands = BuildCommands(cfg, isUnsavedCustom: false);
         _onSaved?.Invoke();
         RaiseItemsChanged();
     }
 
-    private static string BuildStatusMarkdown(ProviderConfig cfg, string? feedback, bool isUnsavedCustom)
+    private static string BuildStatusMarkdown(AppServices services, ProviderConfig cfg, string? feedback, bool isUnsavedCustom)
     {
         var keyInfo = cfg.HasApiKey
             ? $"已通过 Windows DPAPI 安全加密保存（`{cfg.ApiKeyHint ?? "••••"}`）"
             : "尚未保存 API Key（本地 Ollama 等免密钥接口可留空）";
         var aliasInfo = string.IsNullOrWhiteSpace(cfg.Alias) ? string.Empty : $" · 快捷别名：`@{cfg.Alias}`";
+        var resolvedModels = services.ModelCatalog.ResolveProviderModels(cfg, services.SettingsManager.GetSnapshot());
+        var enabledCount = resolvedModels.Count(m => m.IsEnabled);
+        var defaultResolved = resolvedModels.FirstOrDefault(m => m.IsDefault);
+        var deprecatedHint = defaultResolved?.IsDeprecated == true
+            ? $"\n- **弃用提醒**：当前默认模型 `{cfg.DefaultModel}` 已被标为弃用{(string.IsNullOrWhiteSpace(defaultResolved.DeprecatedNote) ? string.Empty : $"（{defaultResolved.DeprecatedNote}）")}"
+            : string.Empty;
+        var catalogVer = services.ModelCatalog.CurrentCatalog.CatalogVersion;
         var hint = isUnsavedCustom
             ? "保存后即可在极速提问台、模型列表与 `@别名` 中直接使用"
-            : "按 `Ctrl+M` 管理并自动拉取模型列表";
+            : $"按 `Ctrl+M` 管理模型列表（已启用 {enabledCount}/{resolvedModels.Count}） · 按 `Ctrl+R` 刷新模型目录（v{catalogVer}）";
 
-        var baseText = $"### {cfg.DisplayName}\n\n- **密钥状态**：{keyInfo}\n- **默认模型**：`{cfg.DefaultModel}` · 协议：`{cfg.Protocol}`{aliasInfo}\n- {hint}";
+        var baseText = $"### {cfg.DisplayName}\n\n- **密钥状态**：{keyInfo}\n- **默认模型**：`{cfg.DefaultModel}` · 协议：`{cfg.Protocol}`{aliasInfo}{deprecatedHint}\n- {hint}";
         if (!string.IsNullOrWhiteSpace(feedback))
         {
             baseText += $"\n\n{feedback}";
@@ -161,7 +226,6 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 ? $"已加密保存 ({cfg.ApiKeyHint ?? "••••"})，留空保持不变；输入新密钥将覆盖"
                 : "请输入 API Key（DPAPI 加密存储；本地 Ollama 可留空）";
 
-            var presetsText = string.Join("\n", cfg.PresetModels);
             var headersText = FormatHeadersText(cfg.CustomHeaders);
 
             var customMetaFields = cfg.IsCustom
@@ -245,13 +309,6 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                             "label": "快捷 @别名（可选，例如 ollama / or / sf，输入 @别名 即可直达）",
                             "placeholder": "留空仅使用默认名称",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.Alias)}}"
-                        },
-                        {
-                            "type": "Input.Text",
-                            "id": "presetModels",
-                            "label": "常用模型预设列表（每行一个或用英文逗号分隔）",
-                            "isMultiline": true,
-                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(presetsText)}}"
                         },
                         {
                             "type": "Input.Text",
@@ -373,26 +430,25 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
             var alias = formObj?["alias"]?.ToString()?.Trim().TrimStart('@');
             var baseUrl = formObj?["baseUrl"]?.ToString()?.Trim();
             var defaultModel = formObj?["defaultModel"]?.ToString()?.Trim();
-            var rawPresets = formObj?["presetModels"]?.ToString() ?? string.Empty;
             var rawHeaders = formObj?["customHeaders"]?.ToString() ?? string.Empty;
 
-            var presets = rawPresets
-                .Split(['\r', '\n', ',', '，'], StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => s.Trim())
-                .Where(s => !string.IsNullOrWhiteSpace(s))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
             var finalDefaultModel = string.IsNullOrWhiteSpace(defaultModel) ? existing.DefaultModel : defaultModel;
-            if (!presets.Contains(finalDefaultModel, StringComparer.OrdinalIgnoreCase))
+            var updatedModels = existing.GetEffectiveModels().ToList();
+            var defaultEntry = updatedModels.FirstOrDefault(m =>
+                string.Equals(m.Id, finalDefaultModel, StringComparison.OrdinalIgnoreCase));
+            if (defaultEntry is not null)
             {
-                presets.Insert(0, finalDefaultModel);
+                defaultEntry.Enabled = true;
             }
-
-            var existingById = existing.GetEffectiveModels()
-                .ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
-            var updatedModels = presets.Select(id =>
-                existingById.TryGetValue(id, out var found) ? found : AiModelInfo.InferMetadata(id)).ToList();
+            else if (!string.IsNullOrWhiteSpace(finalDefaultModel))
+            {
+                updatedModels.Insert(0, new AiModelInfo
+                {
+                    Id = finalDefaultModel,
+                    Enabled = true,
+                    OverrideSchemaVersion = AiModelInfo.CurrentOverrideSchemaVersion,
+                });
+            }
 
             return new ProviderConfig
             {
@@ -405,7 +461,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 IsCustom = existing.IsCustom,
                 BaseUrl = string.IsNullOrWhiteSpace(baseUrl) ? existing.BaseUrl : baseUrl,
                 DefaultModel = finalDefaultModel,
-                PresetModels = presets,
+                PresetModels = [.. updatedModels.Select(m => m.Id)],
                 Models = updatedModels,
                 EncryptedApiKey = existing.EncryptedApiKey,
                 ApiKeyHint = existing.ApiKeyHint,

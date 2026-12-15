@@ -399,7 +399,9 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
         var recentMessages = _services.Repository.GetRecentMessagesForDisplay(_activeSessionId, global.MaxRenderedTurns);
         var contextMessages = _services.Repository.GetMessagesForContext(_activeSessionId, session.ContextBoundaryId, global.MaxContextTurns);
-        var stats = ContextWindowBuilder.ComputeStats(session, contextMessages, global);
+        var providerCfg = _services.Repository.GetProviderConfig(session.ProviderId);
+        var modelCtxWindow = _services.ModelCatalog.ResolveModel(providerCfg, session.Model, global).ContextWindowTokens.Value;
+        var stats = ContextWindowBuilder.ComputeStats(session, contextMessages, global, modelCtxWindow);
         var hasReasoning = !string.IsNullOrWhiteSpace(live?.CurrentReasoning) ||
                            recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
 

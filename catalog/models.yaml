@@ -1,0 +1,1378 @@
+# QuickAsk Remote Model Catalog
+# Schema: ./models.schema.json
+# Docs & contribution guide: ../README.md
+#
+# Notes:
+# - schemaVersion must match the client's supported schema version (currently 1).
+# - catalogVersion uses YYYY.MM.DD (or YYYY.MM.DD.N) date versioning.
+# - pricing is reference USD per 1M tokens; omit when unknown or free/local.
+
+schemaVersion: 1
+catalogVersion: "2026.12.14"
+minAppVersion: "0.2.0"
+
+providers:
+  - id: openai
+    displayName: "OpenAI / 兼容接口"
+    shortName: "OpenAI"
+    protocol: openai
+    defaultBaseUrl: "https://api.openai.com/v1"
+    defaultModel: "gpt-6.2-sol"
+    defaultMaxOutputTokensCap: 128000
+    recommendedModels:
+      - gpt-6.3-astra
+      - gpt-6.2-sol
+      - gpt-6.1-terra
+      - gpt-6-luna
+    models:
+      - id: gpt-6.3-astra
+        displayName: "GPT-6.3 Astra"
+        contextWindow: 1050000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high, xhigh, max]
+          defaultLevel: medium
+          strategy: openai_effort
+        pricing:
+          input: 8.0
+          output: 40.0
+          cachedInput: 0.4
+        deprecated: false
+
+      - id: gpt-6.2-sol
+        displayName: "GPT-6.2 Sol"
+        contextWindow: 1050000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high, xhigh, max]
+          defaultLevel: medium
+          strategy: openai_effort
+        pricing:
+          input: 2.0
+          output: 10.0
+          cachedInput: 0.1
+        deprecated: false
+
+      - id: gpt-6.1-terra
+        displayName: "GPT-6.1 Terra"
+        contextWindow: 1050000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high, xhigh, max]
+          defaultLevel: medium
+          strategy: openai_effort
+        pricing:
+          input: 1.0
+          output: 5.0
+          cachedInput: 0.05
+        deprecated: false
+
+      - id: gpt-6-luna
+        displayName: "GPT-6 Luna"
+        contextWindow: 1050000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high, xhigh, max]
+          defaultLevel: medium
+          strategy: openai_effort
+        pricing:
+          input: 0.1
+          output: 0.5
+          cachedInput: 0.01
+        deprecated: false
+
+      - id: gpt-5.4
+        displayName: "GPT-5.4"
+        contextWindow: 1050000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high, xhigh]
+          defaultLevel: medium
+          strategy: openai_effort
+        deprecated: false
+
+      - id: gpt-5.4-mini
+        displayName: "GPT-5.4 mini"
+        contextWindow: 400000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high]
+          defaultLevel: medium
+          strategy: openai_effort
+        deprecated: false
+
+      - id: gpt-4.1
+        displayName: "GPT-4.1"
+        contextWindow: 1047576
+        maxOutputTokens: 32768
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 2.0
+          output: 8.0
+          cachedInput: 0.5
+        deprecated: false
+        releasedAt: "2025-04-14"
+
+      - id: gpt-4.1-mini
+        displayName: "GPT-4.1 mini"
+        contextWindow: 1047576
+        maxOutputTokens: 32768
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 0.4
+          output: 1.6
+          cachedInput: 0.1
+        deprecated: false
+        releasedAt: "2025-04-14"
+
+      - id: gpt-4.1-nano
+        displayName: "GPT-4.1 nano"
+        contextWindow: 1047576
+        maxOutputTokens: 32768
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 0.1
+          output: 0.4
+          cachedInput: 0.025
+        deprecated: false
+        releasedAt: "2025-04-14"
+
+      - id: gpt-4o
+        displayName: "GPT-4o"
+        contextWindow: 128000
+        maxOutputTokens: 16384
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 2.5
+          output: 10.0
+          cachedInput: 1.25
+        deprecated: false
+
+      - id: gpt-4o-mini
+        displayName: "GPT-4o mini"
+        contextWindow: 128000
+        maxOutputTokens: 16384
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 0.15
+          output: 0.6
+          cachedInput: 0.075
+        deprecated: false
+
+      - id: o4-mini
+        displayName: "o4-mini"
+        contextWindow: 200000
+        maxOutputTokens: 100000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high]
+          defaultLevel: medium
+          strategy: openai_effort
+        pricing:
+          input: 1.1
+          output: 4.4
+          cachedInput: 0.275
+        deprecated: false
+        releasedAt: "2025-04-16"
+
+      - id: o3
+        displayName: "o3"
+        contextWindow: 200000
+        maxOutputTokens: 100000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high]
+          defaultLevel: medium
+          strategy: openai_effort
+        pricing:
+          input: 2.0
+          output: 8.0
+          cachedInput: 0.5
+        deprecated: false
+        releasedAt: "2025-04-16"
+
+      - id: o3-mini
+        displayName: "o3-mini"
+        contextWindow: 200000
+        maxOutputTokens: 100000
+        supportsTemperature: false
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high]
+          defaultLevel: medium
+          strategy: openai_effort
+        pricing:
+          input: 1.1
+          output: 4.4
+          cachedInput: 0.55
+        deprecated: false
+        releasedAt: "2025-01-31"
+
+  - id: anthropic
+    displayName: "Anthropic (Claude)"
+    shortName: "Claude"
+    protocol: anthropic
+    defaultBaseUrl: "https://api.anthropic.com"
+    defaultModel: "claude-sonnet-5-5"
+    defaultMaxOutputTokensCap: 128000
+    recommendedModels:
+      - claude-fable-5-2
+      - claude-opus-5-5
+      - claude-sonnet-5-5
+      - claude-haiku-5-5
+    models:
+      - id: claude-fable-5-2
+        displayName: "Claude Fable 5.2"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high, xhigh, max]
+          defaultLevel: high
+          strategy: anthropic_adaptive
+        pricing:
+          input: 8.0
+          output: 40.0
+          cachedInput: 0.2
+        deprecated: false
+
+      - id: claude-opus-5-5
+        displayName: "Claude Opus 5.5"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high, xhigh, max]
+          defaultLevel: medium
+          strategy: anthropic_adaptive
+        pricing:
+          input: 4.0
+          output: 20.0
+          cachedInput: 0.2
+        deprecated: false
+
+      - id: claude-sonnet-5-5
+        displayName: "Claude Sonnet 5.5"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high, xhigh, max]
+          defaultLevel: high
+          strategy: anthropic_adaptive
+        pricing:
+          input: 2.0
+          output: 10.0
+          cachedInput: 0.1
+        deprecated: false
+
+      - id: claude-haiku-5-5
+        displayName: "Claude Haiku 5.5"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high, xhigh, max]
+          defaultLevel: medium
+          strategy: anthropic_adaptive
+        pricing:
+          input: 0.1
+          output: 0.5
+          cachedInput: 0.01
+        deprecated: false
+
+      - id: claude-opus-4-6
+        displayName: "Claude Opus 4.6"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high, max]
+          defaultLevel: high
+          strategy: anthropic_adaptive
+        pricing:
+          input: 5.0
+          output: 25.0
+          cachedInput: 0.5
+        deprecated: false
+
+      - id: claude-sonnet-4-6
+        displayName: "Claude Sonnet 4.6"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high, max]
+          defaultLevel: high
+          strategy: anthropic_adaptive
+        pricing:
+          input: 3.0
+          output: 15.0
+          cachedInput: 0.3
+        deprecated: false
+
+      - id: claude-haiku-4-5
+        displayName: "Claude Haiku 4.5"
+        contextWindow: 200000
+        maxOutputTokens: 64000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high]
+          defaultLevel: "off"
+          strategy: anthropic_budget
+        pricing:
+          input: 1.0
+          output: 5.0
+          cachedInput: 0.1
+        deprecated: false
+
+      - id: claude-opus-4-5
+        displayName: "Claude Opus 4.5"
+        contextWindow: 200000
+        maxOutputTokens: 64000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high]
+          defaultLevel: "off"
+          strategy: anthropic_budget
+        pricing:
+          input: 5.0
+          output: 25.0
+          cachedInput: 0.5
+        deprecated: false
+
+      - id: claude-sonnet-4-5
+        displayName: "Claude Sonnet 4.5"
+        contextWindow: 200000
+        maxOutputTokens: 64000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high]
+          defaultLevel: "off"
+          strategy: anthropic_budget
+        pricing:
+          input: 3.0
+          output: 15.0
+          cachedInput: 0.3
+        deprecated: true
+        deprecatedNote: "请迁移至 claude-sonnet-5-5"
+
+      - id: claude-3-7-sonnet-latest
+        displayName: "Claude 3.7 Sonnet"
+        contextWindow: 200000
+        maxOutputTokens: 64000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high]
+          defaultLevel: "off"
+          strategy: anthropic_budget
+        pricing:
+          input: 3.0
+          output: 15.0
+          cachedInput: 0.3
+        deprecated: true
+        deprecatedNote: "旧代模型，建议迁移至 claude-sonnet-5-5"
+
+      - id: claude-3-5-haiku-latest
+        displayName: "Claude 3.5 Haiku"
+        contextWindow: 200000
+        maxOutputTokens: 8192
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 0.8
+          output: 4.0
+          cachedInput: 0.08
+        deprecated: true
+        deprecatedNote: "旧代模型，建议迁移至 claude-haiku-5-5"
+
+  - id: deepseek
+    displayName: "DeepSeek"
+    shortName: "DeepSeek"
+    protocol: openai
+    defaultBaseUrl: "https://api.deepseek.com"
+    defaultModel: "deepseek-flash"
+    defaultMaxOutputTokensCap: 128000
+    recommendedModels:
+      - deepseek-flash
+      - deepseek-v4-pro
+    models:
+      - id: deepseek-flash
+        displayName: "DeepSeek V4.1 Flash"
+        contextWindow: 1000000
+        maxOutputTokens: 384000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, high, max]
+          defaultLevel: high
+          strategy: deepseek_thinking
+        pricing:
+          input: 0.3
+          output: 1.2
+          cachedInput: 0.006
+        deprecated: false
+        releasedAt: "2026-12-14"
+
+      - id: deepseek-v4-pro
+        displayName: "DeepSeek V4 Pro"
+        contextWindow: 1000000
+        maxOutputTokens: 384000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, high, max]
+          defaultLevel: high
+          strategy: deepseek_thinking
+        pricing:
+          input: 1.32
+          output: 3.96
+          cachedInput: 0.044
+        deprecated: false
+        releasedAt: "2026-08-13"
+
+      - id: deepseek-chat
+        displayName: "DeepSeek Chat (Legacy)"
+        contextWindow: 128000
+        maxOutputTokens: 8192
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 0.27
+          output: 1.1
+          cachedInput: 0.07
+        deprecated: true
+        deprecatedNote: "官方已升级至 deepseek-flash（DeepSeek-V4.1-Flash）"
+
+      - id: deepseek-reasoner
+        displayName: "DeepSeek Reasoner (Legacy)"
+        contextWindow: 128000
+        maxOutputTokens: 64000
+        supportsTemperature: false
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [high]
+          defaultLevel: high
+          strategy: always_on
+        pricing:
+          input: 0.55
+          output: 2.19
+          cachedInput: 0.14
+        deprecated: true
+        deprecatedNote: "官方已升级至 deepseek-flash / deepseek-v4-pro"
+
+  - id: gemini
+    displayName: "Google Gemini"
+    shortName: "Gemini"
+    protocol: gemini
+    defaultBaseUrl: "https://generativelanguage.googleapis.com"
+    defaultModel: "gemini-4-hydrogen"
+    defaultMaxOutputTokensCap: 65536
+    recommendedModels:
+      - gemini-4-carbon
+      - gemini-4-neon
+      - gemini-4-hydrogen
+      - gemini-3.8-flash
+      - gemini-3.5-flash-lite
+    models:
+      - id: gemini-4-carbon
+        displayName: "Gemini 4 Carbon"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high]
+          defaultLevel: medium
+          strategy: gemini_thinking_level
+        pricing:
+          input: 4.0
+          output: 20.0
+          cachedInput: 0.2
+        deprecated: false
+        releasedAt: "2026-11-01"
+
+      - id: gemini-4-neon
+        displayName: "Gemini 4 Neon"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high, xhigh]
+          defaultLevel: high
+          strategy: gemini_thinking_level
+        pricing:
+          input: 3.0
+          output: 15.0
+          cachedInput: 0.15
+        deprecated: false
+        releasedAt: "2026-11-01"
+
+      - id: gemini-4-hydrogen
+        displayName: "Gemini 4 Hydrogen"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high, xhigh]
+          defaultLevel: high
+          strategy: gemini_thinking_level
+        pricing:
+          input: 1.5
+          output: 7.5
+          cachedInput: 0.075
+        deprecated: false
+        releasedAt: "2026-11-01"
+
+      - id: gemini-3.8-flash
+        displayName: "Gemini 3.8 Flash"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high]
+          defaultLevel: medium
+          strategy: gemini_thinking_level
+        pricing:
+          input: 0.75
+          output: 3.75
+          cachedInput: 0.075
+        deprecated: false
+
+      - id: gemini-3.5-flash-lite
+        displayName: "Gemini 3.5 Flash-Lite"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [minimal, low, medium, high]
+          defaultLevel: minimal
+          strategy: gemini_thinking_level
+        pricing:
+          input: 0.3
+          output: 2.5
+          cachedInput: 0.03
+        deprecated: false
+
+      - id: gemini-2.5-pro
+        displayName: "Gemini 2.5 Pro"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, medium, high]
+          defaultLevel: medium
+          strategy: gemini_thinking_budget
+        pricing:
+          input: 1.25
+          output: 10.0
+          cachedInput: 0.31
+        deprecated: true
+        deprecatedNote: "旧代模型，建议迁移至 gemini-4-neon / gemini-4-carbon"
+
+      - id: gemini-2.5-flash
+        displayName: "Gemini 2.5 Flash"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high]
+          defaultLevel: medium
+          strategy: gemini_thinking_budget
+        pricing:
+          input: 0.15
+          output: 0.6
+          cachedInput: 0.0375
+        deprecated: true
+        deprecatedNote: "旧代模型，建议迁移至 gemini-4-hydrogen / gemini-3.8-flash"
+
+      - id: gemini-2.5-flash-lite
+        displayName: "Gemini 2.5 Flash-Lite"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", low, medium, high]
+          defaultLevel: "off"
+          strategy: gemini_thinking_budget
+        pricing:
+          input: 0.1
+          output: 0.4
+          cachedInput: 0.01
+        deprecated: false
+
+      - id: gemini-2.0-flash
+        displayName: "Gemini 2.0 Flash"
+        contextWindow: 1048576
+        maxOutputTokens: 8192
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 0.1
+          output: 0.4
+          cachedInput: 0.025
+        deprecated: true
+        deprecatedNote: "旧代模型，建议迁移至 gemini-3.5-flash-lite / gemini-4-hydrogen"
+
+  - id: zhipu
+    displayName: "智谱 GLM (ZhipuAI)"
+    shortName: "GLM"
+    protocol: openai
+    defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4"
+    defaultModel: "glm-5.3-flash"
+    defaultMaxOutputTokensCap: 128000
+    recommendedModels:
+      - glm-5.4
+      - glm-5.3
+      - glm-5.3-flash
+      - glm-5.2
+      - glm-4.7-flash
+    models:
+      - id: glm-5.4
+        displayName: "GLM-5.4"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, high, max]
+          defaultLevel: max
+          strategy: zhipu_thinking
+        pricing:
+          input: 1.4
+          output: 4.4
+          cachedInput: 0.26
+        deprecated: false
+
+      - id: glm-5.3
+        displayName: "GLM-5.3"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, high, max]
+          defaultLevel: max
+          strategy: zhipu_thinking
+        pricing:
+          input: 1.4
+          output: 4.4
+          cachedInput: 0.26
+        deprecated: false
+
+      - id: glm-5.3-flash
+        displayName: "GLM-5.3 Flash"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, high, max]
+          defaultLevel: max
+          strategy: zhipu_thinking
+        pricing:
+          input: 0.15
+          output: 0.5
+          cachedInput: 0.03
+        deprecated: false
+
+      - id: glm-5.3-flashx
+        displayName: "GLM-5.3 FlashX"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [low, high, max]
+          defaultLevel: max
+          strategy: zhipu_thinking
+        deprecated: false
+
+      - id: glm-5.2
+        displayName: "GLM-5.2"
+        contextWindow: 1000000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", high, max]
+          defaultLevel: max
+          strategy: zhipu_thinking
+        deprecated: false
+
+      - id: glm-5v-turbo
+        displayName: "GLM-5V Turbo"
+        contextWindow: 200000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", high]
+          defaultLevel: high
+          strategy: zhipu_thinking
+        deprecated: false
+
+      - id: glm-4.7-flash
+        displayName: "GLM-4.7 Flash"
+        contextWindow: 200000
+        maxOutputTokens: 128000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [high]
+          defaultLevel: high
+          strategy: zhipu_thinking
+        pricing:
+          input: 0.0
+          output: 0.0
+          cachedInput: 0.0
+        deprecated: false
+
+      - id: glm-4.6v-flash
+        displayName: "GLM-4.6V Flash"
+        contextWindow: 128000
+        maxOutputTokens: 32000
+        supportsTemperature: true
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", high]
+          defaultLevel: high
+          strategy: zhipu_thinking
+        pricing:
+          input: 0.0
+          output: 0.0
+          cachedInput: 0.0
+        deprecated: false
+
+      - id: glm-4.5
+        displayName: "GLM-4.5"
+        contextWindow: 128000
+        maxOutputTokens: 96000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", high]
+          defaultLevel: high
+          strategy: zhipu_thinking
+        pricing:
+          input: 0.6
+          output: 2.2
+          cachedInput: 0.15
+        deprecated: false
+
+      - id: glm-4.5-flash
+        displayName: "GLM-4.5 Flash"
+        contextWindow: 128000
+        maxOutputTokens: 96000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: ["off", high]
+          defaultLevel: high
+          strategy: zhipu_thinking
+        pricing:
+          input: 0.0
+          output: 0.0
+          cachedInput: 0.0
+        deprecated: false
+
+      - id: glm-4-plus
+        displayName: "GLM-4 Plus"
+        contextWindow: 128000
+        maxOutputTokens: 4096
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 0.7
+          output: 0.7
+          cachedInput: 0.18
+        deprecated: true
+        deprecatedNote: "旧代模型，建议升级至 glm-5.3-flash / glm-5.4"
+
+      - id: glm-4-flash
+        displayName: "GLM-4 Flash"
+        contextWindow: 128000
+        maxOutputTokens: 16000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: false
+          toolCalling: true
+        pricing:
+          input: 0.0
+          output: 0.0
+          cachedInput: 0.0
+        deprecated: true
+        deprecatedNote: "旧代模型，建议升级至 glm-4.7-flash / glm-5.3-flash"
+
+      - id: glm-z1-flash
+        displayName: "GLM-Z1 Flash"
+        contextWindow: 128000
+        maxOutputTokens: 32000
+        supportsTemperature: true
+        capabilities:
+          vision: false
+          reasoning: true
+          toolCalling: false
+        reasoning:
+          levels: [high]
+          defaultLevel: high
+          strategy: always_on
+        pricing:
+          input: 0.0
+          output: 0.0
+          cachedInput: 0.0
+        deprecated: true
+        deprecatedNote: "旧代推理模型，建议升级至 glm-4.7-flash / glm-5.3-flash"
+
+customPresets:
+  - presetId: ollama
+    displayName: "Ollama（本地模型）"
+    subtitle: "本地私有部署，免 API Key，默认 http://localhost:11434/v1"
+    protocol: openai
+    defaultBaseUrl: "http://localhost:11434/v1"
+    defaultModel: "qwen2.5-coder:7b"
+    recommendedModels:
+      - qwen2.5-coder:7b
+      - llama3.2
+      - deepseek-r1:8b
+    alias: ollama
+    requiresApiKey: false
+
+  - presetId: openrouter
+    displayName: "OpenRouter"
+    subtitle: "聚合全球主流模型，兼容 OpenAI 协议"
+    protocol: openai
+    defaultBaseUrl: "https://openrouter.ai/api/v1"
+    defaultModel: "anthropic/claude-sonnet-5-5"
+    recommendedModels:
+      - anthropic/claude-sonnet-5-5
+      - openai/gpt-6.2-sol
+      - google/gemini-4-hydrogen
+      - deepseek/deepseek-flash
+    alias: or
+    requiresApiKey: true
+    defaultHeaders:
+      HTTP-Referer: "https://github.com/ExtensionQuickAsk"
+      X-Title: "ExtensionQuickAsk"
+
+  - presetId: siliconflow
+    displayName: "SiliconFlow（硅基流动）"
+    subtitle: "高速托管 DeepSeek / Qwen / GLM 等开源模型"
+    protocol: openai
+    defaultBaseUrl: "https://api.siliconflow.cn/v1"
+    defaultModel: "deepseek-ai/DeepSeek-V3"
+    recommendedModels:
+      - deepseek-ai/DeepSeek-V3
+      - deepseek-ai/DeepSeek-R1
+      - Qwen/Qwen2.5-72B-Instruct
+    alias: sf
+    requiresApiKey: true
+
+  - presetId: volcengine
+    displayName: "火山方舟（Volcengine Ark）"
+    subtitle: "字节跳动豆包与 DeepSeek 推理接入点"
+    protocol: openai
+    defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3"
+    defaultModel: "doubao-1-5-pro-32k-250115"
+    recommendedModels:
+      - doubao-1-5-pro-32k-250115
+    alias: ark
+    requiresApiKey: true
+
+  - presetId: custom-openai
+    displayName: "自定义 OpenAI 兼容网关"
+    subtitle: "任意自建中转、OneAPI / NewAPI / LiteLLM / vLLM"
+    protocol: openai
+    defaultBaseUrl: "https://api.example.com/v1"
+    defaultModel: "gpt-6.2-sol"
+    recommendedModels:
+      - gpt-6.2-sol
+      - gpt-4.1-mini
+    alias: custom
+    requiresApiKey: true
+
+  - presetId: custom-anthropic
+    displayName: "自定义 Anthropic 兼容网关"
+    subtitle: "任意兼容 /v1/messages 协议的 Claude 中转服务"
+    protocol: anthropic
+    defaultBaseUrl: "https://api.example.com"
+    defaultModel: "claude-sonnet-5-5"
+    recommendedModels:
+      - claude-sonnet-5-5
+      - claude-sonnet-4-6
+    alias: myclaude
+    requiresApiKey: true
+
+inferenceRules:
+  - name: "OpenAI GPT-6 family"
+    matchType: regex
+    pattern: "^gpt-6"
+    contextWindow: 1050000
+    maxOutputTokens: 128000
+    supportsTemperature: false
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: [low, medium, high, xhigh, max]
+      defaultLevel: medium
+      strategy: openai_effort
+
+  - name: "OpenAI GPT-5 family"
+    matchType: regex
+    pattern: "^gpt-5"
+    contextWindow: 400000
+    maxOutputTokens: 128000
+    supportsTemperature: false
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: ["off", low, medium, high]
+      defaultLevel: medium
+      strategy: openai_effort
+
+  - name: "OpenAI GPT-4.1 family"
+    matchType: prefix
+    pattern: "gpt-4.1"
+    contextWindow: 1047576
+    maxOutputTokens: 32768
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: false
+      toolCalling: true
+
+  - name: "OpenAI GPT-4o family"
+    matchType: prefix
+    pattern: "gpt-4o"
+    contextWindow: 128000
+    maxOutputTokens: 16384
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: false
+      toolCalling: true
+
+  - name: "OpenAI o-series reasoning"
+    matchType: regex
+    pattern: "^o[134](-|$)"
+    contextWindow: 200000
+    maxOutputTokens: 100000
+    supportsTemperature: false
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: [low, medium, high]
+      defaultLevel: medium
+      strategy: openai_effort
+
+  - name: "Anthropic Claude 5.x & Fable family"
+    matchType: regex
+    pattern: "^claude-(fable|mythos|opus|sonnet|haiku)-5"
+    contextWindow: 1000000
+    maxOutputTokens: 128000
+    supportsTemperature: false
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: [low, medium, high, xhigh, max]
+      defaultLevel: medium
+      strategy: anthropic_adaptive
+
+  - name: "Anthropic Claude 4.6+ family"
+    matchType: regex
+    pattern: "^claude-(opus|sonnet)-4-[6-9]"
+    contextWindow: 1000000
+    maxOutputTokens: 128000
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: ["off", low, medium, high, max]
+      defaultLevel: high
+      strategy: anthropic_adaptive
+
+  - name: "Anthropic Claude 4.x / 3.7 legacy reasoning"
+    matchType: regex
+    pattern: "^claude-(opus-4|sonnet-4|haiku-4|3-7)"
+    contextWindow: 200000
+    maxOutputTokens: 64000
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: ["off", low, medium, high]
+      defaultLevel: "off"
+      strategy: anthropic_budget
+
+  - name: "Anthropic Claude general fallback"
+    matchType: contains
+    pattern: "claude"
+    contextWindow: 200000
+    maxOutputTokens: 8192
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: false
+      toolCalling: true
+
+  - name: "Google Gemini 4 family"
+    matchType: prefix
+    pattern: "gemini-4"
+    contextWindow: 1048576
+    maxOutputTokens: 65536
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: [low, medium, high, xhigh]
+      defaultLevel: high
+      strategy: gemini_thinking_level
+
+  - name: "Google Gemini 3 family"
+    matchType: prefix
+    pattern: "gemini-3"
+    contextWindow: 1048576
+    maxOutputTokens: 65536
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: [minimal, low, medium, high]
+      defaultLevel: medium
+      strategy: gemini_thinking_level
+
+  - name: "Google Gemini 2.5 family"
+    matchType: prefix
+    pattern: "gemini-2.5"
+    contextWindow: 1048576
+    maxOutputTokens: 65536
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: ["off", low, medium, high]
+      defaultLevel: medium
+      strategy: gemini_thinking_budget
+
+  - name: "Google Gemini general fallback"
+    matchType: contains
+    pattern: "gemini"
+    contextWindow: 1048576
+    maxOutputTokens: 8192
+    supportsTemperature: true
+    capabilities:
+      vision: true
+      reasoning: false
+      toolCalling: true
+
+  - name: "DeepSeek V4 family"
+    matchType: regex
+    pattern: "^deepseek-(flash|v4)"
+    contextWindow: 1000000
+    maxOutputTokens: 128000
+    supportsTemperature: true
+    capabilities:
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: ["off", low, high, max]
+      defaultLevel: high
+      strategy: deepseek_thinking
+
+  - name: "DeepSeek R1 / Reasoner family"
+    matchType: regex
+    pattern: "deepseek.*(r1|reasoner)"
+    contextWindow: 128000
+    maxOutputTokens: 64000
+    supportsTemperature: false
+    capabilities:
+      vision: false
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: [high]
+      defaultLevel: high
+      strategy: always_on
+
+  - name: "DeepSeek general fallback"
+    matchType: contains
+    pattern: "deepseek"
+    contextWindow: 128000
+    maxOutputTokens: 8192
+    supportsTemperature: true
+    capabilities:
+      toolCalling: true
+
+  - name: "Zhipu GLM-5.2+ family"
+    matchType: regex
+    pattern: "^glm-5\\.[2-9]"
+    contextWindow: 1000000
+    maxOutputTokens: 128000
+    supportsTemperature: true
+    capabilities:
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: [low, high, max]
+      defaultLevel: max
+      strategy: zhipu_thinking
+
+  - name: "Zhipu GLM-5 / GLM-4.6 / GLM-4.7 family"
+    matchType: regex
+    pattern: "^glm-(5|4\\.[67])"
+    contextWindow: 200000
+    maxOutputTokens: 128000
+    supportsTemperature: true
+    capabilities:
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: ["off", high]
+      defaultLevel: high
+      strategy: zhipu_thinking
+
+  - name: "Zhipu GLM-4.5 family"
+    matchType: prefix
+    pattern: "glm-4.5"
+    contextWindow: 128000
+    maxOutputTokens: 96000
+    supportsTemperature: true
+    capabilities:
+      reasoning: true
+      toolCalling: true
+    reasoning:
+      levels: ["off", high]
+      defaultLevel: high
+      strategy: zhipu_thinking
+
+  - name: "Qwen family"
+    matchType: contains
+    pattern: "qwen"
+    contextWindow: 128000
+    maxOutputTokens: 8192
+    supportsTemperature: true
+    capabilities:
+      toolCalling: true
+
+  - name: "Doubao 32k models"
+    matchType: regex
+    pattern: "doubao.*32k"
+    contextWindow: 32000
+    maxOutputTokens: 4096
+    supportsTemperature: true
+    capabilities:
+      toolCalling: true
+
+  - name: "Generic vision capability signal"
+    matchType: regex
+    pattern: "(vision|-vl\\b|glm-4(\\.\\d)?v|glm-5v|pixtral|llava)"
+    capabilities:
+      vision: true
+
+  - name: "Generic reasoning capability signal"
+    matchType: regex
+    pattern: "(reasoner|-r1\\b|-thinking|qwq|glm-z1)"
+    capabilities:
+      reasoning: true

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Providers;
@@ -42,11 +43,18 @@ public abstract class AiProviderBase : IAiChatProvider
             var targetModel = string.IsNullOrWhiteSpace(overrideModel) ? config.DefaultModel : overrideModel.Trim();
             ValidateConfigBeforeRequest(config, apiKey);
 
+            var resolved = ModelCatalogService.Default.ResolveModel(config, targetModel, globalSettings);
+            var testMaxOut = Math.Min(resolved.MaxOutputTokens.Value, 1024);
             var testRequest = new AiChatRequest(
                 Model: targetModel,
                 SystemPrompt: null,
                 Messages: [new AiChatMessage(ChatMessageRole.User, "Hi. Reply with OK.")],
-                Temperature: 0.1);
+                Temperature: resolved.SupportsTemperature.Value ? 0.1 : null,
+                MaxOutputTokens: testMaxOut,
+                ReasoningEffort: null,
+                IsReasoningEffortExplicit: false,
+                ReasoningStrategy: ReasoningMappingStrategy.None,
+                SupportsTemperature: resolved.SupportsTemperature.Value);
 
             var testSettings = globalSettings with
             {

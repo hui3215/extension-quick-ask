@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Services;
@@ -15,13 +18,24 @@ internal sealed partial class AppServices : IDisposable
     public AppServices()
     {
         var basePath = Utilities.BaseSettingsPath("ExtensionQuickAsk");
+        SettingsManager = new GlobalSettingsManager();
+
+        var appVersion = typeof(AppServices).Assembly.GetName().Version ?? new Version(0, 2, 0, 0);
+        ModelCatalog = new ModelCatalogService(
+            cacheDirectory: Path.Combine(basePath, "ModelCatalog"),
+            httpClientFactory: CreateCatalogHttpClient,
+            currentAppVersion: appVersion);
+        ModelCatalogService.SetDefault(ModelCatalog);
+
         var dbPath = Path.Combine(basePath, "quickask.db");
         Repository = new SqliteChatRepository(dbPath);
         Repository.Initialize();
         Repository.RecoverInterruptedStreamingSessions();
 
+        // Trigger non-blocking stale-while-revalidate refresh after local initialization
+        ModelCatalog.EnsureFreshInBackground();
+
         SecretProtector = new DpapiSecretProtector();
-        SettingsManager = new GlobalSettingsManager();
         ProviderFactory = new AiProviderFactory();
         WebSearchService = new WebSearchService();
         ExportService = new SessionExportService();
@@ -45,7 +59,9 @@ internal sealed partial class AppServices : IDisposable
             () => SettingsManager.GetSnapshot(),
             DesktopNotificationService.IsCommandPaletteForeground,
             AttachmentStorage,
-            WebSearchService);
+            WebSearchService,
+            overrideWebFetchClient: null,
+            modelCatalog: ModelCatalog);
 
         TaskManager.BackgroundNotificationRequested += info =>
             DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
@@ -61,6 +77,8 @@ internal sealed partial class AppServices : IDisposable
 
     private readonly WebView2MermaidRenderer _webView2MermaidRenderer;
     private readonly TodoReminderService _todoReminderService;
+
+    public ModelCatalogService ModelCatalog { get; }
 
     public SqliteChatRepository Repository { get; }
 
@@ -94,5 +112,26 @@ internal sealed partial class AppServices : IDisposable
         TaskManager.Dispose();
         _webView2MermaidRenderer.Dispose();
         Repository.Dispose();
+        ModelCatalog.Dispose();
+    }
+
+    private HttpClient CreateCatalogHttpClient()
+    {
+        var proxyUrl = SettingsManager.GetSnapshot().HttpProxy?.Trim();
+        var handler = new SocketsHttpHandler
+        {
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+        };
+        if (!string.IsNullOrWhiteSpace(proxyUrl) && Uri.TryCreate(proxyUrl, UriKind.Absolute, out var proxyUri))
+        {
+            handler.Proxy = new WebProxy(proxyUri);
+            handler.UseProxy = true;
+        }
+
+        return new HttpClient(handler, disposeHandler: true)
+        {
+            Timeout = System.Threading.Timeout.InfiniteTimeSpan,
+        };
     }
 }

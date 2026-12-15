@@ -10,6 +10,4 @@ public sealed class ZhipuGlmProvider : OpenAiCompatibleProvider
     }
 
     public override AiProviderType ProviderType => AiProviderType.Zhipu;
-
-    protected override bool SupportsTemperature(string model) => true;
 }

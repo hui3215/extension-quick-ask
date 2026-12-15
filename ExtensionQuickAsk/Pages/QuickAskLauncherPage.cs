@@ -570,6 +570,33 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 }
             }
 
+            if (token.StartsWith('@'))
+            {
+                var modelQuery = token[1..];
+                foreach (var modelHint in QuickPromptParser.BuildModelShortcuts(allProviders))
+                {
+                    if (modelHint.Token.TrimEnd().StartsWith(token, StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrEmpty(modelQuery) &&
+                         (modelHint.ModelId.Contains(modelQuery, StringComparison.OrdinalIgnoreCase) ||
+                          modelHint.DisplayName.Contains(modelQuery, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        items.Add(new ListItem(new AnonymousCommand(() => SearchText = modelHint.Token)
+                        {
+                            Name = $"使用模型 {modelHint.DisplayName}",
+                            Icon = IconCatalog.GetProviderIcon(modelHint.ProviderId),
+                            Result = CommandResult.KeepOpen(),
+                        })
+                        {
+                            Section = "快捷指定已启用模型（按 Tab 或 Enter）",
+                            Title = $"{modelHint.Token.Trim()}  {modelHint.DisplayName}",
+                            Subtitle = $"{modelHint.ProviderDisplayLabel} · {modelHint.ModelId}",
+                            Icon = IconCatalog.GetProviderIcon(modelHint.ProviderId),
+                            TextToSuggest = modelHint.Token,
+                        });
+                    }
+                }
+            }
+
             if (items.Count > 0)
             {
                 return [.. items];
@@ -996,7 +1023,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         {
             try
             {
-                var preset = ProviderConfig.CustomPresets.First(p => p.PresetId == "ollama");
+                var preset = _services.ModelCatalog.GetCustomPresets().First(p => p.PresetId == "ollama");
                 var ollamaCfg = ProviderConfig.CreateFromCustomPreset(preset, "ollama");
                 var provider = _services.ProviderFactory.GetProvider(ollamaCfg);
                 var settings = _services.SettingsManager.GetSnapshot() with { TimeoutSeconds = 5 };

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -16,7 +18,7 @@ internal sealed partial class SwitchModelPage : ListPage
 
     public SwitchModelPage(
         AppServices services,
-        string? sessionId,
+        string? sessionId = null,
         string? filterProviderId = null,
         Action? onSwitched = null)
     {
@@ -25,13 +27,11 @@ internal sealed partial class SwitchModelPage : ListPage
         _filterProviderId = filterProviderId;
         _onSwitched = onSwitched;
 
-        Id = sessionId is null
-            ? $"quickask.switchmodel.global.{filterProviderId ?? "all"}"
-            : $"quickask.switchmodel.session.{sessionId}";
+        Id = $"quickask.switchmodel.{sessionId ?? "global"}";
         Name = sessionId is null ? "切换默认模型" : "切换当前会话模型";
-        Title = sessionId is null ? "快捷切换默认 AI 模型" : "切换当前会话 AI 模型";
+        Title = sessionId is null ? "选择全局默认模型" : "切换当前会话 AI 模型";
         Icon = IconCatalog.SwitchModel;
-        PlaceholderText = "搜索模型名称或服务商…";
+        PlaceholderText = "搜索模型名称、ID 或 AI 平台，回车立即生效…";
     }
 
     public override IListItem[] GetItems()
@@ -54,57 +54,54 @@ internal sealed partial class SwitchModelPage : ListPage
                 continue;
             }
 
-            foreach (var modelInfo in cfg.GetEnabledModels())
+            var enabledModels = cfg.GetResolvedEnabledModels(_services.ModelCatalog, global);
+            foreach (var resolved in enabledModels)
             {
-                var model = modelInfo.Id;
+                var model = resolved.Id;
                 var isCurrent = session is not null
                     ? string.Equals(session.ProviderId, cfg.ProviderId, StringComparison.OrdinalIgnoreCase) &&
                       string.Equals(session.Model, model, StringComparison.OrdinalIgnoreCase)
                     : string.Equals(global.DefaultProviderId, cfg.ProviderId, StringComparison.OrdinalIgnoreCase) &&
                       string.Equals(cfg.DefaultModel, model, StringComparison.OrdinalIgnoreCase);
 
-                // Restrained row tags (<= 3) with Fluent 2 soft pill backgrounds
-                var tags = new List<ITag>(3);
-                if (isCurrent)
+                // Fixed semantic order (max 4 pills): Context, Vision (never dropped), Reasoning, Status
+                var tags = new List<ITag>(4)
                 {
-                    tags.Add(new Tag("当前使用")
-                    {
-                        Foreground = IconCatalog.UnreadColor,
-                        Background = IconCatalog.UnreadBackground,
-                    });
-                }
-                else if (!cfg.HasApiKey)
+                    IconCatalog.CreateContextTag(resolved.ContextWindowTokens.Value, resolved.ContextWindowTokens.Source),
+                };
+
+                if (resolved.SupportsVision.Value)
                 {
-                    tags.Add(new Tag("未配密钥")
-                    {
-                        Foreground = IconCatalog.PausedColor,
-                        Background = IconCatalog.PausedBackground,
-                    });
+                    tags.Add(IconCatalog.CreateVisionTag(resolved.SupportsVision.Source));
                 }
 
-                var ctxBadge = modelInfo.FormatContextBadge();
-                if (!string.IsNullOrWhiteSpace(ctxBadge))
+                if (resolved.SupportsReasoning.Value)
                 {
-                    tags.Add(new Tag(ctxBadge));
+                    tags.Add(IconCatalog.CreateReasoningTag(resolved.SupportsReasoning.Source));
                 }
 
-                if (tags.Count < 3 && modelInfo.SupportsReasoning)
+                if (tags.Count < 4)
                 {
-                    tags.Add(new Tag("推理")
+                    if (isCurrent)
                     {
-                        Icon = IconCatalog.ReasoningCapability,
-                        Foreground = IconCatalog.PinnedColor,
-                        Background = IconCatalog.PinnedBackground,
-                    });
-                }
-                else if (tags.Count < 3 && modelInfo.SupportsVision)
-                {
-                    tags.Add(new Tag("视觉")
+                        tags.Add(new Tag("当前使用")
+                        {
+                            Foreground = IconCatalog.UnreadColor,
+                            Background = IconCatalog.UnreadBackground,
+                        });
+                    }
+                    else if (resolved.IsDeprecated)
                     {
-                        Icon = IconCatalog.VisionCapability,
-                        Foreground = IconCatalog.StreamingColor,
-                        Background = IconCatalog.StreamingBackground,
-                    });
+                        tags.Add(IconCatalog.CreateDeprecatedTag(resolved.DeprecatedNote));
+                    }
+                    else if (!cfg.HasApiKey && !IsLocalEndpoint(cfg.BaseUrl))
+                    {
+                        tags.Add(new Tag("未配密钥")
+                        {
+                            Foreground = IconCatalog.PausedColor,
+                            Background = IconCatalog.PausedBackground,
+                        });
+                    }
                 }
 
                 var capturedProviderId = cfg.ProviderId;
@@ -140,8 +137,8 @@ internal sealed partial class SwitchModelPage : ListPage
                 })
                 {
                     Section = cfg.DisplayName,
-                    Title = model,
-                    Subtitle = $"{cfg.BaseUrl}{(modelInfo.SupportsVision ? " · 视觉" : string.Empty)}{(modelInfo.SupportsReasoning ? " · 推理" : string.Empty)}",
+                    Title = resolved.DisplayName.Value,
+                    Subtitle = $"{model} · 最大输出 {resolved.MaxOutputBadge}{(resolved.IsDeprecated ? " · 已弃用" : string.Empty)}",
                     Icon = IconCatalog.GetProviderIcon(cfg.ProviderId),
                     Tags = [.. tags],
                 });
@@ -159,5 +156,17 @@ internal sealed partial class SwitchModelPage : ListPage
         }
 
         return [.. items];
+    }
+
+    private static bool IsLocalEndpoint(string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl) || !Uri.TryCreate(baseUrl.Trim(), UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        return uri.IsLoopback ||
+               string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase);
     }
 }

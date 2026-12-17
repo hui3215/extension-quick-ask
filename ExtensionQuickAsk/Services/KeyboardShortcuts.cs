@@ -18,6 +18,9 @@ internal static class KeyboardShortcuts
     public static KeyChord PickCodeBlock { get; } =
         KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.B);
 
+    public static KeyChord PickImage { get; } =
+        KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.I);
+
     public static KeyChord CompressContext { get; } =
         KeyChordHelpers.FromModifiers(ctrl: true, shift: true, vkey: VirtualKey.U);
 

@@ -50,6 +50,11 @@ internal sealed partial class AppServices : IDisposable
             Path.Combine(basePath, "ChartCache"),
             isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme);
 
+        DataUriImageCache = new DataUriImageCache(Path.Combine(basePath, "ImageCache"));
+        RemoteImageCache = new RemoteImageCacheService(
+            Path.Combine(basePath, "ImageCache"),
+            isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme,
+            proxyUrlProvider: () => SettingsManager.GetSnapshot().HttpProxy);
         AttachmentStorage = new AttachmentStorageService(Path.Combine(basePath, "Attachments"));
 
         TaskManager = new ChatTaskManager(
@@ -100,9 +105,16 @@ internal sealed partial class AppServices : IDisposable
 
     public TokenUsageChartRenderer TokenChartRenderer { get; }
 
+    public DataUriImageCache DataUriImageCache { get; }
+
+    public RemoteImageCacheService RemoteImageCache { get; }
+
     public SessionPageRegistry PageRegistry { get; }
 
     public CommandPaletteAutoScrollService AutoScrollService { get; }
+
+    public RemoteImagePathMetadata? TryLookupRemoteImageMetadata(string localPath) =>
+        RemoteImageCache.TryGetPathMetadata(localPath, out var meta) ? meta : null;
 
     public void Dispose()
     {
@@ -110,6 +122,7 @@ internal sealed partial class AppServices : IDisposable
         PageRegistry.Dispose();
         AutoScrollService.Dispose();
         TaskManager.Dispose();
+        RemoteImageCache.Dispose();
         _webView2MermaidRenderer.Dispose();
         Repository.Dispose();
         ModelCatalog.Dispose();

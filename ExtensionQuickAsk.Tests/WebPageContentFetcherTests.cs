@@ -160,6 +160,45 @@ public sealed class WebPageContentFetcherTests
         Assert.True(truncated.Content.Length <= 1220);
     }
 
+    [Fact]
+    public async Task FetchReadableTextAsync_ExtractsOgImageAndRelativeImgUrls()
+    {
+        const string html = """
+            <html>
+              <head>
+                <title>ESO Milky Way</title>
+                <meta property="og:image" content="https://cdn.eso.org/images/screen/eso1339g.jpg" />
+              </head>
+              <body>
+                <nav><img src="/favicon.ico" alt="icon" /></nav>
+                <main>
+                  <p>Artist's impression of the Milky Way.</p>
+                  <img src="/images/large/milkyway.jpg" alt="Milky Way Gallery" />
+                  <img src="data:image/png;base64,AAAA" alt="inline" />
+                </main>
+              </body>
+            </html>
+            """;
+
+        using var client = new HttpClient(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(html, Encoding.UTF8, "text/html"),
+        }));
+
+        var res = await WebPageContentFetcher.FetchReadableTextAsync(
+            new Uri("https://www.eso.org/public/images/eso1339g/"),
+            GlobalChatSettings.Default,
+            client,
+            CancellationToken.None);
+
+        Assert.True(res.Success);
+        Assert.Contains("[页面图片直链]", res.Content, StringComparison.Ordinal);
+        Assert.Contains("https://cdn.eso.org/images/screen/eso1339g.jpg", res.Content, StringComparison.Ordinal);
+        Assert.Contains("https://www.eso.org/images/large/milkyway.jpg", res.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("favicon.ico", res.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("data:image", res.Content, StringComparison.Ordinal);
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

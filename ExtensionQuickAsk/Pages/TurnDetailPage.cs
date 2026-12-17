@@ -13,8 +13,10 @@ internal sealed partial class TurnDetailPage : ContentPage
     private readonly string _sessionId;
     private readonly int _turnIndex;
     private IContent[] _contentItems = [];
+    private IReadOnlyList<ExtractedMarkdownImage> _renderedImages = [];
     private bool _collapseReasoning;
     private bool _hasPendingMermaidRender;
+    private bool _hasPendingRemoteImage;
 
     public TurnDetailPage(AppServices services, string sessionId, int turnIndex)
     {
@@ -43,8 +45,8 @@ internal sealed partial class TurnDetailPage : ContentPage
         }
 
         AccentColor = IconCatalog.GetProviderAccentColor(turn.AssistantMessage?.ProviderId ?? session.ProviderId);
-        BuildCommandsAndDetails(session, turn);
         RefreshBody(registerWeakMermaidRefresh: true, raiseItemsChanged: false);
+        BuildCommandsAndDetails(session, turn);
         return _contentItems;
     }
 
@@ -86,6 +88,17 @@ internal sealed partial class TurnDetailPage : ContentPage
             }
         }
 
+        if (_renderedImages.Count > 0)
+        {
+            commands.Add(new CommandContextItem(new ImageGalleryPickerPage(_services, _renderedImages, $"第 {_turnIndex} 轮"))
+            {
+                Title = $"查看与操作本轮图片（共 {_renderedImages.Count} 张）",
+                Subtitle = "大图预览、系统看图器打开、复制图片到剪贴板或定位缓存目录",
+                Icon = IconCatalog.AttachImage,
+                RequestedShortcut = KeyboardShortcuts.PickImage,
+            });
+        }
+
         if (hasReasoning)
         {
             var label = _collapseReasoning ? "展开本轮思考过程" : "收起本轮思考过程";
@@ -96,8 +109,8 @@ internal sealed partial class TurnDetailPage : ContentPage
                 var t = _services.Repository.GetTurn(_sessionId, _turnIndex);
                 if (s is not null && t is not null)
                 {
-                    BuildCommandsAndDetails(s, t);
                     RefreshBody(registerWeakMermaidRefresh: false);
+                    BuildCommandsAndDetails(s, t);
                 }
             })
             {
@@ -178,6 +191,7 @@ internal sealed partial class TurnDetailPage : ContentPage
 
         var global = _services.SettingsManager.GetSnapshot();
         var sawRendering = false;
+        var sawRemoteLoading = false;
         var markdown = MarkdownConversationFormatter.FormatTurnDetail(
             session,
             turn,
@@ -191,9 +205,31 @@ internal sealed partial class TurnDetailPage : ContentPage
 
                 return entry;
             },
-            collapseCompletedReasoning: _collapseReasoning);
+            collapseCompletedReasoning: _collapseReasoning,
+            dataUriImageResolver: _services.DataUriImageCache.MaterializeDataUri,
+            remoteImageResolver: req =>
+            {
+                var res = _services.RemoteImageCache.ResolveOrQueue(req);
+                if (res.State is RemoteImageLoadState.Loading or RemoteImageLoadState.Failed)
+                {
+                    sawRemoteLoading = true;
+                }
 
+                return res;
+            });
+
+        var prevImagesSignature = RichContentBuilder.BuildImagesStateSignature(_renderedImages);
+        _renderedImages = MarkdownImageProcessor.ExtractAllImages(
+            markdown,
+            turnIndex: _turnIndex,
+            localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
         _contentItems = [.. RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, markdown)];
+
+        var nextImagesSignature = RichContentBuilder.BuildImagesStateSignature(_renderedImages);
+        if (raiseItemsChanged && !string.Equals(prevImagesSignature, nextImagesSignature, StringComparison.Ordinal))
+        {
+            BuildCommandsAndDetails(session, turn);
+        }
 
         if (registerWeakMermaidRefresh && sawRendering && !_hasPendingMermaidRender)
         {
@@ -203,6 +239,16 @@ internal sealed partial class TurnDetailPage : ContentPage
         else if (!sawRendering)
         {
             _hasPendingMermaidRender = false;
+        }
+
+        if (registerWeakMermaidRefresh && sawRemoteLoading && !_hasPendingRemoteImage)
+        {
+            _hasPendingRemoteImage = true;
+            AttachWeakRemoteImageRefresh(_services.RemoteImageCache, new WeakReference<TurnDetailPage>(this));
+        }
+        else if (!sawRemoteLoading)
+        {
+            _hasPendingRemoteImage = false;
         }
 
         if (raiseItemsChanged)
@@ -230,6 +276,27 @@ internal sealed partial class TurnDetailPage : ContentPage
         };
 
         renderer.DiagramRendered += handler;
+    }
+
+    private static void AttachWeakRemoteImageRefresh(RemoteImageCacheService cache, WeakReference<TurnDetailPage> weakPage)
+    {
+        Action? handler = null;
+        handler = () =>
+        {
+            if (!weakPage.TryGetTarget(out var page))
+            {
+                cache.ImageUpdated -= handler;
+                return;
+            }
+
+            page.RefreshBody(registerWeakMermaidRefresh: false);
+            if (!page._hasPendingRemoteImage)
+            {
+                cache.ImageUpdated -= handler;
+            }
+        };
+
+        cache.ImageUpdated += handler;
     }
 
     private sealed partial class CopyTurnTextCommand : InvokableCommand

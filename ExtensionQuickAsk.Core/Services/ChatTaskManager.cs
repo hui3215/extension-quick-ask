@@ -1189,6 +1189,13 @@ public sealed class ChatTaskManager : IDisposable
                     : $"{effectiveSystemPrompt}\n\n---\n\n{webHint}";
             }
 
+            // Append image display capability last so it carries highest recency weight and
+            // overrides text-only model refusals ("cannot display images") and link-only habits.
+            var imageHint = MarkdownImageProcessor.ImageOutputSystemHint;
+            effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
+                ? imageHint
+                : $"{effectiveSystemPrompt}\n\n---\n\n{imageHint}";
+
             var hasActiveTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.Definitions.Count > 0;
             var workingMessages = new List<AiChatMessage>(buildResult.Request.Messages);
             var provider = _providerFactory.GetProvider(providerConfig);

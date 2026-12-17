@@ -96,7 +96,7 @@ public static class WebSearchAiToolExecutor
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"【内置联网搜索工具（当前本地时间：{now:yyyy-MM-dd HH:mm} {weekday}）】\n{directive}");
+            $"【内置联网搜索工具（当前本地时间：{now:yyyy-MM-dd HH:mm} {weekday}）】\n{directive}\n若用户需要查看图片且检索/网页提取结果包含真实图片直链（例如 `[页面图片直链]`），请务必用 `![简短描述](图片直链URL)` 直接展示图片，而非仅输出普通文本链接。");
     }
 
     public static string FormatRunningStatusText(AiToolCall call)

@@ -19,7 +19,7 @@ public sealed record GlobalChatSettings
 {
     public string DefaultProviderId { get; init; } = AiProviderMetadata.OpenAiId;
 
-    public string DefaultSystemPrompt { get; init; } = "你是一个高效、准确、表达简洁的 AI 助手。请优先使用清晰的 Markdown 结构化回复。";
+    public string DefaultSystemPrompt { get; init; } = "你是一个高效、准确、表达简洁的 AI 助手。请优先使用清晰的 Markdown 结构化回复，需要展示图片时直接使用标准 Markdown 图片语法输出。";
 
     public double Temperature { get; init; } = 0.7;
 

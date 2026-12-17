@@ -215,12 +215,22 @@ public static partial class WebPageContentFetcher
             if (mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) || rawText.Contains("<html", StringComparison.OrdinalIgnoreCase) || rawText.Contains("<body", StringComparison.OrdinalIgnoreCase))
             {
                 var (title, extracted) = ExtractFromHtml(rawText);
-                if (string.IsNullOrWhiteSpace(extracted))
+                var imageBlock = FormatExtractedImageBlock(ExtractImageUrlsFromHtml(rawText, finalUri));
+                if (string.IsNullOrWhiteSpace(extracted) && string.IsNullOrWhiteSpace(imageBlock))
                 {
                     return new WebPageFetchResult(false, finalUri.AbsoluteUri, title, string.Empty, "未能从该网页提取到有效正文（可能是纯前端动态渲染页面）。");
                 }
 
-                return new WebPageFetchResult(true, finalUri.AbsoluteUri, title, Truncate(extracted, effectiveMaxChars));
+                if (string.IsNullOrWhiteSpace(imageBlock))
+                {
+                    return new WebPageFetchResult(true, finalUri.AbsoluteUri, title, Truncate(extracted, effectiveMaxChars));
+                }
+
+                var textBudget = Math.Max(400, effectiveMaxChars - imageBlock.Length - 2);
+                var combined = string.IsNullOrWhiteSpace(extracted)
+                    ? imageBlock
+                    : $"{Truncate(extracted, textBudget)}\n\n{imageBlock}";
+                return new WebPageFetchResult(true, finalUri.AbsoluteUri, title, combined);
             }
 
             var plain = NormalizeWhitespace(rawText);
@@ -259,6 +269,154 @@ public static partial class WebPageContentFetcher
         var normalized = NormalizeWhitespace(cleaned);
 
         return (title, normalized);
+    }
+
+    public static IReadOnlyList<(string Alt, string Url)> ExtractImageUrlsFromHtml(string html, Uri? baseUri, int maxImages = 6)
+    {
+        if (string.IsNullOrWhiteSpace(html) || maxImages <= 0)
+        {
+            return [];
+        }
+
+        var results = new List<(string Alt, string Url)>(maxImages);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAddCandidate(string? rawUrl, string? rawAlt)
+        {
+            if (results.Count >= maxImages || string.IsNullOrWhiteSpace(rawUrl))
+            {
+                return;
+            }
+
+            var decodedUrl = WebUtility.HtmlDecode(rawUrl).Trim();
+            if (decodedUrl.Length == 0 ||
+                decodedUrl.StartsWith("data:", StringComparison.OrdinalIgnoreCase) ||
+                decodedUrl.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            Uri? resolved;
+            if (Uri.TryCreate(decodedUrl, UriKind.Absolute, out var abs))
+            {
+                resolved = abs;
+            }
+            else if (baseUri is not null && Uri.TryCreate(baseUri, decodedUrl, out var rel))
+            {
+                resolved = rel;
+            }
+            else
+            {
+                return;
+            }
+
+            if (resolved.Scheme is not ("http" or "https"))
+            {
+                return;
+            }
+
+            var path = resolved.AbsolutePath;
+            if (path.EndsWith(".ico", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("favicon", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/pixel", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("doubleclick", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!seen.Add(resolved.AbsoluteUri))
+            {
+                return;
+            }
+
+            var alt = string.IsNullOrWhiteSpace(rawAlt)
+                ? string.Empty
+                : NormalizeWhitespace(WebUtility.HtmlDecode(rawAlt)).Replace("\n", " ", StringComparison.Ordinal);
+            if (alt.Length > 80)
+            {
+                alt = alt[..79] + "…";
+            }
+
+            results.Add((alt, resolved.AbsoluteUri));
+        }
+
+        // 1. Prioritize Open Graph / Twitter primary image metadata
+        foreach (Match meta in HtmlMetaTagRegex().Matches(html))
+        {
+            if (results.Count >= maxImages)
+            {
+                break;
+            }
+
+            var tag = meta.Value;
+            var prop = ExtractHtmlAttribute(tag, "property") ?? ExtractHtmlAttribute(tag, "name");
+            if (prop is not null &&
+                (prop.Equals("og:image", StringComparison.OrdinalIgnoreCase) ||
+                 prop.Equals("og:image:secure_url", StringComparison.OrdinalIgnoreCase) ||
+                 prop.Equals("twitter:image", StringComparison.OrdinalIgnoreCase)))
+            {
+                TryAddCandidate(ExtractHtmlAttribute(tag, "content"), "主图");
+            }
+        }
+
+        // 2. Extract content <img> URLs after removing script/style/nav/footer chrome
+        var contentHtml = ScriptStyleNavBlockRegex().Replace(html, " ");
+        foreach (Match img in HtmlImgTagRegex().Matches(contentHtml))
+        {
+            if (results.Count >= maxImages)
+            {
+                break;
+            }
+
+            var tag = img.Value;
+            var src = ExtractHtmlAttribute(tag, "src") ?? ExtractHtmlAttribute(tag, "data-src");
+            var alt = ExtractHtmlAttribute(tag, "alt") ?? ExtractHtmlAttribute(tag, "title");
+            TryAddCandidate(src, alt);
+        }
+
+        return results;
+    }
+
+    private static string FormatExtractedImageBlock(IReadOnlyList<(string Alt, string Url)> images)
+    {
+        if (images.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var sb = new StringBuilder(256);
+        sb.Append("[页面图片直链]");
+        foreach (var (alt, url) in images)
+        {
+            sb.Append('\n').Append("- ");
+            if (!string.IsNullOrWhiteSpace(alt))
+            {
+                sb.Append(alt).Append(": ");
+            }
+
+            sb.Append(url);
+        }
+
+        return sb.ToString();
+    }
+
+    private static string? ExtractHtmlAttribute(string tag, string attrName)
+    {
+        foreach (Match m in HtmlAttributeRegex().Matches(tag))
+        {
+            if (string.Equals(m.Groups[1].Value, attrName, StringComparison.OrdinalIgnoreCase))
+            {
+                var val = m.Groups[2].Success ? m.Groups[2].Value
+                    : m.Groups[3].Success ? m.Groups[3].Value
+                    : m.Groups[4].Value;
+                if (!string.IsNullOrWhiteSpace(val))
+                {
+                    return val;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static async Task<string> ReadLimitedUtf8Async(Stream stream, int maxBytes, CancellationToken ct)
@@ -333,4 +491,13 @@ public static partial class WebPageContentFetcher
 
     [GeneratedRegex(@"[ \t]{2,}", RegexOptions.Compiled)]
     private static partial Regex MultiSpaceRegex();
+
+    [GeneratedRegex(@"<meta\b[^>]*>", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlMetaTagRegex();
+
+    [GeneratedRegex(@"<img\b[^>]*>", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlImgTagRegex();
+
+    [GeneratedRegex(@"([a-zA-Z0-9_-]+)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>""']+))", RegexOptions.Compiled)]
+    private static partial Regex HtmlAttributeRegex();
 }

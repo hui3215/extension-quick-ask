@@ -19,7 +19,8 @@ internal static partial class SessionCommandBuilder
         ICommand? newQuickAskCommand = null,
         bool hasReasoningContent = false,
         bool isReasoningCollapsed = true,
-        Action? onToggleReasoning = null)
+        Action? onToggleReasoning = null,
+        IReadOnlyList<ExtractedMarkdownImage>? renderedImages = null)
     {
         var list = new List<IContextItem>();
         var isRunning = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
@@ -143,6 +144,18 @@ internal static partial class SessionCommandBuilder
                 Subtitle = "按语言/关键词筛选并预览每一段代码，回车即复制",
                 Icon = IconCatalog.CodeBlock,
                 RequestedShortcut = KeyboardShortcuts.PickCodeBlock,
+            });
+        }
+
+        // Image gallery picker (Ctrl+Shift+I) when rendered conversation contains >= 1 image
+        if (renderedImages is { Count: > 0 })
+        {
+            list.Add(new CommandContextItem(new ImageGalleryPickerPage(services, renderedImages, session.Title))
+            {
+                Title = $"查看与操作图片（共 {renderedImages.Count} 张）",
+                Subtitle = "大图预览、系统看图器打开、复制图片到剪贴板或定位缓存目录",
+                Icon = IconCatalog.AttachImage,
+                RequestedShortcut = KeyboardShortcuts.PickImage,
             });
         }
 

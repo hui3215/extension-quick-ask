@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
@@ -19,15 +20,20 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
     private readonly List<ChatAttachment> _pendingAttachments = [];
     private QuickAskCardForm _askForm;
     private InlineFollowUpForm _followUpForm;
+    private IContent[] _contentItems;
     private string? _activeSessionId;
     private string _draftPrompt;
     private bool _singleLineEnterMode;
     private bool _attachClipboardDefault;
     private bool? _collapseReasoningOverride;
+    private bool _isStreamingLayoutActive;
+    private string _lastStaticMarkdown = string.Empty;
+    private IReadOnlyList<ExtractedMarkdownImage> _lastRenderedImages = [];
     private SessionRunStatus _lastCmdStatus = (SessionRunStatus)(-1);
     private int _lastCmdTurns = -1;
     private bool _lastCmdHasReasoning;
     private bool _lastCmdReasoningCollapsed;
+    private string _lastCmdImagesSignature = string.Empty;
     private SessionRunStatus _lastScrollTrackedStatus = (SessionRunStatus)(-1);
     private long _lastScrollTrackedMessageId = -1;
     private bool _disposed;
@@ -46,8 +52,10 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
         _askForm = CreateAskForm();
         _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+        _contentItems = [_markdownContent, _followUpForm];
         _services.TaskManager.SessionUpdated += OnSessionUpdated;
         _services.MermaidRenderer.DiagramRendered += OnDiagramRendered;
+        _services.RemoteImageCache.ImageUpdated += OnRemoteImageUpdated;
     }
 
     public override IContent[] GetContent()
@@ -55,6 +63,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         IContent[] result;
         string? streamingSessionId = null;
         string? streamingTitle = null;
+        RefreshOutcome outcome = default;
 
         lock (_lock)
         {
@@ -71,7 +80,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             }
 
             _services.TaskManager.MarkSessionViewing(_activeSessionId);
-            _ = RefreshActiveSessionLocked(rebuildCommands: true);
+            outcome = RefreshActiveSessionLocked(rebuildCommands: true);
             var live = _services.TaskManager.GetLiveSnapshot(_activeSessionId);
             if (live is not null && live.Status is SessionRunStatus.Pending or SessionRunStatus.Streaming)
             {
@@ -79,9 +88,10 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                 streamingTitle = Title;
             }
 
-            result = [_markdownContent, _followUpForm];
+            result = _contentItems;
         }
 
+        ApplyRefreshOutcome(outcome, suppressItemsChanged: true, dispatchScroll: false);
         if (streamingSessionId is not null)
         {
             _services.AutoScrollService.NotifyStreamStartedOrOpened(streamingSessionId, streamingTitle);
@@ -100,8 +110,12 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             _draftPrompt = string.Empty;
             _pendingAttachments.Clear();
             _collapseReasoningOverride = null;
+            _isStreamingLayoutActive = false;
+            _lastStaticMarkdown = string.Empty;
+            _lastRenderedImages = [];
             _lastCmdStatus = (SessionRunStatus)(-1);
             _lastCmdTurns = -1;
+            _lastCmdImagesSignature = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
             _askForm = CreateAskForm();
@@ -128,6 +142,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             _disposed = true;
             _services.TaskManager.SessionUpdated -= OnSessionUpdated;
             _services.MermaidRenderer.DiagramRendered -= OnDiagramRendered;
+            _services.RemoteImageCache.ImageUpdated -= OnRemoteImageUpdated;
         }
     }
 
@@ -232,20 +247,34 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             attachments: attachments.Count > 0 ? attachments : null);
 
         string? pageTitle;
+        RefreshOutcome outcome;
         lock (_lock)
         {
             _draftPrompt = string.Empty;
             _pendingAttachments.Clear();
             _activeSessionId = session.Id;
+            _isStreamingLayoutActive = false;
+            _lastStaticMarkdown = string.Empty;
+            _lastRenderedImages = [];
+            _lastCmdImagesSignature = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
             _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+            _contentItems = [_markdownContent, _followUpForm];
             _services.TaskManager.MarkSessionViewing(session.Id);
-            _ = RefreshActiveSessionLocked(rebuildCommands: true);
+            outcome = RefreshActiveSessionLocked(rebuildCommands: true);
             pageTitle = Title;
         }
 
-        RaiseItemsChanged();
+        ApplyRefreshOutcome(outcome, suppressItemsChanged: true, dispatchScroll: false);
+        try
+        {
+            RaiseItemsChanged();
+        }
+        catch (COMException)
+        {
+        }
+
         _services.AutoScrollService.NotifyStreamStartedOrOpened(session.Id, pageTitle);
         return CommandResult.KeepOpen();
     }
@@ -306,38 +335,52 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
     private void ToggleReasoningExpanded()
     {
-        StreamScrollNotice scrollNotice;
+        RefreshOutcome outcome;
         lock (_lock)
         {
             var current = _collapseReasoningOverride ?? _services.SettingsManager.GetSnapshot().CollapseReasoningWhenDone;
             _collapseReasoningOverride = !current;
-            scrollNotice = RefreshActiveSessionLocked(rebuildCommands: true);
+            outcome = RefreshActiveSessionLocked(rebuildCommands: true);
         }
 
-        _services.AutoScrollService.Dispatch(scrollNotice);
+        ApplyRefreshOutcome(outcome);
     }
 
     private void OnFollowUpSubmitted()
     {
         string? sessionId;
         string? pageTitle;
+        RefreshOutcome outcome;
         lock (_lock)
         {
+            _isStreamingLayoutActive = false;
+            _lastStaticMarkdown = string.Empty;
+            _lastRenderedImages = [];
+            _lastCmdImagesSignature = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
             _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
-            _ = RefreshActiveSessionLocked(rebuildCommands: true);
+            _contentItems = [_markdownContent, _followUpForm];
+            outcome = RefreshActiveSessionLocked(rebuildCommands: true);
             sessionId = _activeSessionId;
             pageTitle = Title;
         }
 
-        RaiseItemsChanged();
+        ApplyRefreshOutcome(outcome, suppressItemsChanged: true, dispatchScroll: false);
+        try
+        {
+            RaiseItemsChanged();
+        }
+        catch (COMException)
+        {
+        }
+
         _services.AutoScrollService.NotifyStreamStartedOrOpened(sessionId, pageTitle);
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)
     {
-        var scrollNotice = default(StreamScrollNotice);
+        RefreshOutcome outcome = default;
         lock (_lock)
         {
             if (_disposed || _activeSessionId is null)
@@ -351,27 +394,70 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                 return;
             }
 
-            scrollNotice = RefreshActiveSessionLocked(rebuildCommands: !info.IsContentDelta);
+            outcome = RefreshActiveSessionLocked(rebuildCommands: !info.IsContentDelta);
         }
 
-        _services.AutoScrollService.Dispatch(scrollNotice);
+        ApplyRefreshOutcome(outcome);
     }
 
     private void OnDiagramRendered()
     {
-        var scrollNotice = default(StreamScrollNotice);
+        RefreshOutcome outcome = default;
         lock (_lock)
         {
             if (!_disposed && _activeSessionId is not null)
             {
-                scrollNotice = RefreshActiveSessionLocked(rebuildCommands: false);
+                outcome = RefreshActiveSessionLocked(rebuildCommands: false);
             }
         }
 
-        _services.AutoScrollService.Dispatch(scrollNotice);
+        ApplyRefreshOutcome(outcome);
     }
 
-    private StreamScrollNotice RefreshActiveSessionLocked(bool rebuildCommands)
+    private void OnRemoteImageUpdated()
+    {
+        RefreshOutcome outcome = default;
+        lock (_lock)
+        {
+            if (!_disposed && _activeSessionId is not null)
+            {
+                outcome = RefreshActiveSessionLocked(rebuildCommands: false);
+            }
+        }
+
+        ApplyRefreshOutcome(outcome);
+    }
+
+    private void ApplyRefreshOutcome(RefreshOutcome outcome, bool suppressItemsChanged = false, bool dispatchScroll = true)
+    {
+        try
+        {
+            if (outcome.UpdateDetails)
+            {
+                Details = outcome.NextDetails;
+            }
+
+            if (outcome.UpdateCommands)
+            {
+                Commands = outcome.NextCommands ?? [];
+            }
+
+            if (!suppressItemsChanged && outcome.StructureChanged)
+            {
+                RaiseItemsChanged(outcome.ItemCount);
+            }
+        }
+        catch (COMException)
+        {
+        }
+
+        if (dispatchScroll)
+        {
+            _services.AutoScrollService.Dispatch(outcome.ScrollNotice);
+        }
+    }
+
+    private RefreshOutcome RefreshActiveSessionLocked(bool rebuildCommands)
     {
         if (_activeSessionId is null)
         {
@@ -383,13 +469,22 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         {
             var deletedId = _activeSessionId;
             _activeSessionId = null;
+            _isStreamingLayoutActive = false;
+            _lastStaticMarkdown = string.Empty;
+            _lastRenderedImages = [];
+            _lastCmdImagesSignature = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
             Title = "多行与附件提问";
             IsLoading = false;
-            Details = BuildFormDetailsLocked();
-            Commands = BuildFormModeCommands();
-            return new StreamScrollNotice(StreamScrollEventKind.ClearSession, deletedId);
+            return new RefreshOutcome(
+                new StreamScrollNotice(StreamScrollEventKind.ClearSession, deletedId),
+                StructureChanged: false,
+                ItemCount: 0,
+                UpdateDetails: true,
+                NextDetails: BuildFormDetailsLocked(),
+                UpdateCommands: true,
+                NextCommands: BuildFormModeCommands());
         }
 
         var global = _services.SettingsManager.GetSnapshot();
@@ -416,25 +511,38 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             IncludeInlineStreamingStatus: false,
             ShowMermaidSourceWhenRendered: false);
 
-        _markdownContent.Body = MarkdownConversationFormatter.FormatConversation(
+        var fullMarkdown = MarkdownConversationFormatter.FormatConversation(
             session,
             recentMessages,
             live,
             stats,
             global.MaxRenderedTurns,
             code => _services.MermaidRenderer.GetOrQueueRender(code, global),
-            formatOptions);
+            formatOptions,
+            _services.DataUriImageCache.MaterializeDataUri,
+            _services.RemoteImageCache.ResolveOrQueue);
+
+        var structureChanged = UpdateRenderedContentLocked(
+            fullMarkdown,
+            isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming);
+
+        var updateDetailsAndCommands = false;
+        Details? nextDetails = null;
+        IContextItem[]? nextCommands = null;
+        var imagesSignature = RichContentBuilder.BuildImagesStateSignature(_lastRenderedImages);
 
         if (rebuildCommands ||
             _lastCmdStatus != effectiveStatus ||
             _lastCmdTurns != session.TurnCount ||
             _lastCmdHasReasoning != hasReasoning ||
-            _lastCmdReasoningCollapsed != collapseReasoning)
+            _lastCmdReasoningCollapsed != collapseReasoning ||
+            !string.Equals(_lastCmdImagesSignature, imagesSignature, StringComparison.Ordinal))
         {
             _lastCmdStatus = effectiveStatus;
             _lastCmdTurns = session.TurnCount;
             _lastCmdHasReasoning = hasReasoning;
             _lastCmdReasoningCollapsed = collapseReasoning;
+            _lastCmdImagesSignature = imagesSignature;
 
             var statusTag = IconCatalog.CreateStatusTag(effectiveStatus, live);
             var tags = new List<ITag>();
@@ -444,7 +552,8 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             }
 
             tags.Add(IconCatalog.CreateModelTag(session.ProviderId, session.Model));
-            Details = new Details
+            updateDetailsAndCommands = true;
+            nextDetails = new Details
             {
                 Title = session.Title,
                 HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
@@ -467,25 +576,26 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                 Result = CommandResult.KeepOpen(),
             };
 
-            Commands = SessionCommandBuilder.BuildSessionCommands(
+            nextCommands = SessionCommandBuilder.BuildSessionCommands(
                 _services,
                 session,
                 effectiveStatus,
                 () =>
                 {
-                    StreamScrollNotice notice;
+                    RefreshOutcome res;
                     lock (_lock)
                     {
-                        notice = RefreshActiveSessionLocked(rebuildCommands: true);
+                        res = RefreshActiveSessionLocked(rebuildCommands: true);
                     }
 
-                    _services.AutoScrollService.Dispatch(notice);
+                    ApplyRefreshOutcome(res);
                 },
                 onDeleted: ResetToAskForm,
                 newQuickAskCommand: resetCommand,
                 hasReasoningContent: hasReasoning,
                 isReasoningCollapsed: collapseReasoning,
-                onToggleReasoning: ToggleReasoningExpanded);
+                onToggleReasoning: ToggleReasoningExpanded,
+                renderedImages: _lastRenderedImages);
         }
 
         var isViewingThis = string.Equals(_services.TaskManager.CurrentlyViewingSessionId, _activeSessionId, StringComparison.Ordinal);
@@ -511,13 +621,91 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                     StreamScrollEventKind.Completed,
                     session.Id,
                     session.Title,
-                    LayoutRebuilt: false);
+                    LayoutRebuilt: structureChanged);
             }
         }
 
         _lastScrollTrackedStatus = effectiveStatus;
         _lastScrollTrackedMessageId = activeMessageId;
-        return scrollNotice;
+        return new RefreshOutcome(
+            scrollNotice,
+            structureChanged,
+            _contentItems.Length,
+            updateDetailsAndCommands,
+            nextDetails,
+            updateDetailsAndCommands,
+            nextCommands);
+    }
+
+    private readonly record struct RefreshOutcome(
+        StreamScrollNotice ScrollNotice,
+        bool StructureChanged,
+        int ItemCount,
+        bool UpdateDetails,
+        Details? NextDetails,
+        bool UpdateCommands,
+        IContextItem[]? NextCommands);
+
+    private bool UpdateRenderedContentLocked(string fullMarkdown, bool isStreaming)
+    {
+        if (isStreaming)
+        {
+            _markdownContent.Body = fullMarkdown;
+            if (!_isStreamingLayoutActive)
+            {
+                _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
+                    fullMarkdown,
+                    localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
+                _isStreamingLayoutActive = true;
+                _lastStaticMarkdown = string.Empty;
+                var alreadySimple = _contentItems.Length == 2 &&
+                                    ReferenceEquals(_contentItems[0], _markdownContent) &&
+                                    ReferenceEquals(_contentItems[1], _followUpForm);
+                if (!alreadySimple)
+                {
+                    _contentItems = [_markdownContent, _followUpForm];
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, fullMarkdown, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        _lastStaticMarkdown = fullMarkdown;
+        _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
+            fullMarkdown,
+            localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
+        var segments = MarkdownConversationFormatter.SplitIntoRichSegments(
+            fullMarkdown,
+            localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
+        var hasRichCards = segments.Any(static s => s.Kind != MarkdownSegmentKind.Markdown || s.IsCodeBlock);
+
+        if (!hasRichCards)
+        {
+            _markdownContent.Body = fullMarkdown;
+            var alreadySimple = _contentItems.Length == 2 &&
+                                ReferenceEquals(_contentItems[0], _markdownContent) &&
+                                ReferenceEquals(_contentItems[1], _followUpForm);
+            _isStreamingLayoutActive = false;
+            if (alreadySimple)
+            {
+                return false;
+            }
+
+            _contentItems = [_markdownContent, _followUpForm];
+            return true;
+        }
+
+        var builtItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, fullMarkdown);
+        builtItems.Add(_followUpForm);
+        _contentItems = [.. builtItems];
+        _isStreamingLayoutActive = false;
+        return true;
     }
 
     private IContextItem[] BuildFormModeCommands()

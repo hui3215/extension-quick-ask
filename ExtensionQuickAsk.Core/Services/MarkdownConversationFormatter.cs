@@ -12,30 +12,42 @@ public sealed record ExtractedCodeBlock(
     int LineCount,
     string PreviewLine);
 
+public enum MarkdownSegmentKind
+{
+    Markdown = 0,
+    CodeBlock = 1,
+    ImageActionBar = 2,
+}
+
 public sealed record MarkdownContentSegment(
     bool IsCodeBlock,
     string Content,
     string Language = "",
     int LineCount = 0,
-    int CodeBlockIndex = 0);
+    int CodeBlockIndex = 0,
+    MarkdownSegmentKind Kind = MarkdownSegmentKind.Markdown,
+    ExtractedMarkdownImage? Image = null);
 
 public sealed record ConversationFormatOptions(
     bool CollapseCompletedReasoning = true,
     bool IncludeInlineHeader = false,
     bool IncludeInlineStreamingStatus = false,
-    bool ShowMermaidSourceWhenRendered = false)
+    bool ShowMermaidSourceWhenRendered = false,
+    bool HideDuplicateMarkdownSource = true)
 {
     public static ConversationFormatOptions CleanCanvas { get; } = new(
         CollapseCompletedReasoning: true,
         IncludeInlineHeader: false,
         IncludeInlineStreamingStatus: false,
-        ShowMermaidSourceWhenRendered: false);
+        ShowMermaidSourceWhenRendered: false,
+        HideDuplicateMarkdownSource: true);
 
     public static ConversationFormatOptions LegacyInline { get; } = new(
         CollapseCompletedReasoning: false,
         IncludeInlineHeader: true,
         IncludeInlineStreamingStatus: true,
-        ShowMermaidSourceWhenRendered: true);
+        ShowMermaidSourceWhenRendered: true,
+        HideDuplicateMarkdownSource: false);
 }
 
 public static partial class MarkdownConversationFormatter
@@ -47,7 +59,9 @@ public static partial class MarkdownConversationFormatter
         ContextWindowStats contextStats,
         int maxRenderedTurns,
         Func<string, MermaidCacheEntry>? mermaidResolver = null,
-        ConversationFormatOptions? options = null)
+        ConversationFormatOptions? options = null,
+        Func<string, string?>? dataUriImageResolver = null,
+        Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null)
     {
         var opts = options ?? ConversationFormatOptions.CleanCanvas;
         var sb = new StringBuilder(2048);
@@ -86,7 +100,7 @@ public static partial class MarkdownConversationFormatter
             return sb.ToString();
         }
 
-        AppendMessages(sb, session, recentMessages, liveSnapshot, mermaidResolver, opts);
+        AppendMessages(sb, session, recentMessages, liveSnapshot, mermaidResolver, opts, dataUriImageResolver, remoteImageResolver);
         return sb.ToString();
     }
 
@@ -95,7 +109,9 @@ public static partial class MarkdownConversationFormatter
         IReadOnlyList<ChatMessage> messages,
         ChatRuntimeSnapshot? liveSnapshot,
         Func<string, MermaidCacheEntry>? mermaidResolver,
-        ConversationFormatOptions options)
+        ConversationFormatOptions options,
+        Func<string, string?>? dataUriImageResolver = null,
+        Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null)
     {
         if (messages.Count == 0)
         {
@@ -103,7 +119,7 @@ public static partial class MarkdownConversationFormatter
         }
 
         var sb = new StringBuilder(1024);
-        AppendMessages(sb, session, messages, liveSnapshot, mermaidResolver, options);
+        AppendMessages(sb, session, messages, liveSnapshot, mermaidResolver, options, dataUriImageResolver, remoteImageResolver);
         return sb.ToString();
     }
 
@@ -201,7 +217,9 @@ public static partial class MarkdownConversationFormatter
         ChatSession session,
         ChatTurn turn,
         Func<string, MermaidCacheEntry>? mermaidResolver = null,
-        bool collapseCompletedReasoning = false)
+        bool collapseCompletedReasoning = false,
+        Func<string, string?>? dataUriImageResolver = null,
+        Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null)
     {
         var sb = new StringBuilder(1024);
         sb.Append("# ").Append(EscapeInline(session.Title)).Append(" — 第 ").Append(turn.TurnIndex).Append(" 轮\n\n");
@@ -215,7 +233,12 @@ public static partial class MarkdownConversationFormatter
 
         if (turn.UserMessage is not null)
         {
-            sb.Append("## 提问\n\n").Append(turn.UserMessage.Content.Trim()).Append("\n\n---\n\n");
+            var normalizedUser = MarkdownImageProcessor.NormalizeForCmdPal(
+                turn.UserMessage.Content.Trim(),
+                MarkdownImageOptions.Default,
+                dataUriImageResolver,
+                remoteImageResolver);
+            sb.Append("## 提问\n\n").Append(normalizedUser).Append("\n\n---\n\n");
         }
 
         if (turn.AssistantMessage is not null)
@@ -235,7 +258,11 @@ public static partial class MarkdownConversationFormatter
                 m.ErrorMessage,
                 m.ElapsedMs,
                 mermaidResolver,
-                opts);
+                opts,
+                outputTokens: 0,
+                dataUriImageResolver: dataUriImageResolver,
+                remoteImageResolver: remoteImageResolver,
+                normalizeImagesForCmdPal: true);
         }
 
         return sb.ToString();
@@ -281,7 +308,10 @@ public static partial class MarkdownConversationFormatter
                     msg.ErrorMessage,
                     msg.ElapsedMs,
                     mermaidResolver: null,
-                    ConversationFormatOptions.LegacyInline);
+                    ConversationFormatOptions.LegacyInline,
+                    outputTokens: 0,
+                    dataUriImageResolver: null,
+                    normalizeImagesForCmdPal: false);
             }
         }
 
@@ -491,7 +521,8 @@ public static partial class MarkdownConversationFormatter
                                 Content: rawCode,
                                 Language: fenceLang,
                                 LineCount: lineCount,
-                                CodeBlockIndex: ++codeBlockIndex));
+                                CodeBlockIndex: ++codeBlockIndex,
+                                Kind: MarkdownSegmentKind.CodeBlock));
                             proseStart = nextPos;
                         }
 
@@ -518,6 +549,446 @@ public static partial class MarkdownConversationFormatter
         }
 
         return segments;
+    }
+
+    public static string HideDuplicateMarkdownSourceBlocks(string? markdown)
+    {
+        if (string.IsNullOrEmpty(markdown) ||
+            (!markdown.Contains("```", StringComparison.Ordinal) && !markdown.Contains("~~~", StringComparison.Ordinal)))
+        {
+            return markdown ?? string.Empty;
+        }
+
+        var normalized = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var len = normalized.Length;
+        var sb = new StringBuilder(len);
+        var pos = 0;
+
+        while (pos < len)
+        {
+            if (TryMatchClosedFence(normalized, pos, out var fenceLang, out var bodyStart, out var bodyEnd, out var afterFence))
+            {
+                if (IsMarkdownFenceLanguage(fenceLang))
+                {
+                    var codeBody = normalized[bodyStart..bodyEnd].TrimEnd('\n');
+                    if (!string.IsNullOrWhiteSpace(codeBody) &&
+                        TryFindImmediateDuplicateStart(normalized, afterFence, codeBody, out var duplicateStart))
+                    {
+                        // Skip the redundant ```markdown source block (and any optional preview bridge label);
+                        // keep the rendered Markdown starting at duplicateStart verbatim.
+                        pos = duplicateStart;
+                        continue;
+                    }
+                }
+
+                sb.Append(normalized, pos, afterFence - pos);
+                pos = afterFence;
+                continue;
+            }
+
+            var nl = normalized.IndexOf('\n', pos);
+            var nextPos = nl >= 0 ? nl + 1 : len;
+            sb.Append(normalized, pos, nextPos - pos);
+            pos = nextPos;
+        }
+
+        return sb.ToString();
+    }
+
+    public static IReadOnlyList<MarkdownContentSegment> SplitIntoRichSegments(
+        string? markdown,
+        int maxCodeCardChars = 20_000,
+        bool includeImageActionBars = true,
+        int maxImageActionBars = 16,
+        Func<string, RemoteImagePathMetadata?>? localPathMetadataLookup = null)
+    {
+        var baseSegments = SplitIntoSegments(markdown, maxCodeCardChars);
+        if (!includeImageActionBars || maxImageActionBars <= 0 || baseSegments.Count == 0)
+        {
+            return baseSegments;
+        }
+
+        // First count total eligible standalone images so when a multi-turn session exceeds the cap,
+        // we keep the MOST RECENT images (bottom of conversation) rather than starving the latest reply.
+        var totalStandaloneImages = 0;
+        foreach (var seg in baseSegments)
+        {
+            if (!seg.IsCodeBlock && seg.Content.Contains("![", StringComparison.Ordinal))
+            {
+                totalStandaloneImages += CountStandaloneImageLines(seg.Content, localPathMetadataLookup);
+            }
+        }
+
+        if (totalStandaloneImages == 0)
+        {
+            return baseSegments;
+        }
+
+        var skipCount = Math.Max(0, totalStandaloneImages - maxImageActionBars);
+        var seenCount = 0;
+        var emittedBars = 0;
+        var result = new List<MarkdownContentSegment>(baseSegments.Count + Math.Min(totalStandaloneImages, maxImageActionBars));
+
+        foreach (var seg in baseSegments)
+        {
+            if (seg.IsCodeBlock || !seg.Content.Contains("![", StringComparison.Ordinal))
+            {
+                result.Add(seg);
+                continue;
+            }
+
+            AppendProseWithImageActionBars(
+                seg.Content,
+                result,
+                ref seenCount,
+                skipCount,
+                ref emittedBars,
+                maxImageActionBars,
+                localPathMetadataLookup);
+        }
+
+        return result;
+    }
+
+    private static int CountStandaloneImageLines(
+        string prose,
+        Func<string, RemoteImagePathMetadata?>? localPathMetadataLookup)
+    {
+        var normalized = prose.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var lines = normalized.Split('\n');
+        var count = 0;
+        var inFence = false;
+        var fenceChar = '\0';
+        var fenceLen = 0;
+
+        foreach (var line in lines)
+        {
+            UpdateFenceState(line, ref inFence, ref fenceChar, ref fenceLen);
+            if (!inFence && MarkdownImageProcessor.TryParseStandaloneImageLine(line, out _, localPathMetadataLookup: localPathMetadataLookup))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    private static void AppendProseWithImageActionBars(
+        string prose,
+        List<MarkdownContentSegment> target,
+        ref int seenCount,
+        int skipCount,
+        ref int emittedBars,
+        int maxImageActionBars,
+        Func<string, RemoteImagePathMetadata?>? localPathMetadataLookup)
+    {
+        var normalized = prose.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        var lines = normalized.Split('\n');
+        var buffer = new StringBuilder(normalized.Length);
+
+        var inFence = false;
+        var fenceChar = '\0';
+        var fenceLen = 0;
+
+        foreach (var line in lines)
+        {
+            UpdateFenceState(line, ref inFence, ref fenceChar, ref fenceLen);
+
+            if (buffer.Length > 0)
+            {
+                buffer.Append('\n');
+            }
+
+            buffer.Append(line);
+
+            if (!inFence &&
+                MarkdownImageProcessor.TryParseStandaloneImageLine(line, out var img, localPathMetadataLookup: localPathMetadataLookup) &&
+                img is not null)
+            {
+                seenCount++;
+                if (seenCount > skipCount && emittedBars < maxImageActionBars)
+                {
+                    var chunk = buffer.ToString().Trim('\n');
+                    if (!string.IsNullOrWhiteSpace(chunk))
+                    {
+                        target.Add(new MarkdownContentSegment(false, chunk, Kind: MarkdownSegmentKind.Markdown));
+                    }
+
+                    buffer.Clear();
+                    emittedBars++;
+                    target.Add(new MarkdownContentSegment(
+                        IsCodeBlock: false,
+                        Content: line.Trim(),
+                        Kind: MarkdownSegmentKind.ImageActionBar,
+                        Image: img with { Index = emittedBars }));
+                }
+            }
+        }
+
+        var trailing = buffer.ToString().Trim('\n');
+        if (!string.IsNullOrWhiteSpace(trailing))
+        {
+            target.Add(new MarkdownContentSegment(false, trailing, Kind: MarkdownSegmentKind.Markdown));
+        }
+    }
+
+    private static bool TryMatchClosedFence(
+        string text,
+        int lineStart,
+        out string fenceLang,
+        out int bodyStart,
+        out int bodyEnd,
+        out int afterFence)
+    {
+        fenceLang = string.Empty;
+        bodyStart = lineStart;
+        bodyEnd = lineStart;
+        afterFence = lineStart;
+
+        var len = text.Length;
+        var nl = text.IndexOf('\n', lineStart);
+        var lineEnd = nl >= 0 ? nl : len;
+        var nextPos = nl >= 0 ? nl + 1 : len;
+
+        var scan = lineStart;
+        var spaces = 0;
+        while (scan < lineEnd && text[scan] == ' ' && spaces < 4)
+        {
+            scan++;
+            spaces++;
+        }
+
+        if (spaces > 3 || scan >= lineEnd || text[scan] is not ('`' or '~'))
+        {
+            return false;
+        }
+
+        var fenceChar = text[scan];
+        var fenceLen = 0;
+        while (scan + fenceLen < lineEnd && text[scan + fenceLen] == fenceChar)
+        {
+            fenceLen++;
+        }
+
+        if (fenceLen < 3)
+        {
+            return false;
+        }
+
+        var infoSpan = text.AsSpan(scan + fenceLen, lineEnd - (scan + fenceLen));
+        if (fenceChar == '`' && infoSpan.IndexOf('`') >= 0)
+        {
+            return false;
+        }
+
+        var trimmedInfo = infoSpan.Trim().ToString();
+        fenceLang = string.IsNullOrEmpty(trimmedInfo)
+            ? string.Empty
+            : trimmedInfo.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries)[0];
+
+        bodyStart = nextPos;
+        var pos = nextPos;
+        while (pos < len)
+        {
+            var cNl = text.IndexOf('\n', pos);
+            var cEnd = cNl >= 0 ? cNl : len;
+            var cNext = cNl >= 0 ? cNl + 1 : len;
+
+            var cScan = pos;
+            var cSpaces = 0;
+            while (cScan < cEnd && text[cScan] == ' ' && cSpaces < 4)
+            {
+                cScan++;
+                cSpaces++;
+            }
+
+            if (cSpaces <= 3 && cScan < cEnd && text[cScan] == fenceChar)
+            {
+                var cCount = 0;
+                while (cScan + cCount < cEnd && text[cScan + cCount] == fenceChar)
+                {
+                    cCount++;
+                }
+
+                if (cCount >= fenceLen && text.AsSpan(cScan + cCount, cEnd - (cScan + cCount)).IsWhiteSpace())
+                {
+                    bodyEnd = pos;
+                    afterFence = cNext;
+                    return true;
+                }
+            }
+
+            pos = cNext;
+        }
+
+        return false;
+    }
+
+    private static bool IsMarkdownFenceLanguage(string lang) =>
+        string.Equals(lang, "markdown", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(lang, "md", StringComparison.OrdinalIgnoreCase);
+
+    private static bool TryFindImmediateDuplicateStart(string text, int afterFence, string codeBody, out int duplicateStart)
+    {
+        duplicateStart = afterFence;
+        var expectedLines = ExtractNormalizedNonEmptyLines(codeBody);
+        if (expectedLines.Count == 0)
+        {
+            return false;
+        }
+
+        var cursor = SkipBlankLines(text, afterFence);
+        if (cursor >= text.Length)
+        {
+            return false;
+        }
+
+        if (MatchesNormalizedLinesAt(text, cursor, expectedLines))
+        {
+            duplicateStart = cursor;
+            return true;
+        }
+
+        // Also allow a single brief preview label line between the code block and rendered duplicate
+        // (e.g. "实际渲染：", "渲染效果：", "预览：", "Preview:")
+        var nl = text.IndexOf('\n', cursor);
+        var lineEnd = nl >= 0 ? nl : text.Length;
+        var firstLine = text[cursor..lineEnd].Trim();
+        if (IsPreviewBridgeLabel(firstLine))
+        {
+            var afterBridge = SkipBlankLines(text, nl >= 0 ? nl + 1 : text.Length);
+            if (afterBridge < text.Length && MatchesNormalizedLinesAt(text, afterBridge, expectedLines))
+            {
+                duplicateStart = afterBridge;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsPreviewBridgeLabel(string trimmedLine)
+    {
+        if (string.IsNullOrEmpty(trimmedLine) || trimmedLine.Length > 24)
+        {
+            return false;
+        }
+
+        var clean = trimmedLine.Trim('*', '_', ' ', '\t', ':', '：');
+        return clean is "实际渲染" or "渲染效果" or "渲染结果" or "渲染预览" or "效果预览" or "预览" or "效果"
+            or "Rendered" or "Preview" or "Result" or "Output";
+    }
+
+    private static List<string> ExtractNormalizedNonEmptyLines(string block)
+    {
+        var lines = new List<string>();
+        foreach (var raw in block.Split('\n'))
+        {
+            var trimmedEnd = raw.TrimEnd(' ', '\t');
+            if (!string.IsNullOrWhiteSpace(trimmedEnd))
+            {
+                lines.Add(trimmedEnd);
+            }
+        }
+
+        return lines;
+    }
+
+    private static bool MatchesNormalizedLinesAt(string text, int startPos, List<string> expectedLines)
+    {
+        var pos = startPos;
+        var matched = 0;
+
+        while (pos < text.Length && matched < expectedLines.Count)
+        {
+            var nl = text.IndexOf('\n', pos);
+            var lineEnd = nl >= 0 ? nl : text.Length;
+            var nextPos = nl >= 0 ? nl + 1 : text.Length;
+
+            var candidate = text[pos..lineEnd].TrimEnd(' ', '\t');
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                pos = nextPos;
+                continue;
+            }
+
+            if (!string.Equals(candidate, expectedLines[matched], StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            matched++;
+            pos = nextPos;
+        }
+
+        return matched == expectedLines.Count;
+    }
+
+    private static int SkipBlankLines(string text, int startPos)
+    {
+        var pos = startPos;
+        while (pos < text.Length)
+        {
+            var nl = text.IndexOf('\n', pos);
+            var lineEnd = nl >= 0 ? nl : text.Length;
+            if (!text.AsSpan(pos, lineEnd - pos).IsWhiteSpace())
+            {
+                return pos;
+            }
+
+            pos = nl >= 0 ? nl + 1 : text.Length;
+        }
+
+        return pos;
+    }
+
+    private static void UpdateFenceState(string line, ref bool inFence, ref char fenceChar, ref int fenceLen)
+    {
+        var scan = 0;
+        var spaces = 0;
+        while (scan < line.Length && line[scan] == ' ' && spaces < 4)
+        {
+            scan++;
+            spaces++;
+        }
+
+        if (spaces > 3 || scan >= line.Length)
+        {
+            return;
+        }
+
+        if (!inFence)
+        {
+            if (line[scan] is '`' or '~')
+            {
+                var ch = line[scan];
+                var count = 0;
+                while (scan + count < line.Length && line[scan + count] == ch)
+                {
+                    count++;
+                }
+
+                if (count >= 3 && (ch != '`' || line.AsSpan(scan + count).IndexOf('`') < 0))
+                {
+                    inFence = true;
+                    fenceChar = ch;
+                    fenceLen = count;
+                }
+            }
+        }
+        else if (line[scan] == fenceChar)
+        {
+            var count = 0;
+            while (scan + count < line.Length && line[scan + count] == fenceChar)
+            {
+                count++;
+            }
+
+            if (count >= fenceLen && line.AsSpan(scan + count).IsWhiteSpace())
+            {
+                inFence = false;
+            }
+        }
     }
 
     private static ExtractedCodeBlock BuildExtractedCodeBlock(int index, string rawLang, string code)
@@ -611,7 +1082,9 @@ public static partial class MarkdownConversationFormatter
         IReadOnlyList<ChatMessage> messages,
         ChatRuntimeSnapshot? liveSnapshot,
         Func<string, MermaidCacheEntry>? mermaidResolver,
-        ConversationFormatOptions opts)
+        ConversationFormatOptions opts,
+        Func<string, string?>? dataUriImageResolver,
+        Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver)
     {
         foreach (var msg in messages)
         {
@@ -636,7 +1109,12 @@ public static partial class MarkdownConversationFormatter
             if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.Ordinal))
             {
                 sb.Append("### 提问  `#").Append(msg.TurnIndex).Append("`\n\n");
-                sb.Append(msg.Content.Trim()).Append("\n\n");
+                var normalizedUser = MarkdownImageProcessor.NormalizeForCmdPal(
+                    msg.Content.Trim(),
+                    MarkdownImageOptions.Default,
+                    dataUriImageResolver,
+                    remoteImageResolver);
+                sb.Append(normalizedUser).Append("\n\n");
                 continue;
             }
 
@@ -649,7 +1127,20 @@ public static partial class MarkdownConversationFormatter
             var outputTokens = isLiveTarget ? liveSnapshot!.OutputTokens : msg.OutputTokens;
             var modelLabel = string.IsNullOrWhiteSpace(msg.Model) ? session.Model : msg.Model;
 
-            AppendAssistantMessage(sb, modelLabel, content, reasoning, msgStatus, errorMsg, elapsedMs, mermaidResolver, opts, outputTokens);
+            AppendAssistantMessage(
+                sb,
+                modelLabel,
+                content,
+                reasoning,
+                msgStatus,
+                errorMsg,
+                elapsedMs,
+                mermaidResolver,
+                opts,
+                outputTokens,
+                dataUriImageResolver,
+                remoteImageResolver,
+                normalizeImagesForCmdPal: true);
         }
     }
 
@@ -663,7 +1154,10 @@ public static partial class MarkdownConversationFormatter
         long elapsedMs,
         Func<string, MermaidCacheEntry>? mermaidResolver,
         ConversationFormatOptions opts,
-        int outputTokens = 0)
+        int outputTokens = 0,
+        Func<string, string?>? dataUriImageResolver = null,
+        Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null,
+        bool normalizeImagesForCmdPal = true)
     {
         sb.Append("### ").Append(modelLabel);
         if (elapsedMs > 0 && status != MessageStatus.Streaming)
@@ -713,7 +1207,22 @@ public static partial class MarkdownConversationFormatter
 
         if (!string.IsNullOrWhiteSpace(content))
         {
-            var rendered = TransformMermaidBlocks(content.TrimEnd(), mermaidResolver, opts.ShowMermaidSourceWhenRendered);
+            var prepared = content.TrimEnd();
+            if (opts.HideDuplicateMarkdownSource)
+            {
+                prepared = HideDuplicateMarkdownSourceBlocks(prepared);
+            }
+
+            var rendered = TransformMermaidBlocks(prepared, mermaidResolver, opts.ShowMermaidSourceWhenRendered);
+            if (normalizeImagesForCmdPal)
+            {
+                rendered = MarkdownImageProcessor.NormalizeForCmdPal(
+                    rendered,
+                    MarkdownImageOptions.Default,
+                    dataUriImageResolver,
+                    remoteImageResolver);
+            }
+
             sb.Append(rendered).Append("\n\n");
         }
         else if (status == MessageStatus.Streaming)

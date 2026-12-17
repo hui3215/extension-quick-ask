@@ -11,6 +11,7 @@
 **为 Windows PowerToys Command Palette 打造的键盘优先、多模型流式 AI 对话扩展**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/hui3215/extension-quick-ask/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/hui3215/extension-quick-ask/actions/workflows/ci.yml)
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9P0ZSNLPRP6S-0078D4?style=flat-square&logo=microsoftstore&logoColor=white)](https://apps.microsoft.com/detail/9P0ZSNLPRP6S)
 [![Release](https://img.shields.io/github/v/release/hui3215/extension-quick-ask?style=flat-square&logo=github&label=Release)](https://github.com/hui3215/extension-quick-ask/releases)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white)](#quick-start)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white)](#build)
@@ -225,16 +226,23 @@
 > [!IMPORTANT]
 > PowerToys Command Palette 仅通过 Windows `AppExtensionCatalog("com.microsoft.commandpalette")` 发现扩展，因此必须通过 **MSIX** 形态安装（自包含 `.NET 10` 运行时，无需额外安装依赖）。
 
-- **方式一：从 GitHub Releases 下载 MSIX 一键安装（推荐）**
+- **方式一：从 Microsoft Store 或 WinGet 安装（推荐，免证书、自动更新）**
+  - **Microsoft Store 网页 / 客户端直达**：打开 [AI Chat (QuickAsk) — Microsoft Store](https://apps.microsoft.com/detail/9P0ZSNLPRP6S) 点击安装；
+  - **WinGet 命令行安装**：
+    ```powershell
+    winget install 9P0ZSNLPRP6S
+    ```
+  - 安装完成后，呼出 **PowerToys Command Palette** 并执行 **`Reload`**（重新加载扩展）即可使用。
+- **方式二：从 GitHub Releases 下载 MSIX 一键安装（侧载）**
   1. 前往 [Releases](https://github.com/hui3215/extension-quick-ask/releases) 下载对应架构的 `ExtensionQuickAsk-<version>-x64.msix`（或 `-arm64.msix`）以及同版本的 `ExtensionQuickAsk.cer` 和 `Install-ExtensionQuickAsk.ps1` 到同一目录。
   2. 在该目录运行：
      ```powershell
      powershell -ExecutionPolicy Bypass -File .\Install-ExtensionQuickAsk.ps1
      ```
   3. 呼出 **PowerToys Command Palette** 并执行 **`Reload`**（重新加载扩展）即可加载。
-- **方式二：手动信任证书并双击安装 MSIX**
+- **方式三：手动信任证书并双击安装 MSIX**
   双击 `ExtensionQuickAsk.cer` 安装至「本地计算机 → 受信任的根证书颁发机构」（自签名版本仅需一次），随后双击 `.msix` 点击安装，最后在 Command Palette 中执行 `Reload`。
-- **方式三：从源码通过 Visual Studio MSIX 部署**（见下方「[从源码构建与部署](#build)」；MSIX / WinGet 完整发版手册见 [`docs/winget-release.md`](docs/winget-release.md)）。
+- **方式四：从源码通过 Visual Studio MSIX 部署**（见下方「[从源码构建与部署](#build)」；Microsoft Store 半自动发版与 WinGet 完整手册见 [`docs/winget-release.md`](docs/winget-release.md)）。
 
 ### 首次配置流程
 
@@ -401,7 +409,7 @@ QuickAsk 使用仓库中的 [`catalog/models.yaml`](catalog/models.yaml) 作为�
 
 仓库已配置完整的 GitHub Actions 流水线：
 - **持续集成**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：在 `push` 和 `pull_request` 时自动在 `windows-latest` 上校验 `catalog/models.yaml` 语法与 JSON Schema，验证 `Debug (x64)` 构建、`ExtensionQuickAsk.Tests` 全量单元测试、`Release (x64 / ARM64)` 带 Trimming & AOT 分析器构建，以及双架构 MSIX 打包校验。
-- **自动打包发布**（[`.github/workflows/release-extension.yml`](.github/workflows/release-extension.yml)）：推送版本标签（如 `0.2.0.0`）或手动触发时，自动执行单元测试、构建并签名 `x64` / `ARM64` 自包含 `.msix` 包（支持 `MSIX_CERT_BASE64` 正式签名证书，未配置时自动自签名并导出 `.cer` 与一键安装脚本）和 `SHA256SUMS.txt` 并创建 GitHub Release。
+- **自动打包与微软商店半自动发布**（[`.github/workflows/release-extension.yml`](.github/workflows/release-extension.yml)）：推送版本标签（如 `0.3.0.0`，第 4 段保持 `0`）或手动触发时，自动执行单元测试、构建并签名 `x64` / `ARM64` 自包含 `.msix` 包（支持 `MSIX_CERT_BASE64` 正式签名证书，未配置时自动自签名并导出 `.cer` 与一键安装脚本）以及未签名的多架构商店合包 `Springhui.AIChatQuickAsk-<version>-Store.msixbundle`，发布 GitHub Release 并在 Actions Summary 中生成一键下载链接、Partner Center 直达入口与更新说明草稿。
 - **WinGet 清单更新**（[`.github/workflows/update-winget.yml`](.github/workflows/update-winget.yml)）：配合受信任签名证书与仓库 Secret `WINGET_PAT` 自动向 `microsoft/winget-pkgs` 提交后续 MSIX 版本更新 PR（完整发版说明见 [`docs/winget-release.md`](docs/winget-release.md)）。
 
 ---

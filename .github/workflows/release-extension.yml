@@ -27,7 +27,7 @@ env:
   EXTENSION_NAME: ${{ vars.EXTENSION_NAME || 'ExtensionQuickAsk' }}
   FOLDER_NAME: ${{ vars.FOLDER_NAME || 'ExtensionQuickAsk' }}
   GITHUB_REPO_URL: ${{ vars.GITHUB_REPO_URL || 'https://github.com/hui3215/extension-quick-ask' }}
-  STORE_PRODUCT_ID: ${{ vars.STORE_PRODUCT_ID || '9P0ZSNLPRP6S' }}
+  STORE_PRODUCT_ID: ${{ vars.STORE_PRODUCT_ID || '9P0ZSNLPRP65' }}
 
 jobs:
   build-and-release:

@@ -11,7 +11,7 @@
 **为 Windows PowerToys Command Palette 打造的键盘优先、多模型流式 AI 对话扩展**
 
 [![CI](https://img.shields.io/github/actions/workflow/status/hui3215/extension-quick-ask/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/hui3215/extension-quick-ask/actions/workflows/ci.yml)
-[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9P0ZSNLPRP6S-0078D4?style=flat-square&logo=microsoftstore&logoColor=white)](https://apps.microsoft.com/detail/9P0ZSNLPRP6S)
+[![Microsoft Store](https://img.shields.io/badge/Microsoft%20Store-9P0ZSNLPRP65-0078D4?style=flat-square&logo=microsoftstore&logoColor=white)](https://apps.microsoft.com/detail/9P0ZSNLPRP65)
 [![Release](https://img.shields.io/github/v/release/hui3215/extension-quick-ask?style=flat-square&logo=github&label=Release)](https://github.com/hui3215/extension-quick-ask/releases)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=flat-square&logo=windows&logoColor=white)](#quick-start)
 [![.NET](https://img.shields.io/badge/.NET-10.0-512BD4?style=flat-square&logo=dotnet&logoColor=white)](#build)
@@ -227,10 +227,10 @@
 > PowerToys Command Palette 仅通过 Windows `AppExtensionCatalog("com.microsoft.commandpalette")` 发现扩展，因此必须通过 **MSIX** 形态安装（自包含 `.NET 10` 运行时，无需额外安装依赖）。
 
 - **方式一：从 Microsoft Store 或 WinGet 安装（推荐，免证书、自动更新）**
-  - **Microsoft Store 网页 / 客户端直达**：打开 [AI Chat (QuickAsk) — Microsoft Store](https://apps.microsoft.com/detail/9P0ZSNLPRP6S) 点击安装；
+  - **Microsoft Store 网页 / 客户端直达**：打开 [AI Chat (QuickAsk) — Microsoft Store](https://apps.microsoft.com/detail/9P0ZSNLPRP65) 点击安装；
   - **WinGet 命令行安装**：
     ```powershell
-    winget install 9P0ZSNLPRP6S
+    winget install 9P0ZSNLPRP65
     ```
   - 安装完成后，呼出 **PowerToys Command Palette** 并执行 **`Reload`**（重新加载扩展）即可使用。
 - **方式二：从 GitHub Releases 下载 MSIX 一键安装（侧载）**

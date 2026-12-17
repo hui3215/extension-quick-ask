@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Providers;
@@ -31,16 +32,17 @@ public sealed class ChatTaskManagerTests : IDisposable
 
         using var manager = CreateManager(fakeProvider, () => hostIsForeground);
         BackgroundNotificationInfo? notification = null;
-        manager.BackgroundNotificationRequested += args => notification = args;
+        manager.BackgroundNotificationRequested += args => Volatile.Write(ref notification, args);
 
         var session = manager.CreateQuickSessionAndSend("请后台帮我总结一下");
-        await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+        await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id) && Volatile.Read(ref notification) is not null, 3000);
 
         var saved = _repo.GetSession(session.Id)!;
         Assert.Equal(SessionRunStatus.CompletedUnread, saved.Status);
         Assert.Equal(1, saved.UnreadCount);
-        Assert.NotNull(notification);
-        Assert.Equal(session.Id, notification!.SessionId);
+        var receivedNotification = Volatile.Read(ref notification);
+        Assert.NotNull(receivedNotification);
+        Assert.Equal(session.Id, receivedNotification!.SessionId);
 
         var dock = manager.GetDockSummary();
         Assert.Equal(1, dock.UnreadCount);
@@ -360,7 +362,7 @@ public sealed class ChatTaskManagerTests : IDisposable
     [Fact]
     public async Task NotificationMode_ErrorsOnlyAndMuted_FiltersBackgroundNotifications()
     {
-        var notifications = new List<BackgroundNotificationInfo>();
+        var notifications = new ConcurrentQueue<BackgroundNotificationInfo>();
         var currentSettings = GlobalChatSettings.Default with
         {
             StreamThrottleMs = 50,
@@ -369,7 +371,7 @@ public sealed class ChatTaskManagerTests : IDisposable
 
         var fakeProvider = new FakeStreamingProvider([new AiStreamChunk(AiChunkKind.Content, "正常完成")], delayPerChunkMs: 5);
         using var manager = CreateManager(fakeProvider, () => false, settingsAccessor: () => currentSettings);
-        manager.BackgroundNotificationRequested += n => notifications.Add(n);
+        manager.BackgroundNotificationRequested += n => notifications.Enqueue(n);
 
         // Normal completion suppressed under ErrorsOnly
         var s1 = manager.CreateQuickSessionAndSend("普通后台任务");
@@ -379,9 +381,9 @@ public sealed class ChatTaskManagerTests : IDisposable
         // Error triggers notification under ErrorsOnly
         fakeProvider.SetNextError(new AiProviderException("模拟 503 服务不可用"));
         var s2 = manager.CreateQuickSessionAndSend("异常后台任务");
-        await WaitUntilAsync(() => !manager.IsSessionRunning(s2.Id), 3000);
-        Assert.Single(notifications);
-        Assert.Equal(SessionRunStatus.Error, notifications[0].Status);
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s2.Id) && !notifications.IsEmpty, 3000);
+        var errorNotification = Assert.Single(notifications);
+        Assert.Equal(SessionRunStatus.Error, errorNotification.Status);
 
         // Muted suppresses even errors
         notifications.Clear();

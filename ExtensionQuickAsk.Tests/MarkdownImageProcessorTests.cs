@@ -114,16 +114,26 @@ public sealed class MarkdownImageProcessorTests
         Assert.Contains("![图B]", codeBlocks[0].Content, StringComparison.Ordinal);
         Assert.Contains("教学示例", codeBlocks[1].Content, StringComparison.Ordinal);
         Assert.Contains("| 正立面 |", cleaned, StringComparison.Ordinal);
-        Assert.DoesNotContain("```markdown\n| 视角 | 图片 |", cleaned, StringComparison.Ordinal);
+        Assert.DoesNotContain("```markdown\n| 视角 | 图片 |", cleaned.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
 
-        // Export still retains full original message verbatim
+        // Export still retains full original message verbatim (independent of source file LF/CRLF line endings)
         var session = new ChatSession { Id = "s-dup", Title = "测试", ProviderId = AiProviderMetadata.DeepSeekId, Model = "deepseek-flash" };
         var msgs = new List<ChatMessage>
         {
             new() { Id = 1, SessionId = "s-dup", TurnIndex = 1, Role = ChatMessageRole.Assistant, Content = reply, Status = MessageStatus.Complete },
         };
         var exported = MarkdownConversationFormatter.BuildExportMarkdown(session, msgs);
-        Assert.Contains("```markdown\n| 视角 | 图片 |", exported, StringComparison.Ordinal);
+        Assert.Contains(reply, exported, StringComparison.Ordinal);
+        Assert.Contains("```markdown\n| 视角 | 图片 |", exported.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+
+        // Also verify CRLF inputs explicitly so both LF and CRLF checkouts are covered locally and in CI
+        var crlfReply = reply.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+        Assert.Equal(cleaned, MarkdownConversationFormatter.HideDuplicateMarkdownSourceBlocks(crlfReply));
+        var crlfExported = MarkdownConversationFormatter.BuildExportMarkdown(
+            session,
+            [new() { Id = 2, SessionId = "s-dup", TurnIndex = 1, Role = ChatMessageRole.Assistant, Content = crlfReply, Status = MessageStatus.Complete }]);
+        Assert.Contains(crlfReply, crlfExported, StringComparison.Ordinal);
+        Assert.Contains("```markdown\n| 视角 | 图片 |", crlfExported.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
     }
 
     [Fact]

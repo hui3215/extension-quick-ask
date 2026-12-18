@@ -4,14 +4,13 @@ using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Providers;
 
-public abstract partial class AiProviderBase : IAiChatProvider
+public abstract class AiProviderBase : IAiChatProvider
 {
     private static readonly ConcurrentDictionary<string, HttpClient> PooledClients = new(StringComparer.OrdinalIgnoreCase);
 
@@ -235,60 +234,11 @@ public abstract partial class AiProviderBase : IAiChatProvider
         return Math.Clamp(fallbackMs, 0, 3000);
     }
 
-    public static IWebProxy CreateLoopbackBypassProxy(Uri proxyUri)
-    {
-        ArgumentNullException.ThrowIfNull(proxyUri);
-        return new LoopbackBypassWebProxy(proxyUri);
-    }
+    public static IWebProxy CreateLoopbackBypassProxy(Uri proxyUri) =>
+        new LocalBypassWebProxy(proxyUri);
 
-    public static bool IsLoopbackUri(Uri? uri)
-    {
-        if (uri is null)
-        {
-            return false;
-        }
-
-        if (uri.IsLoopback)
-        {
-            return true;
-        }
-
-        var host = uri.IdnHost;
-        if (string.IsNullOrWhiteSpace(host))
-        {
-            host = uri.Host;
-        }
-
-        host = host.Trim().Trim('[', ']');
-        if (string.IsNullOrEmpty(host))
-        {
-            return false;
-        }
-
-        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
-            host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        if (IPAddress.TryParse(host, out var ip))
-        {
-            if (IPAddress.IsLoopback(ip) ||
-                ip.Equals(IPAddress.Any) ||
-                ip.Equals(IPAddress.IPv6Any))
-            {
-                return true;
-            }
-
-            if (ip.IsIPv4MappedToIPv6)
-            {
-                var mapped = ip.MapToIPv4();
-                return IPAddress.IsLoopback(mapped) || mapped.Equals(IPAddress.Any);
-            }
-        }
-
-        return false;
-    }
+    public static bool IsLoopbackUri(Uri? uri) =>
+        LocalBypassWebProxy.IsLocalBypassDestination(uri);
 
     protected static CancellationTokenSource CreateTimeoutTokenSource(GlobalChatSettings settings, CancellationToken userToken)
     {
@@ -593,7 +543,7 @@ public abstract partial class AiProviderBase : IAiChatProvider
         // Redact secrets BEFORE truncating to 260 characters so credentials spanning the
         // truncation boundary cannot leak partial prefixes.
         var working = text.Length > 4096 ? text[..4096] : text;
-        var sanitized = ErrorSecretRedactor.Redact(working);
+        var sanitized = SecretRedactor.Redact(working);
         if (sanitized.Length > 260)
         {
             sanitized = sanitized[..260] + "…";
@@ -627,38 +577,6 @@ public abstract partial class AiProviderBase : IAiChatProvider
 
             request.Headers.Remove(key);
             request.Headers.TryAddWithoutValidation(key, value);
-        }
-    }
-
-    private sealed class LoopbackBypassWebProxy : IWebProxy
-    {
-        private readonly WebProxy _inner;
-
-        public LoopbackBypassWebProxy(Uri proxyUri)
-        {
-            _inner = new WebProxy(proxyUri)
-            {
-                BypassProxyOnLocal = true,
-            };
-        }
-
-        public ICredentials? Credentials
-        {
-            get => _inner.Credentials;
-            set => _inner.Credentials = value;
-        }
-
-        public Uri? GetProxy(Uri destination) =>
-            IsBypassed(destination) ? destination : _inner.GetProxy(destination);
-
-        public bool IsBypassed(Uri host)
-        {
-            if (host is null || IsLoopbackUri(host))
-            {
-                return true;
-            }
-
-            return _inner.IsBypassed(host);
         }
     }
 
@@ -774,30 +692,6 @@ public abstract partial class AiProviderBase : IAiChatProvider
         {
             _hasReceivedAnyBytes = true;
             RefreshIdleTimer();
-        }
-    }
-
-    private static partial class ErrorSecretRedactor
-    {
-        [GeneratedRegex(@"((?<![A-Za-z0-9_-])(?:x-api-key|x-goog-api-key|api[_-]?key|authorization)\s*:\s*(?:Bearer\s+)?[""']?)(?!\[REDACTED\])([^\s""'&,;}{)\]]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
-        private static partial Regex HeaderSecretRegex();
-
-        [GeneratedRegex(@"(?<![A-Za-z0-9_-])Bearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{4,}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
-        private static partial Regex BearerRegex();
-
-        [GeneratedRegex(@"((?<![A-Za-z0-9_-])(?:api[_-]?key|x-api-key|x-goog-api-key|access[_-]?token|auth[_-]?token|secret[_-]?key|key)\s*=\s*[""']?)(?!\[REDACTED\])([^\s""'&,;}{)\]]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
-        private static partial Regex QueryOrParamSecretRegex();
-
-        [GeneratedRegex(@"(?<![A-Za-z0-9_-])(?:sk-(?:ant-)?[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,})", RegexOptions.CultureInvariant, 500)]
-        private static partial Regex StandaloneKeyRegex();
-
-        public static string Redact(string text)
-        {
-            var result = HeaderSecretRegex().Replace(text, "$1[REDACTED]");
-            result = BearerRegex().Replace(result, "Bearer [REDACTED]");
-            result = QueryOrParamSecretRegex().Replace(result, "$1[REDACTED]");
-            result = StandaloneKeyRegex().Replace(result, "[REDACTED]");
-            return result;
         }
     }
 }

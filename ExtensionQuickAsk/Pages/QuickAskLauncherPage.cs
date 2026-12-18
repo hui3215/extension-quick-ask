@@ -1039,7 +1039,8 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                     ollamaCfg.MergeFetchedModels(fetchResult.Models);
                     ollamaCfg.DefaultModel = fetchResult.Models[0].Id;
                     _services.Repository.SaveProviderConfig(ollamaCfg);
-                    _services.SettingsManager.SetDefaultProvider(ollamaCfg.ProviderId);
+                    _services.InvalidateQuickAskMetadataCache();
+                    _services.SettingsManager.SetDefaultProvider(ollamaCfg.ProviderId, ollamaCfg.DisplayName);
                     UpdateAccentFromSelection();
                     RaiseItemsChanged();
 

@@ -642,22 +642,26 @@ public static partial class SecretRedactor
     }
 
     [GeneratedRegex(
-        @"(\b(?:(?:x-)?api[_-]?key|authorization|(?:access[_-]?|refresh[_-]?|id[_-]?|auth[_-]?|session[_-]?)?token|(?:client[_-]?|api[_-]?|app[_-]?)?secret)\b[""']?\s*[:=]\s*[""']?(?>(?:(?:Bearer|Basic)\s+)?))(?!\[REDACTED\])[^\s""'&,;}{)]+",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+        @"((?<![A-Za-z0-9_-])(?:(?:x-(?:goog-)?)?api[_-]?key|authorization|(?:access[_-]?|refresh[_-]?|id[_-]?|auth[_-]?|session[_-]?)?token|(?:client[_-]?|api[_-]?|app[_-]?)?secret(?:[_-]?key)?)(?![A-Za-z0-9_-])[""']?\s*[:=]\s*[""']?(?>(?:(?:Bearer|Basic)\s+[""']?)?))(?!\[REDACTED\])[^\s""'&,;}{)\]]+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        500)]
     private static partial Regex KeyValueSecretRegex();
 
     [GeneratedRegex(
-        @"([?&](?:api[_-]?key|key|token|access_token|secret)=)(?!\[REDACTED\])[^&\s#""']+",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+        @"((?:[?&]|(?<![A-Za-z0-9_-]))(?:(?:x-(?:goog-)?)?api[_-]?key|key|token|access[_-]?token|auth[_-]?token|secret(?:[_-]?key)?)\s*=\s*[""']?)(?!\[REDACTED\])[^\s#""'&,;}{)\]]+",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        500)]
     private static partial Regex QueryKeySecretRegex();
 
     [GeneratedRegex(
-        @"\b(Bearer\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+        @"(?<![A-Za-z0-9_-])(Bearer\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant,
+        500)]
     private static partial Regex BearerTokenRegex();
 
     [GeneratedRegex(
-        @"(?<![A-Za-z0-9_])(?:sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}\b|xox[baprs]-[A-Za-z0-9-]{10,})",
-        RegexOptions.CultureInvariant)]
+        @"(?<![A-Za-z0-9_-])(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}(?![A-Za-z0-9_-])|xox[baprs]-[A-Za-z0-9-]{10,})",
+        RegexOptions.CultureInvariant,
+        500)]
     private static partial Regex KnownPrefixSecretRegex();
 }

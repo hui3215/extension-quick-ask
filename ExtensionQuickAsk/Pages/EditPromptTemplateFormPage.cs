@@ -186,6 +186,7 @@ internal sealed partial class EditPromptTemplateFormPage : ContentPage
             try
             {
                 _services.Repository.SavePromptTemplate(template);
+                _services.InvalidateQuickAskMetadataCache();
             }
             catch (Exception ex)
             {

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Utilities;
 using Xunit;
 
@@ -320,6 +321,39 @@ public sealed class NetworkSafetyHelperTests
         Assert.Equal(redacted, SecretRedactor.Redact(redacted));
         Assert.Equal(string.Empty, SecretRedactor.Redact(null));
         Assert.Equal(string.Empty, SecretRedactor.Redact(string.Empty));
+    }
+
+    [Fact]
+    public void UnifiedSeam_ProxyAndSecretRedactor_HandleGoogleHeadersChineseAdjacencyAndBenignTerms()
+    {
+        // Unified loopback bypass proxy between AiProviderBase and NetworkSafetyHelper
+        var proxy = AiProviderBase.CreateLoopbackBypassProxy(new Uri("http://127.0.0.1:7890"));
+        Assert.IsType<LocalBypassWebProxy>(proxy);
+        Assert.True(AiProviderBase.IsLoopbackUri(new Uri("http://[::ffff:127.0.0.1]:11434/v1")));
+        Assert.False(AiProviderBase.IsLoopbackUri(new Uri("https://api.openai.com/v1")));
+
+        // Unified SecretRedactor handles x-goog-api-key, Chinese adjacent without spaces, standalone key=,
+        // and preserves benign words like max_tokens, prompt_tokens, task-..., primary_key, and short "Bearer token"
+        Assert.Equal("您的密钥[REDACTED]无效", SecretRedactor.Redact("您的密钥sk-proj-ChineseAdjacent123456无效"));
+        Assert.Equal("您的密钥[REDACTED]无效", AiProviderBase.SanitizeErrorText("您的密钥sk-proj-ChineseAdjacent123456无效"));
+        Assert.Equal("令牌Bearer [REDACTED]失效", SecretRedactor.Redact("令牌Bearer abcdef1234567890失效"));
+
+        const string mixed =
+            "请求头x-goog-api-key: GemHeaderSecret98765; " +
+            "params key=StandaloneKey777 secret_key=SecKey888; " +
+            "benign max_tokens: 4096 prompt_tokens=128 task-12345678901234 primary_key=42 Bearer token";
+        var redacted = SecretRedactor.Redact(mixed);
+
+        Assert.DoesNotContain("GemHeaderSecret98765", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("StandaloneKey777", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("SecKey888", redacted, StringComparison.Ordinal);
+        Assert.DoesNotContain("[REDACTED]]", redacted, StringComparison.Ordinal);
+        Assert.Contains("max_tokens: 4096", redacted, StringComparison.Ordinal);
+        Assert.Contains("prompt_tokens=128", redacted, StringComparison.Ordinal);
+        Assert.Contains("task-12345678901234", redacted, StringComparison.Ordinal);
+        Assert.Contains("primary_key=42", redacted, StringComparison.Ordinal);
+        Assert.Contains("Bearer token", redacted, StringComparison.Ordinal);
+        Assert.Equal(redacted, SecretRedactor.Redact(redacted));
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

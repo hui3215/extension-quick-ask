@@ -90,6 +90,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                     PrimaryCommand = new AnonymousCommand(() =>
                     {
                         _services.Repository.DeleteCustomProvider(_providerId);
+                        _services.InvalidateQuickAskMetadataCache();
                         _onSaved?.Invoke();
                     })
                     {
@@ -359,6 +360,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 existing.EncryptedApiKey = null;
                 existing.ApiKeyHint = null;
                 _services.Repository.SaveProviderConfig(existing);
+                _services.InvalidateQuickAskMetadataCache();
                 _onRebuildForm("> [已清除] 本地保存的加密 API Key 已移除。");
                 return CommandResult.ShowToast(new ToastArgs
                 {
@@ -378,6 +380,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 }
 
                 _services.Repository.SaveProviderConfig(updated);
+                _services.InvalidateQuickAskMetadataCache();
                 _onRebuildForm("> [已保存] 配置已安全保存（API Key 已通过 DPAPI 加密持久化）。");
                 return CommandResult.ShowToast(new ToastArgs
                 {

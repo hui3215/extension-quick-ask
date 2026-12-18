@@ -173,7 +173,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 },
                 new CommandContextItem(new AnonymousCommand(() =>
                 {
-                    _services.SettingsManager.SetDefaultProvider(capturedProviderId);
+                    _services.SettingsManager.SetDefaultProvider(capturedProviderId, capturedDisplayName);
                     RaiseItemsChanged();
                 })
                 {
@@ -212,6 +212,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                         PrimaryCommand = new AnonymousCommand(() =>
                         {
                             _services.Repository.DeleteCustomProvider(capturedProviderId);
+                            _services.InvalidateQuickAskMetadataCache();
                             RaiseItemsChanged();
                         })
                         {
@@ -481,6 +482,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                     var latest = _services.Repository.GetProviderConfig(providerId);
                     latest.MergeFetchedModels(result.Models);
                     _services.Repository.SaveProviderConfig(latest);
+                    _services.InvalidateQuickAskMetadataCache();
                     RaiseItemsChanged();
                 }
 

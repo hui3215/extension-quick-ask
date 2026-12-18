@@ -53,6 +53,7 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
                     new CommandContextItem(new AnonymousCommand(() =>
                     {
                         _services.Repository.ResetBuiltInPromptTemplates();
+                        _services.InvalidateQuickAskMetadataCache();
                         RaiseItemsChanged();
                     })
                     {
@@ -122,6 +123,7 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
                         PrimaryCommand = new AnonymousCommand(() =>
                         {
                             _services.Repository.DeletePromptTemplate(captured.Id);
+                            _services.InvalidateQuickAskMetadataCache();
                             RaiseItemsChanged();
                         })
                         {

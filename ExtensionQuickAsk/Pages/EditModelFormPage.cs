@@ -347,6 +347,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                     cfg.Models = models;
                     cfg.SyncPresetsFromModels();
                     _services.Repository.SaveProviderConfig(cfg);
+                    _services.InvalidateQuickAskMetadataCache();
                 }
 
                 _onModelUpdated(_originalModelId);
@@ -483,6 +484,7 @@ internal sealed partial class EditModelFormPage : ContentPage
             cfg.Models = modelsList;
             cfg.SyncPresetsFromModels();
             _services.Repository.SaveProviderConfig(cfg);
+            _services.InvalidateQuickAskMetadataCache();
 
             var resolvedAfter = _services.ModelCatalog.ResolveModel(cfg, modelId, _services.SettingsManager.GetSnapshot());
             _onModelUpdated(modelId);

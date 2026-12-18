@@ -198,9 +198,19 @@ internal static partial class ImageActionService
 
     public static ICommandResult RetryRemoteImage(AppServices services, string? cleanRemoteUrl)
     {
-        if (string.IsNullOrWhiteSpace(cleanRemoteUrl) || !services.RemoteImageCache.Retry(cleanRemoteUrl))
+        if (string.IsNullOrWhiteSpace(cleanRemoteUrl))
         {
             return ShowErrorToast("无法重试：缺少有效的远程图片链接");
+        }
+
+        if (!services.SettingsManager.GetSnapshot().AllowRemoteImageLoading)
+        {
+            return ShowErrorToast("已在设置中关闭远程图片加载，请先开启后再试");
+        }
+
+        if (!services.RemoteImageCache.Retry(cleanRemoteUrl))
+        {
+            return ShowErrorToast("无法重试：图片链接无效或被安全策略拦截");
         }
 
         return CommandResult.ShowToast(new ToastArgs

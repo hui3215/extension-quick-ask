@@ -715,6 +715,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
 
     private void NotifyChanged()
     {
+        _services.InvalidateQuickAskMetadataCache();
         RaiseItemsChanged();
         _onChanged?.Invoke();
     }

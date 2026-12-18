@@ -8,6 +8,7 @@ using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Core.Storage;
+using ExtensionQuickAsk.Core.Utilities;
 using ExtensionQuickAsk.Services;
 using ExtensionQuickAsk.Settings;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -62,7 +63,8 @@ internal sealed partial class AppServices : IDisposable
         RemoteImageCache = new RemoteImageCacheService(
             Path.Combine(basePath, "ImageCache"),
             isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme,
-            proxyUrlProvider: () => SettingsManager.GetSnapshot().HttpProxy);
+            proxyUrlProvider: () => SettingsManager.GetSnapshot().HttpProxy,
+            isRemoteLoadingEnabled: () => SettingsManager.GetSnapshot().AllowRemoteImageLoading);
         AttachmentStorage = new AttachmentStorageService(Path.Combine(basePath, "Attachments"));
 
         TaskManager = new ChatTaskManager(
@@ -160,7 +162,7 @@ internal sealed partial class AppServices : IDisposable
         };
         if (!string.IsNullOrWhiteSpace(proxyUrl) && Uri.TryCreate(proxyUrl, UriKind.Absolute, out var proxyUri))
         {
-            handler.Proxy = new LoopbackBypassWebProxy(proxyUri);
+            handler.Proxy = new LocalBypassWebProxy(proxyUri);
             handler.UseProxy = true;
         }
 
@@ -168,45 +170,5 @@ internal sealed partial class AppServices : IDisposable
         {
             Timeout = System.Threading.Timeout.InfiniteTimeSpan,
         };
-    }
-
-    private sealed class LoopbackBypassWebProxy(Uri proxyUri) : IWebProxy
-    {
-        private readonly WebProxy _inner = new(proxyUri, BypassOnLocal: true);
-
-        public ICredentials? Credentials
-        {
-            get => _inner.Credentials;
-            set => _inner.Credentials = value;
-        }
-
-        public Uri? GetProxy(Uri destination) =>
-            IsBypassed(destination) ? destination : _inner.GetProxy(destination);
-
-        public bool IsBypassed(Uri host)
-        {
-            if (host is null || host.IsLoopback)
-            {
-                return true;
-            }
-
-            var hostName = host.IdnHost;
-            if (string.Equals(hostName, "localhost", StringComparison.OrdinalIgnoreCase) ||
-                hostName.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            if (IPAddress.TryParse(hostName, out var ip) &&
-                (IPAddress.IsLoopback(ip) ||
-                 ip.Equals(IPAddress.Any) ||
-                 ip.Equals(IPAddress.IPv6Any) ||
-                 (ip.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(ip.MapToIPv4()))))
-            {
-                return true;
-            }
-
-            return _inner.IsBypassed(host);
-        }
     }
 }

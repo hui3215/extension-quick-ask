@@ -119,7 +119,8 @@ internal sealed partial class SwitchModelPage : ListPage
                         var latestCfg = _services.Repository.GetProviderConfig(capturedProviderId);
                         latestCfg.DefaultModel = capturedModel;
                         _services.Repository.SaveProviderConfig(latestCfg);
-                        _services.SettingsManager.SetDefaultProvider(capturedProviderId);
+                        _services.InvalidateQuickAskMetadataCache();
+                        _services.SettingsManager.SetDefaultProvider(capturedProviderId, capturedDisplay);
                     }
 
                     _onSwitched?.Invoke();

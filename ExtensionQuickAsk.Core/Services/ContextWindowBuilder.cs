@@ -1,3 +1,4 @@
+using System.Text.Json;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 
@@ -34,6 +35,10 @@ public sealed record ContextWindowBuildResult(
 
 public static class ContextWindowBuilder
 {
+    public const int DefaultMaxImageHistoryTurns = 2;
+
+    public const string OmittedImagePlaceholder = "[历史图片已省略以节省上下文]";
+
     public static ContextWindowBuildResult BuildRequest(
         ChatSession session,
         IReadOnlyList<ChatMessage> eligibleMessages,
@@ -44,7 +49,8 @@ public static class ContextWindowBuilder
         int modelContextWindowTokens = 128_000,
         string? injectedMemoryBlock = null,
         int injectedMemoryCount = 0,
-        ResolvedModelConfig? resolvedModel = null)
+        ResolvedModelConfig? resolvedModel = null,
+        int maxImageHistoryTurns = DefaultMaxImageHistoryTurns)
     {
         var effectiveContextWindow = resolvedModel?.ContextWindowTokens.Value is > 0
             ? resolvedModel.ContextWindowTokens.Value
@@ -62,7 +68,7 @@ public static class ContextWindowBuilder
         var memoryChars = cleanMemoryBlock?.Length ?? 0;
 
         var summaryBlocks = new List<string>();
-        var rawEntries = new List<(AiChatMessage Message, int TurnIndex, int Chars)>();
+        var candidates = new List<ChatMessage>();
         var lastInputTokens = 0;
         var lastOutputTokens = 0;
         var lastCachedTokens = 0;
@@ -106,55 +112,108 @@ public static class ContextWindowBuilder
                 lastOutputTokens = msg.OutputTokens;
             }
 
-            IReadOnlyList<ChatAttachment>? restoredAttachments = null;
-            if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.Ordinal) &&
-                !string.IsNullOrWhiteSpace(msg.AttachmentsJson) &&
-                attachmentLoader is not null)
-            {
-                var loaded = attachmentLoader(msg.AttachmentsJson);
-                if (loaded.Count > 0)
-                {
-                    restoredAttachments = loaded;
-                }
-            }
-
-            rawEntries.Add((new AiChatMessage(msg.Role, msg.Content, restoredAttachments), msg.TurnIndex, msg.Content.Length));
+            candidates.Add(msg);
         }
 
-        if (latestUserAttachments is { Count: > 0 })
+        var lastUserIdx = -1;
+        for (var i = candidates.Count - 1; i >= 0; i--)
         {
-            for (var i = rawEntries.Count - 1; i >= 0; i--)
+            if (string.Equals(candidates[i].Role, ChatMessageRole.User, StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(rawEntries[i].Message.Role, ChatMessageRole.User, StringComparison.OrdinalIgnoreCase))
-                {
-                    var updatedMsg = rawEntries[i].Message with { Attachments = latestUserAttachments };
-                    rawEntries[i] = (updatedMsg, rawEntries[i].TurnIndex, rawEntries[i].Chars);
-                    break;
-                }
+                lastUserIdx = i;
+                break;
             }
         }
+
+        // Retain raw image attachments only for the most recent N image-bearing user messages;
+        // degrade older image-bearing turns to a lightweight text placeholder without reading their image bytes.
+        var maxImagesToRetain = Math.Max(0, maxImageHistoryTurns);
+        var retainedImageMessages = 0;
+        var rawEntries = new (AiChatMessage Message, int TurnIndex, int Chars, int ImageTokens)[candidates.Count];
+
+        for (var i = candidates.Count - 1; i >= 0; i--)
+        {
+            var msg = candidates[i];
+            var content = msg.Content;
+            IReadOnlyList<ChatAttachment>? effectiveAttachments = null;
+
+            if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.OrdinalIgnoreCase))
+            {
+                var hasLiveAttachments = i == lastUserIdx && latestUserAttachments is { Count: > 0 };
+                if (hasLiveAttachments)
+                {
+                    var hasLiveImages = latestUserAttachments!.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data));
+                    if (hasLiveImages)
+                    {
+                        if (retainedImageMessages < maxImagesToRetain)
+                        {
+                            effectiveAttachments = latestUserAttachments;
+                            retainedImageMessages++;
+                        }
+                        else
+                        {
+                            var nonImage = latestUserAttachments!.Where(a => !a.IsImage).ToList();
+                            effectiveAttachments = nonImage.Count > 0 ? nonImage : null;
+                            content = AppendOmittedImagePlaceholder(content);
+                        }
+                    }
+                    else
+                    {
+                        effectiveAttachments = latestUserAttachments;
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(msg.AttachmentsJson))
+                {
+                    if (retainedImageMessages < maxImagesToRetain && attachmentLoader is not null)
+                    {
+                        var loaded = attachmentLoader(msg.AttachmentsJson);
+                        if (loaded.Count > 0)
+                        {
+                            var hasLoadedImages = loaded.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data));
+                            effectiveAttachments = loaded;
+                            if (hasLoadedImages)
+                            {
+                                retainedImageMessages++;
+                            }
+                        }
+                    }
+                    else if (HasPersistedImageMetadata(msg.AttachmentsJson) &&
+                             (attachmentLoader is not null || retainedImageMessages >= maxImagesToRetain))
+                    {
+                        content = AppendOmittedImagePlaceholder(content);
+                    }
+                }
+            }
+
+            var imageTokens = EstimateAttachmentsTokens(effectiveAttachments);
+            rawEntries[i] = (new AiChatMessage(msg.Role, content, effectiveAttachments), msg.TurnIndex, content.Length, imageTokens);
+        }
+
+        var rawEntryList = new List<(AiChatMessage Message, int TurnIndex, int Chars, int ImageTokens)>(rawEntries);
 
         var mergedSystemPrompt = MergeSystemPromptWithMemoryAndSummaries(baseSystemPrompt, cleanMemoryBlock, summaryBlocks);
         var systemChars = mergedSystemPrompt?.Length ?? 0;
 
-        // Truncate oldest conversation messages when estimated input exceeds effective context window minus minimum output reserve.
+        // Truncate oldest conversation messages when estimated input (text + images) exceeds budget.
         var minOutputReserve = Math.Min(desiredMaxOutput, Math.Max(1024, effectiveContextWindow / 5));
         var inputTokenBudget = Math.Max(1024, effectiveContextWindow - minOutputReserve);
 
         var truncatedCount = 0;
-        var keptEntries = TruncateEntriesToTokenBudget(rawEntries, systemChars, inputTokenBudget, out truncatedCount);
+        var keptEntries = TruncateEntriesToTokenBudget(rawEntryList, systemChars, inputTokenBudget, out truncatedCount);
 
         var filtered = new List<AiChatMessage>(keptEntries.Count);
         var turnSet = new HashSet<int>();
         var totalChars = systemChars;
+        var totalImageTokens = 0;
         foreach (var entry in keptEntries)
         {
             filtered.Add(entry.Message);
             turnSet.Add(entry.TurnIndex);
             totalChars += entry.Chars;
+            totalImageTokens += entry.ImageTokens;
         }
 
-        var estimatedInputTokens = EstimateTokens(totalChars);
+        var estimatedInputTokens = EstimateTokens(totalChars) + totalImageTokens;
         var effectiveMaxOutputTokens = ModelCatalogService.Default.ClampMaxOutputTokens(
             desiredMaxOutput,
             estimatedInputTokens,
@@ -207,7 +266,8 @@ public static class ContextWindowBuilder
         int modelContextWindowTokens = 128_000,
         string? injectedMemoryBlock = null,
         int injectedMemoryCount = 0,
-        ResolvedModelConfig? resolvedModel = null)
+        ResolvedModelConfig? resolvedModel = null,
+        int maxImageHistoryTurns = DefaultMaxImageHistoryTurns)
     {
         var baseResult = BuildRequest(
             session,
@@ -218,7 +278,8 @@ public static class ContextWindowBuilder
             modelContextWindowTokens: modelContextWindowTokens,
             injectedMemoryBlock: injectedMemoryBlock,
             injectedMemoryCount: injectedMemoryCount,
-            resolvedModel: resolvedModel);
+            resolvedModel: resolvedModel,
+            maxImageHistoryTurns: maxImageHistoryTurns);
         var messages = new List<AiChatMessage>(baseResult.Request.Messages);
 
         var partial = pausedAssistantMessage.Content?.TrimEnd() ?? string.Empty;
@@ -243,14 +304,15 @@ public static class ContextWindowBuilder
         var extraTruncated = 0;
         var protectedTailCount = string.IsNullOrEmpty(partial) ? 1 : 2;
         while (messages.Count > protectedTailCount &&
-               EstimateTokens(systemChars + messages.Sum(m => m.Content.Length)) > inputBudget)
+               EstimateTokens(systemChars + messages.Sum(m => m.Content.Length)) + messages.Sum(m => EstimateAttachmentsTokens(m.Attachments)) > inputBudget)
         {
             messages.RemoveAt(0);
             extraTruncated++;
         }
 
         var totalChars = systemChars + messages.Sum(m => m.Content.Length);
-        var estimatedInput = EstimateTokens(totalChars);
+        var totalImageTokens = messages.Sum(m => EstimateAttachmentsTokens(m.Attachments));
+        var estimatedInput = EstimateTokens(totalChars) + totalImageTokens;
         var clampedMaxOutput = ModelCatalogService.Default.ClampMaxOutputTokens(desiredMaxOutput, estimatedInput, effectiveContextWindow);
 
         var request = baseResult.Request with
@@ -276,7 +338,8 @@ public static class ContextWindowBuilder
         GlobalChatSettings globalSettings,
         int modelContextWindowTokens = 128_000,
         string? injectedMemoryBlock = null,
-        int injectedMemoryCount = 0)
+        int injectedMemoryCount = 0,
+        int maxImageHistoryTurns = DefaultMaxImageHistoryTurns)
     {
         var systemPrompt = !string.IsNullOrWhiteSpace(session.SystemPrompt)
             ? session.SystemPrompt.Trim()
@@ -289,6 +352,7 @@ public static class ContextWindowBuilder
         var lastInputTokens = 0;
         var lastOutputTokens = 0;
         var lastCachedTokens = 0;
+        var activeMessages = new List<ChatMessage>();
 
         foreach (var msg in eligibleMessages)
         {
@@ -319,9 +383,39 @@ public static class ContextWindowBuilder
                 lastOutputTokens = msg.OutputTokens;
             }
 
+            activeMessages.Add(msg);
             totalChars += msg.Content.Length;
             turnSet.Add(msg.TurnIndex);
             msgCount++;
+        }
+
+        var maxImagesToRetain = Math.Max(0, maxImageHistoryTurns);
+        var retainedImageMessages = 0;
+        var totalImageTokens = 0;
+        for (var i = activeMessages.Count - 1; i >= 0; i--)
+        {
+            var msg = activeMessages[i];
+            if (!string.Equals(msg.Role, ChatMessageRole.User, StringComparison.OrdinalIgnoreCase) ||
+                string.IsNullOrWhiteSpace(msg.AttachmentsJson))
+            {
+                continue;
+            }
+
+            var persistedTokens = EstimatePersistedImagesTokens(msg.AttachmentsJson);
+            if (persistedTokens <= 0)
+            {
+                continue;
+            }
+
+            if (retainedImageMessages < maxImagesToRetain)
+            {
+                totalImageTokens += persistedTokens;
+                retainedImageMessages++;
+            }
+            else if (!msg.Content.Contains(OmittedImagePlaceholder, StringComparison.Ordinal))
+            {
+                totalChars += OmittedImagePlaceholder.Length + 2;
+            }
         }
 
         return new ContextWindowStats(
@@ -329,7 +423,7 @@ public static class ContextWindowBuilder
             MaxTurns: Math.Clamp(globalSettings.MaxContextTurns, 1, 100),
             ActiveMessages: msgCount,
             EstimatedChars: totalChars,
-            EstimatedTokens: EstimateTokens(totalChars),
+            EstimatedTokens: EstimateTokens(totalChars) + totalImageTokens,
             RealLastInputTokens: lastInputTokens,
             RealLastOutputTokens: lastOutputTokens,
             CachedTokens: lastCachedTokens,
@@ -341,8 +435,161 @@ public static class ContextWindowBuilder
     public static int EstimateTokens(int charCount) =>
         charCount <= 0 ? 0 : Math.Max(1, (int)Math.Ceiling(charCount * 0.55));
 
-    private static List<(AiChatMessage Message, int TurnIndex, int Chars)> TruncateEntriesToTokenBudget(
-        List<(AiChatMessage Message, int TurnIndex, int Chars)> entries,
+    public static int EstimateImageTokens(ChatAttachment? attachment)
+    {
+        if (attachment is null || !attachment.IsImage)
+        {
+            return 0;
+        }
+
+        var sizeBytes = attachment.SizeBytes > 0
+            ? attachment.SizeBytes
+            : (!string.IsNullOrEmpty(attachment.Base64Data) ? (long)attachment.Base64Data.Length * 3 / 4 : 0);
+
+        return EstimateImageTokensByByteSize(sizeBytes);
+    }
+
+    public static int EstimateAttachmentsTokens(IReadOnlyList<ChatAttachment>? attachments)
+    {
+        if (attachments is null || attachments.Count == 0)
+        {
+            return 0;
+        }
+
+        var total = 0;
+        for (var i = 0; i < attachments.Count; i++)
+        {
+            total += EstimateImageTokens(attachments[i]);
+        }
+
+        return total;
+    }
+
+    private static int EstimateImageTokensByByteSize(long sizeBytes)
+    {
+        if (sizeBytes <= 0)
+        {
+            return 0;
+        }
+
+        return sizeBytes switch
+        {
+            <= 100 * 1024 => 1000,
+            <= 500 * 1024 => 1200,
+            <= 2 * 1024 * 1024 => 1400,
+            _ => 1600,
+        };
+    }
+
+    private static string AppendOmittedImagePlaceholder(string content)
+    {
+        if (content.Contains(OmittedImagePlaceholder, StringComparison.Ordinal))
+        {
+            return content;
+        }
+
+        return string.IsNullOrWhiteSpace(content)
+            ? OmittedImagePlaceholder
+            : $"{content.TrimEnd()}\n\n{OmittedImagePlaceholder}";
+    }
+
+    private static bool HasPersistedImageMetadata(string? attachmentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(attachmentsJson))
+        {
+            return false;
+        }
+
+        var trimmed = attachmentsJson.Trim();
+        if (trimmed[0] != '[')
+        {
+            // Non-JSON opaque attachment token (e.g., unit-test stub key)
+            return true;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return false;
+            }
+
+            foreach (var elem in doc.RootElement.EnumerateArray())
+            {
+                if (elem.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                if (!elem.TryGetProperty("isImage", out var isImgProp) ||
+                    isImgProp.ValueKind != JsonValueKind.False)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static int EstimatePersistedImagesTokens(string? attachmentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(attachmentsJson))
+        {
+            return 0;
+        }
+
+        var trimmed = attachmentsJson.Trim();
+        if (trimmed[0] != '[')
+        {
+            return 1000;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(trimmed);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array)
+            {
+                return 0;
+            }
+
+            var total = 0;
+            foreach (var elem in doc.RootElement.EnumerateArray())
+            {
+                if (elem.ValueKind != JsonValueKind.Object)
+                {
+                    continue;
+                }
+
+                if (elem.TryGetProperty("isImage", out var isImgProp) && isImgProp.ValueKind == JsonValueKind.False)
+                {
+                    continue;
+                }
+
+                long sizeBytes = 0;
+                if (elem.TryGetProperty("sizeBytes", out var sizeProp) && sizeProp.TryGetInt64(out var parsedSize) && parsedSize > 0)
+                {
+                    sizeBytes = parsedSize;
+                }
+
+                total += sizeBytes > 0 ? EstimateImageTokensByByteSize(sizeBytes) : 1000;
+            }
+
+            return total;
+        }
+        catch (JsonException)
+        {
+            return 0;
+        }
+    }
+
+    private static List<(AiChatMessage Message, int TurnIndex, int Chars, int ImageTokens)> TruncateEntriesToTokenBudget(
+        List<(AiChatMessage Message, int TurnIndex, int Chars, int ImageTokens)> entries,
         int systemChars,
         int inputTokenBudget,
         out int truncatedCount)
@@ -354,12 +601,14 @@ public static class ContextWindowBuilder
         }
 
         var totalMessageChars = 0;
+        var totalImageTokens = 0;
         for (var i = 0; i < entries.Count; i++)
         {
             totalMessageChars += entries[i].Chars;
+            totalImageTokens += entries[i].ImageTokens;
         }
 
-        if (EstimateTokens(systemChars + totalMessageChars) <= inputTokenBudget)
+        if (EstimateTokens(systemChars + totalMessageChars) + totalImageTokens <= inputTokenBudget)
         {
             return entries;
         }
@@ -367,9 +616,12 @@ public static class ContextWindowBuilder
         // Drop oldest messages from the front while always preserving at least the latest user message (last entry).
         var startIdx = 0;
         var remainingChars = totalMessageChars;
-        while (startIdx < entries.Count - 1 && EstimateTokens(systemChars + remainingChars) > inputTokenBudget)
+        var remainingImageTokens = totalImageTokens;
+        while (startIdx < entries.Count - 1 &&
+               EstimateTokens(systemChars + remainingChars) + remainingImageTokens > inputTokenBudget)
         {
             remainingChars -= entries[startIdx].Chars;
+            remainingImageTokens -= entries[startIdx].ImageTokens;
             startIdx++;
             truncatedCount++;
         }

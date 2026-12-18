@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -29,53 +30,84 @@ public sealed class GeminiProvider : AiProviderBase
         var endpoint = ResolveStreamEndpoint(config.BaseUrl, request.Model);
         var allowTools = request.Tools is { Count: > 0 };
         var jsonPayload = BuildGeminiPayload(request, includeTools: allowTools);
+        var connectTimeout = ResolveConnectTimeout(globalSettings);
+        var streamIdleTimeout = ResolveStreamIdleTimeout(globalSettings);
+        var connectDisplaySeconds = ResolveDisplayTimeoutSeconds(connectTimeout, globalSettings.TimeoutSeconds);
+        var connectStopwatch = Stopwatch.StartNew();
+
         var client = CreateHttpClient(globalSettings, out var shouldDispose);
         try
         {
-            using var timeoutCts = CreateTimeoutTokenSource(globalSettings, cancellationToken);
             HttpResponseMessage response;
-            try
+            Stream? responseStream = null;
+            string? nonStreamingJsonBody = null;
+
+            using (var connectCts = CreatePhaseTimeoutTokenSource(connectTimeout, cancellationToken))
             {
-                response = await SendGeminiPostAsync(client, endpoint, jsonPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
-                if (allowTools && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                try
                 {
-                    var errBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-                    if (OpenAiCompatibleProvider.IsUnsupportedToolsError(errBody))
+                    response = await SendGeminiPostAsync(client, endpoint, jsonPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                    if (allowTools && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
                     {
-                        response.Dispose();
-                        allowTools = false;
-                        var fallbackPayload = BuildGeminiPayload(request, includeTools: false);
-                        response = await SendGeminiPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+                        var errBody = await response.Content.ReadAsStringAsync(connectCts.Token).ConfigureAwait(false);
+                        if (OpenAiCompatibleProvider.IsUnsupportedToolsError(errBody))
+                        {
+                            response.Dispose();
+                            allowTools = false;
+                            var fallbackPayload = BuildGeminiPayload(request, includeTools: false);
+                            response = await SendGeminiPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            var detail = ExtractServerErrorMessage(errBody);
+                            var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
+                            response.Dispose();
+                            throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (AiProviderException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new AiProviderException(FormatNetworkError(ex, connectDisplaySeconds), innerException: ex);
+                }
+
+                try
+                {
+                    await EnsureSuccessStatusCodeAsync(response, config.DisplayName, request.Model, connectCts.Token).ConfigureAwait(false);
+
+                    var mediaType = response.Content.Headers.ContentType?.MediaType;
+                    if (!string.IsNullOrWhiteSpace(mediaType) &&
+                        mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
+                        !mediaType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+                    {
+                        nonStreamingJsonBody = await ReadResponseStringWithTimeoutAsync(response.Content, connectTimeout, connectCts.Token, cancellationToken).ConfigureAwait(false);
                     }
                     else
                     {
-                        var detail = ExtractServerErrorMessage(errBody);
-                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
-                        response.Dispose();
-                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                        responseStream = await ReadResponseStreamWithTimeoutAsync(response.Content, connectTimeout, connectCts.Token, cancellationToken).ConfigureAwait(false);
                     }
                 }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                throw new AiProviderException(FormatNetworkError(ex, globalSettings.TimeoutSeconds), innerException: ex);
+                catch
+                {
+                    response.Dispose();
+                    throw;
+                }
             }
 
             using (response)
             {
-                await EnsureSuccessStatusCodeAsync(response, config.DisplayName, request.Model, timeoutCts.Token).ConfigureAwait(false);
-
-                var mediaType = response.Content.Headers.ContentType?.MediaType;
-                if (!string.IsNullOrWhiteSpace(mediaType) &&
-                    mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
-                    !mediaType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+                var parseState = new GeminiStreamParseState();
+                if (nonStreamingJsonBody is not null)
                 {
-                    var jsonBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-                    foreach (var chunk in ParseGeminiEvent(jsonBody))
+                    foreach (var chunk in ParseGeminiEvent(nonStreamingJsonBody, parseState))
                     {
                         yield return chunk;
                     }
@@ -83,8 +115,14 @@ public sealed class GeminiProvider : AiProviderBase
                     yield break;
                 }
 
-                await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
-                await foreach (var sse in SseStreamReader.ReadEventsAsync(stream, timeoutCts.Token).ConfigureAwait(false))
+                var remainingFirstChunkTimeout = ComputeRemainingFirstChunkTimeout(connectTimeout, connectStopwatch.Elapsed);
+                await using var stream = responseStream!;
+                await foreach (var sse in ReadSseEventsWithIdleTimeoutAsync(
+                    stream,
+                    remainingFirstChunkTimeout,
+                    streamIdleTimeout,
+                    connectTimeout,
+                    cancellationToken).ConfigureAwait(false))
                 {
                     var data = sse.Data.Trim();
                     if (string.IsNullOrEmpty(data) || string.Equals(data, "[DONE]", StringComparison.Ordinal))
@@ -92,7 +130,7 @@ public sealed class GeminiProvider : AiProviderBase
                         continue;
                     }
 
-                    foreach (var chunk in ParseGeminiEvent(data))
+                    foreach (var chunk in ParseGeminiEvent(data, parseState))
                     {
                         yield return chunk;
                     }
@@ -259,6 +297,9 @@ public sealed class GeminiProvider : AiProviderBase
         var hasToolMessages = request.Messages.Any(m =>
             m.ToolCalls is { Count: > 0 } ||
             string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
+        var hasThoughtSignatures = request.Messages.Any(m =>
+            !string.IsNullOrWhiteSpace(m.ThoughtSignature) ||
+            (m.ToolCalls is { Count: > 0 } && m.ToolCalls.Any(tc => !string.IsNullOrWhiteSpace(tc.ThoughtSignature))));
 
         var thinkingCfg = BuildGeminiThinkingConfig(request);
         double? effectiveTemp = request.SupportsTemperature && request.Temperature.HasValue
@@ -266,7 +307,7 @@ public sealed class GeminiProvider : AiProviderBase
             : null;
         int? effectiveMaxOut = request.MaxOutputTokens is > 0 ? request.MaxOutputTokens : null;
 
-        if (!hasImages && !hasTools && !hasToolMessages)
+        if (!hasImages && !hasTools && !hasToolMessages && !hasThoughtSignatures)
         {
             var contents = new List<GeminiContentDto>();
             foreach (var msg in request.Messages)
@@ -413,7 +454,15 @@ public sealed class GeminiProvider : AiProviderBase
 
             if (!string.IsNullOrWhiteSpace(msg.Content) || msg.ToolCalls is not { Count: > 0 })
             {
-                msgParts.Add((JsonNode)new JsonObject { ["text"] = msg.Content });
+                var textPart = new JsonObject { ["text"] = msg.Content };
+                if (role == "model" &&
+                    msg.ToolCalls is not { Count: > 0 } &&
+                    !string.IsNullOrWhiteSpace(msg.ThoughtSignature))
+                {
+                    textPart["thoughtSignature"] = msg.ThoughtSignature;
+                }
+
+                msgParts.Add((JsonNode)textPart);
             }
 
             if (role == "model" && msg.ToolCalls is { Count: > 0 })
@@ -430,14 +479,20 @@ public sealed class GeminiProvider : AiProviderBase
                         argsNode = new JsonObject();
                     }
 
-                    msgParts.Add((JsonNode)new JsonObject
+                    var fcPart = new JsonObject
                     {
                         ["functionCall"] = new JsonObject
                         {
                             ["name"] = tc.Name,
                             ["args"] = argsNode,
                         },
-                    });
+                    };
+                    if (!string.IsNullOrWhiteSpace(tc.ThoughtSignature))
+                    {
+                        fcPart["thoughtSignature"] = tc.ThoughtSignature;
+                    }
+
+                    msgParts.Add((JsonNode)fcPart);
                 }
             }
 
@@ -572,7 +627,7 @@ public sealed class GeminiProvider : AiProviderBase
         };
     }
 
-    private static IEnumerable<AiStreamChunk> ParseGeminiEvent(string json)
+    private static IEnumerable<AiStreamChunk> ParseGeminiEvent(string json, GeminiStreamParseState parseState)
     {
         JsonDocument doc;
         try
@@ -595,12 +650,39 @@ public sealed class GeminiProvider : AiProviderBase
 
             if (root.TryGetProperty("usageMetadata", out var usageMeta) && usageMeta.ValueKind == JsonValueKind.Object)
             {
-                var inTok = usageMeta.TryGetProperty("promptTokenCount", out var p) && p.TryGetInt32(out var pv) && pv > 0 ? pv : 0;
-                var outTok = usageMeta.TryGetProperty("candidatesTokenCount", out var c) && c.TryGetInt32(out var cv) && cv > 0 ? cv : 0;
-                var cacheTok = usageMeta.TryGetProperty("cachedContentTokenCount", out var cc) && cc.TryGetInt32(out var ccv) && ccv > 0 ? ccv : 0;
-                if (inTok > 0 || outTok > 0)
+                var inTok = ReadPositiveInt(usageMeta, "promptTokenCount");
+                var candidatesTok = ReadPositiveInt(usageMeta, "candidatesTokenCount");
+                var thoughtsTok = ReadPositiveInt(usageMeta, "thoughtsTokenCount");
+                var totalTok = ReadPositiveInt(usageMeta, "totalTokenCount");
+                var cacheTok = ReadPositiveInt(usageMeta, "cachedContentTokenCount");
+
+                var outTok = candidatesTok;
+                if (thoughtsTok > 0)
                 {
-                    yield return new AiStreamChunk(AiChunkKind.Usage, string.Empty, inTok, outTok, cacheTok);
+                    // Official Gemini usageMetadata semantics: candidatesTokenCount excludes thoughtsTokenCount,
+                    // and totalTokenCount = promptTokenCount + candidatesTokenCount + thoughtsTokenCount (+ toolUsePromptTokenCount).
+                    // Guard against non-standard proxies that already folded thoughtsTokenCount into candidatesTokenCount.
+                    var alreadyFolded =
+                        totalTok > 0 &&
+                        inTok > 0 &&
+                        candidatesTok > 0 &&
+                        inTok + candidatesTok == totalTok &&
+                        inTok + candidatesTok + thoughtsTok > totalTok;
+                    if (!alreadyFolded)
+                    {
+                        outTok = candidatesTok + thoughtsTok;
+                    }
+                }
+
+                if (inTok > 0 || outTok > 0 || cacheTok > 0)
+                {
+                    yield return new AiStreamChunk(
+                        AiChunkKind.Usage,
+                        string.Empty,
+                        inTok,
+                        outTok,
+                        cacheTok,
+                        ThoughtsTokens: thoughtsTok);
                 }
             }
 
@@ -622,6 +704,8 @@ public sealed class GeminiProvider : AiProviderBase
 
             foreach (var part in parts.EnumerateArray())
             {
+                var partSignature = TryReadThoughtSignature(part);
+
                 if (part.TryGetProperty("functionCall", out var fcObj) &&
                     fcObj.ValueKind == JsonValueKind.Object &&
                     fcObj.TryGetProperty("name", out var fcName) &&
@@ -629,6 +713,9 @@ public sealed class GeminiProvider : AiProviderBase
                 {
                     var name = fcName.GetString() ?? string.Empty;
                     var argsJson = fcObj.TryGetProperty("args", out var fcArgs) ? fcArgs.GetRawText() : "{}";
+                    var effectiveSignature = partSignature ?? parseState.PendingThoughtSignature;
+                    parseState.PendingThoughtSignature = null;
+
                     if (!string.IsNullOrWhiteSpace(name))
                     {
                         yield return new AiStreamChunk(
@@ -636,10 +723,16 @@ public sealed class GeminiProvider : AiProviderBase
                             string.Empty,
                             ToolCallId: $"gemini_{Guid.NewGuid():N}",
                             ToolName: name,
-                            ToolArgumentsJson: argsJson);
+                            ToolArgumentsJson: argsJson,
+                            ThoughtSignature: effectiveSignature);
                     }
 
                     continue;
+                }
+
+                if (partSignature is not null)
+                {
+                    parseState.PendingThoughtSignature = partSignature;
                 }
 
                 if (!part.TryGetProperty("text", out var textProp) || textProp.ValueKind != JsonValueKind.String)
@@ -655,8 +748,47 @@ public sealed class GeminiProvider : AiProviderBase
 
                 var isThought = part.TryGetProperty("thought", out var thoughtProp) &&
                                 thoughtProp.ValueKind == JsonValueKind.True;
-                yield return new AiStreamChunk(isThought ? AiChunkKind.Reasoning : AiChunkKind.Content, text);
+                yield return new AiStreamChunk(
+                    isThought ? AiChunkKind.Reasoning : AiChunkKind.Content,
+                    text,
+                    ThoughtSignature: partSignature);
             }
         }
+    }
+
+    private static int ReadPositiveInt(JsonElement obj, string propertyName) =>
+        obj.TryGetProperty(propertyName, out var prop) &&
+        prop.ValueKind == JsonValueKind.Number &&
+        prop.TryGetInt32(out var val) &&
+        val > 0
+            ? val
+            : 0;
+
+    private static string? TryReadThoughtSignature(JsonElement part)
+    {
+        if (part.TryGetProperty("thoughtSignature", out var sigProp) && sigProp.ValueKind == JsonValueKind.String)
+        {
+            var sig = sigProp.GetString();
+            if (!string.IsNullOrWhiteSpace(sig))
+            {
+                return sig;
+            }
+        }
+
+        if (part.TryGetProperty("thought_signature", out var snakeProp) && snakeProp.ValueKind == JsonValueKind.String)
+        {
+            var sig = snakeProp.GetString();
+            if (!string.IsNullOrWhiteSpace(sig))
+            {
+                return sig;
+            }
+        }
+
+        return null;
+    }
+
+    private sealed class GeminiStreamParseState
+    {
+        public string? PendingThoughtSignature { get; set; }
     }
 }

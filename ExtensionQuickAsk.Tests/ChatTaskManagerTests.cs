@@ -394,6 +394,109 @@ public sealed class ChatTaskManagerTests : IDisposable
         Assert.Empty(notifications);
     }
 
+    [Fact]
+    public async Task ContinueGeneration_AllowsResumingMidStreamErrorWithPartialContentOrReasoning_AndRejectsEmptyError()
+    {
+        // 1. Mid-stream error after emitting partial content -> ContinueGeneration must resume cleanly
+        var fakeProvider = new FakeStreamingProvider(
+            [new AiStreamChunk(AiChunkKind.Content, "已输出的前半段答案，")],
+            delayPerChunkMs: 5,
+            errorAfterChunks: new AiProviderException("模拟流式空闲超时"));
+
+        using var manager = CreateManager(fakeProvider, () => true);
+        var session = manager.CreateSession();
+        manager.MarkSessionViewing(session.Id);
+        manager.StartPrompt(session.Id, "写一段完整总结");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+
+        var erroredMsg = _repo.GetLastMessage(session.Id, ChatMessageRole.Assistant)!;
+        Assert.Equal(MessageStatus.Error, erroredMsg.Status);
+        Assert.Equal("已输出的前半段答案，", erroredMsg.Content);
+        Assert.False(string.IsNullOrWhiteSpace(erroredMsg.ErrorMessage));
+
+        fakeProvider.SetNextChunks([new AiStreamChunk(AiChunkKind.Content, "这是续传补全的后半段。")], delayMs: 5);
+        Assert.True(manager.ContinueGeneration(session.Id));
+        await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+
+        var resumedMsg = _repo.GetLastMessage(session.Id, ChatMessageRole.Assistant)!;
+        Assert.Equal(MessageStatus.Complete, resumedMsg.Status);
+        Assert.Null(resumedMsg.ErrorMessage);
+        Assert.Equal("已输出的前半段答案，这是续传补全的后半段。", resumedMsg.Content);
+
+        // 2. Mid-stream error with only partial reasoning content -> ContinueGeneration allowed
+        var s2 = manager.CreateSession();
+        manager.MarkSessionViewing(s2.Id);
+        fakeProvider.SetNextChunksWithTrailingError(
+            [new AiStreamChunk(AiChunkKind.Reasoning, "初步思考链步骤1...")],
+            new AiProviderException("思考阶段断流"),
+            delayMs: 5);
+        manager.StartPrompt(s2.Id, "推导一个结论");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s2.Id), 3000);
+
+        var reasoningErrMsg = _repo.GetLastMessage(s2.Id, ChatMessageRole.Assistant)!;
+        Assert.Equal(MessageStatus.Error, reasoningErrMsg.Status);
+        Assert.Equal(string.Empty, reasoningErrMsg.Content);
+        Assert.Equal("初步思考链步骤1...", reasoningErrMsg.ReasoningContent);
+
+        fakeProvider.SetNextChunks([new AiStreamChunk(AiChunkKind.Content, "最终推导结论。")], delayMs: 5);
+        Assert.True(manager.ContinueGeneration(s2.Id));
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s2.Id), 3000);
+
+        var resumedReasoningMsg = _repo.GetLastMessage(s2.Id, ChatMessageRole.Assistant)!;
+        Assert.Equal(MessageStatus.Complete, resumedReasoningMsg.Status);
+        Assert.Equal("最终推导结论。", resumedReasoningMsg.Content);
+        Assert.Equal("初步思考链步骤1...", resumedReasoningMsg.ReasoningContent);
+
+        // 3. Error before emitting any content or reasoning -> ContinueGeneration must return false
+        var s3 = manager.CreateSession();
+        fakeProvider.SetNextError(new AiProviderException("401 未授权"));
+        manager.StartPrompt(s3.Id, "失败请求");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s3.Id), 3000);
+
+        var emptyErrMsg = _repo.GetLastMessage(s3.Id, ChatMessageRole.Assistant)!;
+        Assert.Equal(MessageStatus.Error, emptyErrMsg.Status);
+        Assert.False(manager.ContinueGeneration(s3.Id));
+    }
+
+    [Fact]
+    public async Task ChatTaskManager_InjectsImageHintConditionally_NotOnPlainTextQueriesWithoutWebTools()
+    {
+        var capturedRequests = new List<AiChatRequest>();
+        var fakeProvider = new FakeStreamingProvider(
+            [new AiStreamChunk(AiChunkKind.Content, "ok")],
+            delayPerChunkMs: 5,
+            onRequestCaptured: req => capturedRequests.Add(req));
+
+        var webEnabled = false;
+        using var manager = CreateManager(
+            fakeProvider,
+            () => true,
+            settingsAccessor: () => GlobalChatSettings.Default with
+            {
+                StreamThrottleMs = 50,
+                EnableWebSearchToolsInChat = webEnabled,
+                EnableTodoToolsInChat = false,
+            });
+
+        // 1. Plain English coding prompt without web search -> NO ImageOutputSystemHint injected
+        var s1 = manager.CreateSession(useWebSearch: false);
+        manager.StartPrompt(s1.Id, "Explain quicksort complexity in Rust");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s1.Id), 3000);
+        Assert.DoesNotContain(MarkdownImageProcessor.ImageOutputSystemHint, capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+
+        // 2. Image-intent prompt without web search -> concise ImageOutputSystemHint IS injected
+        manager.StartPrompt(s1.Id, "请用 SVG 画一张系统架构图");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s1.Id), 3000);
+        Assert.Contains(MarkdownImageProcessor.ImageOutputSystemHint, capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+
+        // 3. Session with active web tools -> concise ImageOutputSystemHint IS injected
+        webEnabled = true;
+        var s2 = manager.CreateSession(useWebSearch: true);
+        manager.StartPrompt(s2.Id, "最新 .NET 10 发布说明");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(s2.Id), 3000);
+        Assert.Contains(MarkdownImageProcessor.ImageOutputSystemHint, capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+    }
+
     private ChatTaskManager CreateManager(
         IAiChatProvider provider,
         Func<bool> foregroundChecker,
@@ -460,6 +563,7 @@ public sealed class ChatTaskManagerTests : IDisposable
         private AiStreamChunk[] _chunks;
         private int _delayMs;
         private Exception? _nextError;
+        private Exception? _errorAfterChunks;
         private readonly Action<int>? _onChunkYielded;
         private readonly Action<AiChatRequest>? _onRequestCaptured;
 
@@ -467,12 +571,14 @@ public sealed class ChatTaskManagerTests : IDisposable
             AiStreamChunk[] chunks,
             int delayPerChunkMs,
             Action<int>? onChunkYielded = null,
-            Action<AiChatRequest>? onRequestCaptured = null)
+            Action<AiChatRequest>? onRequestCaptured = null,
+            Exception? errorAfterChunks = null)
         {
             _chunks = chunks;
             _delayMs = delayPerChunkMs;
             _onChunkYielded = onChunkYielded;
             _onRequestCaptured = onRequestCaptured;
+            _errorAfterChunks = errorAfterChunks;
         }
 
         public AiProviderType ProviderType => AiProviderType.OpenAI;
@@ -480,12 +586,22 @@ public sealed class ChatTaskManagerTests : IDisposable
         public void SetNextChunks(AiStreamChunk[] chunks, int delayMs)
         {
             _nextError = null;
+            _errorAfterChunks = null;
             _chunks = chunks;
+            _delayMs = delayMs;
+        }
+
+        public void SetNextChunksWithTrailingError(AiStreamChunk[] chunks, Exception errorAfterChunks, int delayMs)
+        {
+            _nextError = null;
+            _chunks = chunks;
+            _errorAfterChunks = errorAfterChunks;
             _delayMs = delayMs;
         }
 
         public void SetNextError(Exception error)
         {
+            _errorAfterChunks = null;
             _nextError = error;
         }
 
@@ -515,6 +631,13 @@ public sealed class ChatTaskManagerTests : IDisposable
 
                 yield return _chunks[i];
                 _onChunkYielded?.Invoke(i);
+            }
+
+            if (_errorAfterChunks is not null)
+            {
+                var trailingErr = _errorAfterChunks;
+                _errorAfterChunks = null;
+                throw trailingErr;
             }
         }
 

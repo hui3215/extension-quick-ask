@@ -44,10 +44,75 @@ public sealed record ExtractedMarkdownImage(
 public static class MarkdownImageProcessor
 {
     public const string ImageOutputSystemHint =
-        "【图片直接渲染能力（重要）】当前客户端支持在回复正文中直接加载并显示图片。当用户索要照片/配图/示例图或你已检索到真实图片直链时：\n" +
-        "1. 必须直接用标准 Markdown 图片语法 `![简短描述](图片直链URL)` 独占一行嵌入正文以显示图片；禁止只给 `[文件名](URL)` 文本链接替代展示，也禁止声称“我无法显示/发送图片”。\n" +
-        "2. 支持可直连的 https/http 图片直链（返回 image/*）、本地绝对路径、data:image Base64/SVG，以及需要限宽时的 `<img src=\"...\" width=\"像素\" />`。\n" +
-        "3. 仅网页来源引用使用 `[标题](网页URL)`；严禁凭空编造图片地址；除非用户明确要求查看源码，否则直接输出可渲染正文，不要额外用 ```markdown 代码块重复包裹。";
+        "【图片渲染】支持正文直接渲染图片：展示真实图片直链时直接输出 `![简短描述](图片直链URL)`（支持 http/https、`data:image`、本地路径或 `<img src=\"...\" width=\"像素\" />`），勿用普通链接替代、勿编造地址，勿额外用 ```markdown 包裹。";
+
+    private static readonly string[] ImageIntentSubstrings =
+    [
+        "图片", "照片", "配图", "插图", "示例图", "看图", "贴图", "图链",
+        "画图", "画一张", "画个", "生成图", "示意图", "架构图", "流程图", "图表",
+        "表情包", "头像", "海报", "壁纸", "二维码",
+        "data:image", "<img", "![",
+    ];
+
+    private static readonly HashSet<string> ImageIntentEnglishWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "image", "images", "photo", "photos", "picture", "pictures",
+        "diagram", "diagrams", "illustration", "illustrations",
+        "flowchart", "infographic", "screenshot", "screenshots",
+        "svg", "png", "jpg", "jpeg", "webp", "gif",
+        "logo", "banner", "poster", "wallpaper", "qrcode",
+    };
+
+    /// <summary>
+    /// Determines whether <see cref="ImageOutputSystemHint"/> should be injected into the system prompt
+    /// for a turn, avoiding unnecessary prompt token overhead on plain text or coding queries.
+    /// </summary>
+    public static bool ShouldInjectImageOutputHint(string? latestUserPrompt, bool hasActiveWebTools)
+    {
+        if (hasActiveWebTools)
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(latestUserPrompt))
+        {
+            return false;
+        }
+
+        foreach (var keyword in ImageIntentSubstrings)
+        {
+            if (latestUserPrompt.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        var span = latestUserPrompt.AsSpan();
+        var wordStart = -1;
+        for (var i = 0; i <= span.Length; i++)
+        {
+            var isAsciiLetter = i < span.Length && char.IsAsciiLetter(span[i]);
+            if (isAsciiLetter)
+            {
+                if (wordStart < 0)
+                {
+                    wordStart = i;
+                }
+            }
+            else if (wordStart >= 0)
+            {
+                var word = latestUserPrompt.Substring(wordStart, i - wordStart);
+                if (ImageIntentEnglishWords.Contains(word))
+                {
+                    return true;
+                }
+
+                wordStart = -1;
+            }
+        }
+
+        return false;
+    }
 
     private const int MinExplicitDimensionPx = 16;
     private const int SmallIconActionBarThresholdPx = 80;

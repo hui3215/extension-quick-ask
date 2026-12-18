@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -76,7 +77,11 @@ public class OpenAiCompatibleProvider : AiProviderBase
         // Seamlessly support Anthropic-compatible gateways (e.g. Z.AI https://api.z.ai/api/anthropic, DeepSeek /anthropic)
         if (IsAnthropicCompatibleEndpoint(config.BaseUrl))
         {
-            var anthropicDelegate = new AnthropicProvider(HttpClientFactory);
+            var anthropicDelegate = new AnthropicProvider(HttpClientFactory)
+            {
+                ConnectTimeoutOverride = ConnectTimeoutOverride,
+                StreamIdleTimeoutOverride = StreamIdleTimeoutOverride,
+            };
             await foreach (var chunk in anthropicDelegate.StreamChatAsync(request, config, apiKey, globalSettings, cancellationToken).ConfigureAwait(false))
             {
                 yield return chunk;
@@ -92,71 +97,97 @@ public class OpenAiCompatibleProvider : AiProviderBase
             ? BuildResponsesPayload(request, includeTools: allowTools)
             : BuildChatCompletionsPayload(request, includeUsageOption: allowUsageOpt, includeTools: allowTools);
 
+        var connectTimeout = ResolveConnectTimeout(globalSettings);
+        var streamIdleTimeout = ResolveStreamIdleTimeout(globalSettings);
+        var connectDisplaySeconds = ResolveDisplayTimeoutSeconds(connectTimeout, globalSettings.TimeoutSeconds);
+        var connectStopwatch = Stopwatch.StartNew();
+
         var client = CreateHttpClient(globalSettings, out var shouldDispose);
         try
         {
-            using var timeoutCts = CreateTimeoutTokenSource(globalSettings, cancellationToken);
             HttpResponseMessage response;
-            try
-            {
-                response = await SendOpenAiPostAsync(client, endpoint, jsonPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
+            Stream? responseStream = null;
+            string? nonStreamingJsonBody = null;
 
-                // Auto-fallback for older proxies / models that reject stream_options or tools
-                for (var attempt = 0; attempt < 2 && response.StatusCode == System.Net.HttpStatusCode.BadRequest; attempt++)
+            using (var connectCts = CreatePhaseTimeoutTokenSource(connectTimeout, cancellationToken))
+            {
+                try
                 {
-                    var errBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-                    if (!isResponsesApi && allowUsageOpt &&
-                        (errBody.Contains("stream_options", StringComparison.OrdinalIgnoreCase) ||
-                         errBody.Contains("include_usage", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        response.Dispose();
-                        allowUsageOpt = false;
-                        var fallbackPayload = BuildChatCompletionsPayload(request, includeUsageOption: false, includeTools: allowTools);
-                        response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
-                        continue;
-                    }
+                    response = await SendOpenAiPostAsync(client, endpoint, jsonPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
 
-                    if (allowTools && IsUnsupportedToolsError(errBody))
+                    // Auto-fallback for older proxies / models that reject stream_options or tools
+                    for (var attempt = 0; attempt < 2 && response.StatusCode == System.Net.HttpStatusCode.BadRequest; attempt++)
                     {
-                        response.Dispose();
-                        allowTools = false;
-                        var fallbackPayload = isResponsesApi
-                            ? BuildResponsesPayload(request, includeTools: false)
-                            : BuildChatCompletionsPayload(request, includeUsageOption: allowUsageOpt, includeTools: false);
-                        response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
-                        continue;
-                    }
+                        var errBody = await response.Content.ReadAsStringAsync(connectCts.Token).ConfigureAwait(false);
+                        if (!isResponsesApi && allowUsageOpt &&
+                            (errBody.Contains("stream_options", StringComparison.OrdinalIgnoreCase) ||
+                             errBody.Contains("include_usage", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            response.Dispose();
+                            allowUsageOpt = false;
+                            var fallbackPayload = BuildChatCompletionsPayload(request, includeUsageOption: false, includeTools: allowTools);
+                            response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
 
-                    var detail = ExtractServerErrorMessage(errBody);
-                    var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
-                    response.Dispose();
-                    throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                        if (allowTools && IsUnsupportedToolsError(errBody))
+                        {
+                            response.Dispose();
+                            allowTools = false;
+                            var fallbackPayload = isResponsesApi
+                                ? BuildResponsesPayload(request, includeTools: false)
+                                : BuildChatCompletionsPayload(request, includeUsageOption: allowUsageOpt, includeTools: false);
+                            response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        var detail = ExtractServerErrorMessage(errBody);
+                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
+                        response.Dispose();
+                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                    }
                 }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (AiProviderException)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                throw new AiProviderException(FormatNetworkError(ex, globalSettings.TimeoutSeconds), innerException: ex);
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (AiProviderException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new AiProviderException(FormatNetworkError(ex, connectDisplaySeconds), innerException: ex);
+                }
+
+                try
+                {
+                    await EnsureSuccessStatusCodeAsync(response, config.DisplayName, request.Model, connectCts.Token).ConfigureAwait(false);
+
+                    var mediaType = response.Content.Headers.ContentType?.MediaType;
+                    if (!string.IsNullOrWhiteSpace(mediaType) &&
+                        mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
+                        !mediaType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+                    {
+                        nonStreamingJsonBody = await ReadResponseStringWithTimeoutAsync(response.Content, connectTimeout, connectCts.Token, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        responseStream = await ReadResponseStreamWithTimeoutAsync(response.Content, connectTimeout, connectCts.Token, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                    response.Dispose();
+                    throw;
+                }
             }
 
             using (response)
             {
-                await EnsureSuccessStatusCodeAsync(response, config.DisplayName, request.Model, timeoutCts.Token).ConfigureAwait(false);
-
-                var mediaType = response.Content.Headers.ContentType?.MediaType;
-                if (!string.IsNullOrWhiteSpace(mediaType) &&
-                    mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
-                    !mediaType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+                if (nonStreamingJsonBody is not null)
                 {
-                    var jsonBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-                    foreach (var chunk in ParseNonStreamingJsonBody(jsonBody))
+                    foreach (var chunk in ParseNonStreamingJsonBody(nonStreamingJsonBody))
                     {
                         yield return chunk;
                     }
@@ -167,9 +198,15 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 var pendingChatToolCalls = new SortedDictionary<int, ToolCallAccumulator>();
                 var pendingRespToolCalls = new Dictionary<string, ToolCallAccumulator>(StringComparer.Ordinal);
                 var respToolOrder = new List<string>();
+                var remainingFirstChunkTimeout = ComputeRemainingFirstChunkTimeout(connectTimeout, connectStopwatch.Elapsed);
 
-                await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
-                await foreach (var sse in SseStreamReader.ReadEventsAsync(stream, timeoutCts.Token).ConfigureAwait(false))
+                await using var stream = responseStream!;
+                await foreach (var sse in ReadSseEventsWithIdleTimeoutAsync(
+                    stream,
+                    remainingFirstChunkTimeout,
+                    streamIdleTimeout,
+                    connectTimeout,
+                    cancellationToken).ConfigureAwait(false))
                 {
                     var data = sse.Data.Trim();
                     if (string.IsNullOrEmpty(data))
@@ -614,12 +651,13 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 });
                 foreach (var img in imageAttachments)
                 {
+                    var mime = string.IsNullOrWhiteSpace(img.MimeType) ? "image/png" : img.MimeType.Trim();
                     parts.Add((JsonNode)new JsonObject
                     {
                         ["type"] = "image_url",
                         ["image_url"] = new JsonObject
                         {
-                            ["url"] = $"data:{img.MimeType};base64,{img.Base64Data}",
+                            ["url"] = $"data:{mime};base64,{img.Base64Data}",
                         },
                     });
                 }
@@ -668,6 +706,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
 
     private string BuildResponsesPayload(AiChatRequest request, bool includeTools = true)
     {
+        var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
         var hasTools = includeTools && request.Tools is { Count: > 0 };
         var hasToolMessages = request.Messages.Any(m =>
             m.ToolCalls is { Count: > 0 } ||
@@ -675,7 +714,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
 
         var responsesEffort = ResolveOpenAiResponsesEffort(request);
 
-        if (!hasTools && !hasToolMessages)
+        if (!hasImages && !hasTools && !hasToolMessages)
         {
             var input = request.Messages
                 .Select(m => new OpenAiMessageDto { Role = m.Role, Content = m.Content })
@@ -760,11 +799,43 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 continue;
             }
 
-            inputArr.Add((JsonNode)new JsonObject
+            var imageAttachments = msg.Attachments?.Where(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)).ToList();
+            if (imageAttachments is { Count: > 0 })
             {
-                ["role"] = msg.Role,
-                ["content"] = msg.Content,
-            });
+                var contentParts = new JsonArray();
+                if (!string.IsNullOrEmpty(msg.Content))
+                {
+                    contentParts.Add((JsonNode)new JsonObject
+                    {
+                        ["type"] = "input_text",
+                        ["text"] = msg.Content,
+                    });
+                }
+
+                foreach (var img in imageAttachments)
+                {
+                    var mime = string.IsNullOrWhiteSpace(img.MimeType) ? "image/png" : img.MimeType.Trim();
+                    contentParts.Add((JsonNode)new JsonObject
+                    {
+                        ["type"] = "input_image",
+                        ["image_url"] = $"data:{mime};base64,{img.Base64Data}",
+                    });
+                }
+
+                inputArr.Add((JsonNode)new JsonObject
+                {
+                    ["role"] = msg.Role,
+                    ["content"] = contentParts,
+                });
+            }
+            else
+            {
+                inputArr.Add((JsonNode)new JsonObject
+                {
+                    ["role"] = msg.Role,
+                    ["content"] = msg.Content,
+                });
+            }
         }
 
         root["input"] = inputArr;

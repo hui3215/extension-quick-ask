@@ -24,7 +24,8 @@ public sealed record AiToolDefinition(
 public sealed record AiToolCall(
     string CallId,
     string Name,
-    string ArgumentsJson);
+    string ArgumentsJson,
+    string? ThoughtSignature = null);
 
 public readonly record struct AiStreamChunk(
     AiChunkKind Kind,
@@ -34,7 +35,9 @@ public readonly record struct AiStreamChunk(
     int CachedTokens = 0,
     string? ToolCallId = null,
     string? ToolName = null,
-    string? ToolArgumentsJson = null);
+    string? ToolArgumentsJson = null,
+    string? ThoughtSignature = null,
+    int ThoughtsTokens = 0);
 
 public sealed record AiChatMessage(
     string Role,
@@ -42,7 +45,8 @@ public sealed record AiChatMessage(
     IReadOnlyList<ChatAttachment>? Attachments = null,
     IReadOnlyList<AiToolCall>? ToolCalls = null,
     string? ToolCallId = null,
-    string? ToolName = null);
+    string? ToolName = null,
+    string? ThoughtSignature = null);
 
 public sealed record AiChatRequest(
     string Model,

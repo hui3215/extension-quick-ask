@@ -1,14 +1,17 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Providers;
 
-public abstract class AiProviderBase : IAiChatProvider
+public abstract partial class AiProviderBase : IAiChatProvider
 {
     private static readonly ConcurrentDictionary<string, HttpClient> PooledClients = new(StringComparer.OrdinalIgnoreCase);
 
@@ -20,6 +23,16 @@ public abstract class AiProviderBase : IAiChatProvider
     }
 
     protected Func<GlobalChatSettings, HttpClient>? HttpClientFactory => _httpClientFactory;
+
+    /// <summary>
+    /// Optional override for connection and first-byte timeout. When null, derived from <see cref="GlobalChatSettings.TimeoutSeconds"/>.
+    /// </summary>
+    public TimeSpan? ConnectTimeoutOverride { get; init; }
+
+    /// <summary>
+    /// Optional override for per-chunk stream idle timeout. When null, derived from <see cref="GlobalChatSettings.TimeoutSeconds"/>.
+    /// </summary>
+    public TimeSpan? StreamIdleTimeoutOverride { get; init; }
 
     public abstract AiProviderType ProviderType { get; }
 
@@ -131,7 +144,7 @@ public abstract class AiProviderBase : IAiChatProvider
 
             if (!string.IsNullOrEmpty(key) && Uri.TryCreate(key, UriKind.Absolute, out var proxyUri))
             {
-                handler.Proxy = new WebProxy(proxyUri);
+                handler.Proxy = CreateLoopbackBypassProxy(proxyUri);
                 handler.UseProxy = true;
             }
 
@@ -222,12 +235,217 @@ public abstract class AiProviderBase : IAiChatProvider
         return Math.Clamp(fallbackMs, 0, 3000);
     }
 
+    public static IWebProxy CreateLoopbackBypassProxy(Uri proxyUri)
+    {
+        ArgumentNullException.ThrowIfNull(proxyUri);
+        return new LoopbackBypassWebProxy(proxyUri);
+    }
+
+    public static bool IsLoopbackUri(Uri? uri)
+    {
+        if (uri is null)
+        {
+            return false;
+        }
+
+        if (uri.IsLoopback)
+        {
+            return true;
+        }
+
+        var host = uri.IdnHost;
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            host = uri.Host;
+        }
+
+        host = host.Trim().Trim('[', ']');
+        if (string.IsNullOrEmpty(host))
+        {
+            return false;
+        }
+
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase) ||
+            host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (IPAddress.TryParse(host, out var ip))
+        {
+            if (IPAddress.IsLoopback(ip) ||
+                ip.Equals(IPAddress.Any) ||
+                ip.Equals(IPAddress.IPv6Any))
+            {
+                return true;
+            }
+
+            if (ip.IsIPv4MappedToIPv6)
+            {
+                var mapped = ip.MapToIPv4();
+                return IPAddress.IsLoopback(mapped) || mapped.Equals(IPAddress.Any);
+            }
+        }
+
+        return false;
+    }
+
     protected static CancellationTokenSource CreateTimeoutTokenSource(GlobalChatSettings settings, CancellationToken userToken)
     {
         var timeoutSeconds = Math.Clamp(settings.TimeoutSeconds, 5, 600);
+        return CreatePhaseTimeoutTokenSource(TimeSpan.FromSeconds(timeoutSeconds), userToken);
+    }
+
+    protected static CancellationTokenSource CreatePhaseTimeoutTokenSource(TimeSpan timeout, CancellationToken userToken)
+    {
+        var effective = timeout > TimeSpan.Zero ? timeout : TimeSpan.FromMilliseconds(50);
         var cts = CancellationTokenSource.CreateLinkedTokenSource(userToken);
-        cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        cts.CancelAfter(effective);
         return cts;
+    }
+
+    protected TimeSpan ResolveConnectTimeout(GlobalChatSettings settings)
+    {
+        if (ConnectTimeoutOverride is { } ov && ov > TimeSpan.Zero)
+        {
+            return ov;
+        }
+
+        return TimeSpan.FromSeconds(Math.Clamp(settings.TimeoutSeconds, 5, 600));
+    }
+
+    protected TimeSpan ResolveStreamIdleTimeout(GlobalChatSettings settings)
+    {
+        if (StreamIdleTimeoutOverride is { } ov && ov > TimeSpan.Zero)
+        {
+            return ov;
+        }
+
+        var connectSeconds = Math.Clamp(settings.TimeoutSeconds, 5, 600);
+        var idleSeconds = connectSeconds <= 60
+            ? connectSeconds
+            : Math.Clamp(connectSeconds / 2, 45, 120);
+        return TimeSpan.FromSeconds(idleSeconds);
+    }
+
+    protected static int ResolveDisplayTimeoutSeconds(TimeSpan timeout, int fallbackSeconds)
+    {
+        if (timeout <= TimeSpan.Zero)
+        {
+            return Math.Clamp(fallbackSeconds, 1, 600);
+        }
+
+        return Math.Max(1, (int)Math.Ceiling(timeout.TotalSeconds));
+    }
+
+    protected static TimeSpan ComputeRemainingFirstChunkTimeout(TimeSpan connectTimeout, TimeSpan elapsed)
+    {
+        var remaining = connectTimeout - elapsed;
+        if (remaining <= TimeSpan.Zero)
+        {
+            return TimeSpan.FromMilliseconds(1);
+        }
+
+        return remaining;
+    }
+
+    protected static async Task<string> ReadResponseStringWithTimeoutAsync(
+        HttpContent content,
+        TimeSpan connectTimeout,
+        CancellationToken phaseToken,
+        CancellationToken userCancellationToken)
+    {
+        try
+        {
+            return await content.ReadAsStringAsync(phaseToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!userCancellationToken.IsCancellationRequested)
+        {
+            var seconds = ResolveDisplayTimeoutSeconds(connectTimeout, 120);
+            throw new AiProviderException(FormatNetworkError(ex, seconds), innerException: ex);
+        }
+    }
+
+    protected static async Task<Stream> ReadResponseStreamWithTimeoutAsync(
+        HttpContent content,
+        TimeSpan connectTimeout,
+        CancellationToken phaseToken,
+        CancellationToken userCancellationToken)
+    {
+        try
+        {
+            return await content.ReadAsStreamAsync(phaseToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (!userCancellationToken.IsCancellationRequested)
+        {
+            var seconds = ResolveDisplayTimeoutSeconds(connectTimeout, 120);
+            throw new AiProviderException(FormatNetworkError(ex, seconds), innerException: ex);
+        }
+    }
+
+    protected static async IAsyncEnumerable<SseEvent> ReadSseEventsWithIdleTimeoutAsync(
+        Stream rawStream,
+        TimeSpan firstChunkTimeout,
+        TimeSpan chunkIdleTimeout,
+        TimeSpan configuredConnectTimeout,
+        [EnumeratorCancellation] CancellationToken userCancellationToken)
+    {
+        var effectiveFirstTimeout = firstChunkTimeout > TimeSpan.Zero
+            ? firstChunkTimeout
+            : TimeSpan.FromMilliseconds(50);
+        var effectiveIdleTimeout = chunkIdleTimeout > TimeSpan.Zero
+            ? chunkIdleTimeout
+            : TimeSpan.FromSeconds(60);
+
+        using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(userCancellationToken);
+        idleCts.CancelAfter(effectiveFirstTimeout);
+
+        using var trackedStream = new IdleTimeoutTrackingStream(rawStream, idleCts, effectiveIdleTimeout);
+        await using var enumerator = SseStreamReader.ReadEventsAsync(trackedStream, idleCts.Token)
+            .GetAsyncEnumerator(idleCts.Token);
+
+        while (true)
+        {
+            bool hasNext;
+            try
+            {
+                hasNext = await enumerator.MoveNextAsync().ConfigureAwait(false);
+            }
+            catch (OperationCanceledException ex) when (!userCancellationToken.IsCancellationRequested && idleCts.IsCancellationRequested)
+            {
+                throw CreateStreamTimeoutException(trackedStream.HasReceivedAnyBytes, configuredConnectTimeout, effectiveIdleTimeout, ex);
+            }
+            catch (IOException ex) when (!userCancellationToken.IsCancellationRequested && idleCts.IsCancellationRequested)
+            {
+                throw CreateStreamTimeoutException(trackedStream.HasReceivedAnyBytes, configuredConnectTimeout, effectiveIdleTimeout, ex);
+            }
+
+            if (!hasNext)
+            {
+                break;
+            }
+
+            trackedStream.RefreshIdleTimer();
+            yield return enumerator.Current;
+        }
+    }
+
+    private static AiProviderException CreateStreamTimeoutException(
+        bool hasReceivedAnyBytes,
+        TimeSpan configuredConnectTimeout,
+        TimeSpan chunkIdleTimeout,
+        Exception innerException)
+    {
+        if (!hasReceivedAnyBytes)
+        {
+            var seconds = ResolveDisplayTimeoutSeconds(configuredConnectTimeout, 120);
+            return new AiProviderException(FormatNetworkError(new TimeoutException("First-byte timeout", innerException), seconds), innerException: innerException);
+        }
+
+        var idleSeconds = ResolveDisplayTimeoutSeconds(chunkIdleTimeout, 60);
+        return new AiProviderException(
+            $"流式响应空闲超时（连续超过 {idleSeconds} 秒未收到新数据），已保留已生成内容，可点击继续生成或稍后重试。",
+            innerException: innerException);
     }
 
     protected virtual void ValidateConfigBeforeRequest(ProviderConfig config, string apiKey)
@@ -255,10 +473,7 @@ public abstract class AiProviderBase : IAiChatProvider
             return false;
         }
 
-        return uri.IsLoopback ||
-               string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(uri.Host, "127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(uri.Host, "::1", StringComparison.OrdinalIgnoreCase);
+        return IsLoopbackUri(uri);
     }
 
     protected static async Task EnsureSuccessStatusCodeAsync(
@@ -307,7 +522,7 @@ public abstract class AiProviderBase : IAiChatProvider
             return providerEx.Message;
         }
 
-        if (ex is TaskCanceledException or OperationCanceledException)
+        if (ex is TaskCanceledException or OperationCanceledException or TimeoutException)
         {
             return $"请求超时（超过 {timeoutSeconds} 秒未响应），请检查网络连接、Base URL 或 HTTP 代理设置。";
         }
@@ -359,23 +574,26 @@ public abstract class AiProviderBase : IAiChatProvider
         }
 
         var compact = rawBody.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
-        if (compact.Length > 200)
+        var sanitized = SanitizeErrorText(compact);
+        if (sanitized.Length > 200)
         {
-            compact = compact[..200] + "…";
+            sanitized = sanitized[..200] + "…";
         }
 
-        return SanitizeErrorText(compact);
+        return sanitized;
     }
 
-    protected static string SanitizeErrorText(string text)
+    public static string SanitizeErrorText(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
             return string.Empty;
         }
 
-        // Prevent accidental key echoing if an upstream server reflects bearer tokens or keys
-        var sanitized = text;
+        // Redact secrets BEFORE truncating to 260 characters so credentials spanning the
+        // truncation boundary cannot leak partial prefixes.
+        var working = text.Length > 4096 ? text[..4096] : text;
+        var sanitized = ErrorSecretRedactor.Redact(working);
         if (sanitized.Length > 260)
         {
             sanitized = sanitized[..260] + "…";
@@ -409,6 +627,177 @@ public abstract class AiProviderBase : IAiChatProvider
 
             request.Headers.Remove(key);
             request.Headers.TryAddWithoutValidation(key, value);
+        }
+    }
+
+    private sealed class LoopbackBypassWebProxy : IWebProxy
+    {
+        private readonly WebProxy _inner;
+
+        public LoopbackBypassWebProxy(Uri proxyUri)
+        {
+            _inner = new WebProxy(proxyUri)
+            {
+                BypassProxyOnLocal = true,
+            };
+        }
+
+        public ICredentials? Credentials
+        {
+            get => _inner.Credentials;
+            set => _inner.Credentials = value;
+        }
+
+        public Uri? GetProxy(Uri destination) =>
+            IsBypassed(destination) ? destination : _inner.GetProxy(destination);
+
+        public bool IsBypassed(Uri host)
+        {
+            if (host is null || IsLoopbackUri(host))
+            {
+                return true;
+            }
+
+            return _inner.IsBypassed(host);
+        }
+    }
+
+    private sealed class IdleTimeoutTrackingStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly CancellationTokenSource _idleCts;
+        private readonly TimeSpan _idleTimeout;
+        private volatile bool _hasReceivedAnyBytes;
+        private volatile bool _disposed;
+
+        public IdleTimeoutTrackingStream(Stream inner, CancellationTokenSource idleCts, TimeSpan idleTimeout)
+        {
+            _inner = inner;
+            _idleCts = idleCts;
+            _idleTimeout = idleTimeout;
+        }
+
+        public bool HasReceivedAnyBytes => _hasReceivedAnyBytes;
+
+        public override bool CanRead => _inner.CanRead;
+
+        public override bool CanSeek => _inner.CanSeek;
+
+        public override bool CanWrite => false;
+
+        public override long Length => _inner.Length;
+
+        public override long Position
+        {
+            get => _inner.Position;
+            set => _inner.Position = value;
+        }
+
+        public void RefreshIdleTimer()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            try
+            {
+                if (!_idleCts.IsCancellationRequested)
+                {
+                    _idleCts.CancelAfter(_idleTimeout);
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public override void Flush() => _inner.Flush();
+
+        public override long Seek(long offset, SeekOrigin origin) => _inner.Seek(offset, origin);
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var read = _inner.Read(buffer, offset, count);
+            if (read > 0)
+            {
+                MarkActivity();
+            }
+
+            return read;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            var read = _inner.Read(buffer);
+            if (read > 0)
+            {
+                MarkActivity();
+            }
+
+            return read;
+        }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            var read = await _inner.ReadAsync(buffer.AsMemory(offset, count), cancellationToken).ConfigureAwait(false);
+            if (read > 0)
+            {
+                MarkActivity();
+            }
+
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var read = await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read > 0)
+            {
+                MarkActivity();
+            }
+
+            return read;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            _disposed = true;
+            base.Dispose(disposing);
+        }
+
+        private void MarkActivity()
+        {
+            _hasReceivedAnyBytes = true;
+            RefreshIdleTimer();
+        }
+    }
+
+    private static partial class ErrorSecretRedactor
+    {
+        [GeneratedRegex(@"((?<![A-Za-z0-9_-])(?:x-api-key|x-goog-api-key|api[_-]?key|authorization)\s*:\s*(?:Bearer\s+)?[""']?)(?!\[REDACTED\])([^\s""'&,;}{)\]]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
+        private static partial Regex HeaderSecretRegex();
+
+        [GeneratedRegex(@"(?<![A-Za-z0-9_-])Bearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{4,}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
+        private static partial Regex BearerRegex();
+
+        [GeneratedRegex(@"((?<![A-Za-z0-9_-])(?:api[_-]?key|x-api-key|x-goog-api-key|access[_-]?token|auth[_-]?token|secret[_-]?key|key)\s*=\s*[""']?)(?!\[REDACTED\])([^\s""'&,;}{)\]]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
+        private static partial Regex QueryOrParamSecretRegex();
+
+        [GeneratedRegex(@"(?<![A-Za-z0-9_-])(?:sk-(?:ant-)?[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,})", RegexOptions.CultureInvariant, 500)]
+        private static partial Regex StandaloneKeyRegex();
+
+        public static string Redact(string text)
+        {
+            var result = HeaderSecretRegex().Replace(text, "$1[REDACTED]");
+            result = BearerRegex().Replace(result, "Bearer [REDACTED]");
+            result = QueryOrParamSecretRegex().Replace(result, "$1[REDACTED]");
+            result = StandaloneKeyRegex().Replace(result, "[REDACTED]");
+            return result;
         }
     }
 }

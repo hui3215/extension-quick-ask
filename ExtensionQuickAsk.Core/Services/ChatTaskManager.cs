@@ -192,14 +192,14 @@ public sealed class ChatTaskManager : IDisposable
         }
 
         var lastAssistant = _repository.GetLastMessage(sessionId, ChatMessageRole.Assistant);
-        if (lastAssistant is null || lastAssistant.Status != MessageStatus.Paused)
+        if (!CanContinueMessage(lastAssistant))
         {
             return false;
         }
 
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         _repository.UpdateMessage(
-            lastAssistant.Id,
+            lastAssistant!.Id,
             lastAssistant.Content,
             lastAssistant.ReasoningContent,
             MessageStatus.Streaming,
@@ -209,6 +209,23 @@ public sealed class ChatTaskManager : IDisposable
 
         LaunchGenerationTask(session, lastAssistant, isContinuation: true, usageSource: TokenUsageSources.Continuation);
         return true;
+    }
+
+    public static bool CanContinueMessage(ChatMessage? assistantMessage)
+    {
+        if (assistantMessage is null)
+        {
+            return false;
+        }
+
+        if (assistantMessage.Status == MessageStatus.Paused)
+        {
+            return true;
+        }
+
+        return assistantMessage.Status == MessageStatus.Error &&
+               (!string.IsNullOrWhiteSpace(assistantMessage.Content) ||
+                !string.IsNullOrWhiteSpace(assistantMessage.ReasoningContent));
     }
 
     public bool RegenerateLastTurn(string sessionId)
@@ -1189,14 +1206,22 @@ public sealed class ChatTaskManager : IDisposable
                     : $"{effectiveSystemPrompt}\n\n---\n\n{webHint}";
             }
 
-            // Append image display capability last so it carries highest recency weight and
-            // overrides text-only model refusals ("cannot display images") and link-only habits.
-            var imageHint = MarkdownImageProcessor.ImageOutputSystemHint;
-            effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
-                ? imageHint
-                : $"{effectiveSystemPrompt}\n\n---\n\n{imageHint}";
-
             var hasActiveTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.Definitions.Count > 0;
+            var hasActiveWebTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.ActiveWebToolNames.Count > 0;
+            var latestUserPrompt = buildResult.Request.Messages
+                .LastOrDefault(m => string.Equals(m.Role, ChatMessageRole.User, StringComparison.OrdinalIgnoreCase))
+                ?.Content;
+
+            // Inject concise image display guidance only when web tools are active or the prompt asks for visual/image output,
+            // avoiding wasted Chinese system prompt tokens on plain text or coding queries.
+            if (MarkdownImageProcessor.ShouldInjectImageOutputHint(latestUserPrompt, hasActiveWebTools))
+            {
+                var imageHint = MarkdownImageProcessor.ImageOutputSystemHint;
+                effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
+                    ? imageHint
+                    : $"{effectiveSystemPrompt}\n\n---\n\n{imageHint}";
+            }
+
             var workingMessages = new List<AiChatMessage>(buildResult.Request.Messages);
             var provider = _providerFactory.GetProvider(providerConfig);
             entry.SetStatus(SessionRunStatus.Streaming);
@@ -1208,7 +1233,8 @@ public sealed class ChatTaskManager : IDisposable
                 var attachToolsThisRound = hasActiveTools && round < MaxToolRounds;
                 var roundPromptChars = (effectiveSystemPrompt?.Length ?? 0) +
                                        workingMessages.Sum(m => m.Content.Length + (m.ToolCalls?.Sum(tc => tc.Name.Length + tc.ArgumentsJson.Length) ?? 0));
-                var roundEstimatedInput = ContextWindowBuilder.EstimateTokens(roundPromptChars);
+                var roundImageTokens = workingMessages.Sum(m => ContextWindowBuilder.EstimateAttachmentsTokens(m.Attachments));
+                var roundEstimatedInput = ContextWindowBuilder.EstimateTokens(roundPromptChars) + roundImageTokens;
                 var roundMaxOutput = _modelCatalog.ClampMaxOutputTokens(
                     resolvedModel.MaxOutputTokens.Value,
                     roundEstimatedInput,
@@ -1266,7 +1292,8 @@ public sealed class ChatTaskManager : IDisposable
                         var tc = new AiToolCall(
                             CallId: string.IsNullOrWhiteSpace(chunk.ToolCallId) ? $"call_{Guid.NewGuid():N}" : chunk.ToolCallId,
                             Name: chunk.ToolName,
-                            ArgumentsJson: string.IsNullOrWhiteSpace(chunk.ToolArgumentsJson) ? "{}" : chunk.ToolArgumentsJson);
+                            ArgumentsJson: string.IsNullOrWhiteSpace(chunk.ToolArgumentsJson) ? "{}" : chunk.ToolArgumentsJson,
+                            ThoughtSignature: chunk.ThoughtSignature);
                         roundToolCalls.Add(tc);
                         currentRoundDeltaOutputChars += tc.Name.Length + tc.ArgumentsJson.Length;
                         continue;
@@ -1318,7 +1345,8 @@ public sealed class ChatTaskManager : IDisposable
                     currentRoundRealCache,
                     currentRoundPromptChars,
                     currentRoundDeltaOutputChars,
-                    roundElapsed);
+                    roundElapsed,
+                    fallbackInputImageTokens: roundImageTokens);
 
                 // Reset round trackers so a subsequent cancellation won't double-record this finished round
                 currentRoundRealIn = 0;
@@ -1614,11 +1642,12 @@ public sealed class ChatTaskManager : IDisposable
         int realCachedTokens,
         int fallbackInputChars,
         int fallbackOutputChars,
-        long elapsedMs)
+        long elapsedMs,
+        int fallbackInputImageTokens = 0)
     {
         var hasRealInput = realInputTokens > 0;
         var hasRealOutput = realOutputTokens > 0;
-        var effectiveInput = hasRealInput ? realInputTokens : ContextWindowBuilder.EstimateTokens(fallbackInputChars);
+        var effectiveInput = hasRealInput ? realInputTokens : ContextWindowBuilder.EstimateTokens(fallbackInputChars) + Math.Max(0, fallbackInputImageTokens);
         var effectiveOutput = hasRealOutput ? realOutputTokens : ContextWindowBuilder.EstimateTokens(fallbackOutputChars);
         var effectiveCached = hasRealInput ? Math.Max(0, realCachedTokens) : 0;
         var isEstimated = !hasRealInput || !hasRealOutput;

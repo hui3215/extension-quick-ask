@@ -110,7 +110,7 @@ public sealed class SseAndProviderTests
 
         Assert.Equal("sk-ant-key", apiKeyHeader);
         Assert.Equal(AnthropicProvider.AnthropicApiVersion, versionHeader);
-        Assert.Contains("\"system\":\"You are helpful.\"", bodySent, StringComparison.Ordinal);
+        Assert.Contains("\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}]", bodySent, StringComparison.Ordinal);
         Assert.Equal("思考步骤1", string.Concat(chunks.Where(c => c.Kind == AiChunkKind.Reasoning).Select(c => c.Text)));
         Assert.Equal("Claude 回复", string.Concat(chunks.Where(c => c.Kind == AiChunkKind.Content).Select(c => c.Text)));
     }

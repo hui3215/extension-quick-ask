@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -30,54 +31,93 @@ public sealed class AnthropicProvider : AiProviderBase
 
         var endpoint = ResolveMessagesEndpoint(config.BaseUrl);
         var allowTools = request.Tools is { Count: > 0 };
-        var jsonPayload = BuildAnthropicPayload(request, includeTools: allowTools);
+        var allowPromptCaching = true;
+        var jsonPayload = BuildAnthropicPayload(request, includeTools: allowTools, enablePromptCaching: allowPromptCaching);
+        var connectTimeout = ResolveConnectTimeout(globalSettings);
+        var streamIdleTimeout = ResolveStreamIdleTimeout(globalSettings);
+        var connectDisplaySeconds = ResolveDisplayTimeoutSeconds(connectTimeout, globalSettings.TimeoutSeconds);
+        var connectStopwatch = Stopwatch.StartNew();
+
         var client = CreateHttpClient(globalSettings, out var shouldDispose);
         try
         {
-            using var timeoutCts = CreateTimeoutTokenSource(globalSettings, cancellationToken);
             HttpResponseMessage response;
-            try
+            Stream? responseStream = null;
+            string? nonStreamingJsonBody = null;
+
+            using (var connectCts = CreatePhaseTimeoutTokenSource(connectTimeout, cancellationToken))
             {
-                response = await SendAnthropicPostAsync(client, endpoint, jsonPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
-                if (allowTools && response.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                try
                 {
-                    var errBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-                    if (OpenAiCompatibleProvider.IsUnsupportedToolsError(errBody))
+                    response = await SendAnthropicPostAsync(client, endpoint, jsonPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                    for (var attempt = 0; attempt < 2 && response.StatusCode == System.Net.HttpStatusCode.BadRequest; attempt++)
                     {
-                        response.Dispose();
-                        allowTools = false;
-                        var fallbackPayload = BuildAnthropicPayload(request, includeTools: false);
-                        response = await SendAnthropicPostAsync(client, endpoint, fallbackPayload, apiKey, config, timeoutCts.Token).ConfigureAwait(false);
-                    }
-                    else
-                    {
+                        var errBody = await response.Content.ReadAsStringAsync(connectCts.Token).ConfigureAwait(false);
+                        if (allowPromptCaching && IsUnsupportedPromptCachingError(errBody))
+                        {
+                            response.Dispose();
+                            allowPromptCaching = false;
+                            var fallbackPayload = BuildAnthropicPayload(request, includeTools: allowTools, enablePromptCaching: false);
+                            response = await SendAnthropicPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        if (allowTools && OpenAiCompatibleProvider.IsUnsupportedToolsError(errBody))
+                        {
+                            response.Dispose();
+                            allowTools = false;
+                            var fallbackPayload = BuildAnthropicPayload(request, includeTools: false, enablePromptCaching: allowPromptCaching);
+                            response = await SendAnthropicPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+
                         var detail = ExtractServerErrorMessage(errBody);
                         var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
                         response.Dispose();
                         throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
                     }
                 }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                throw new AiProviderException(FormatNetworkError(ex, globalSettings.TimeoutSeconds), innerException: ex);
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (AiProviderException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    throw new AiProviderException(FormatNetworkError(ex, connectDisplaySeconds), innerException: ex);
+                }
+
+                try
+                {
+                    await EnsureSuccessStatusCodeAsync(response, config.DisplayName, request.Model, connectCts.Token).ConfigureAwait(false);
+
+                    var mediaType = response.Content.Headers.ContentType?.MediaType;
+                    if (!string.IsNullOrWhiteSpace(mediaType) &&
+                        mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
+                        !mediaType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+                    {
+                        nonStreamingJsonBody = await ReadResponseStringWithTimeoutAsync(response.Content, connectTimeout, connectCts.Token, cancellationToken).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        responseStream = await ReadResponseStreamWithTimeoutAsync(response.Content, connectTimeout, connectCts.Token, cancellationToken).ConfigureAwait(false);
+                    }
+                }
+                catch
+                {
+                    response.Dispose();
+                    throw;
+                }
             }
 
             using (response)
             {
-                await EnsureSuccessStatusCodeAsync(response, config.DisplayName, request.Model, timeoutCts.Token).ConfigureAwait(false);
-
-                var mediaType = response.Content.Headers.ContentType?.MediaType;
-                if (!string.IsNullOrWhiteSpace(mediaType) &&
-                    mediaType.Contains("json", StringComparison.OrdinalIgnoreCase) &&
-                    !mediaType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+                if (nonStreamingJsonBody is not null)
                 {
-                    var jsonBody = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
-                    foreach (var chunk in ParseNonStreamingAnthropicJson(jsonBody))
+                    foreach (var chunk in ParseNonStreamingAnthropicJson(nonStreamingJsonBody))
                     {
                         yield return chunk;
                     }
@@ -86,8 +126,15 @@ public sealed class AnthropicProvider : AiProviderBase
                 }
 
                 var pendingToolUses = new Dictionary<int, (string Id, string Name, System.Text.StringBuilder InputJson)>();
-                await using var stream = await response.Content.ReadAsStreamAsync(timeoutCts.Token).ConfigureAwait(false);
-                await foreach (var sse in SseStreamReader.ReadEventsAsync(stream, timeoutCts.Token).ConfigureAwait(false))
+                var remainingFirstChunkTimeout = ComputeRemainingFirstChunkTimeout(connectTimeout, connectStopwatch.Elapsed);
+
+                await using var stream = responseStream!;
+                await foreach (var sse in ReadSseEventsWithIdleTimeoutAsync(
+                    stream,
+                    remainingFirstChunkTimeout,
+                    streamIdleTimeout,
+                    connectTimeout,
+                    cancellationToken).ConfigureAwait(false))
                 {
                     var data = sse.Data.Trim();
                     if (string.IsNullOrEmpty(data))
@@ -218,14 +265,14 @@ public sealed class AnthropicProvider : AiProviderBase
             maxRetries: 1,
             defaultRetryDelayMs: HttpClientFactory is null ? 1000 : 10);
 
-    private static string BuildAnthropicPayload(AiChatRequest request, bool includeTools = true)
-    {
-        var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
-        var hasTools = includeTools && request.Tools is { Count: > 0 };
-        var hasToolMessages = request.Messages.Any(m =>
-            m.ToolCalls is { Count: > 0 } ||
-            string.Equals(m.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase));
+    private const int MaxAnthropicCacheBreakpoints = 4;
 
+    private static string BuildAnthropicPayload(
+        AiChatRequest request,
+        bool includeTools = true,
+        bool enablePromptCaching = true)
+    {
+        var hasTools = includeTools && request.Tools is { Count: > 0 };
         var effectiveMaxTokens = request.MaxOutputTokens is > 0 ? request.MaxOutputTokens.Value : 8192;
         ResolveAnthropicThinkingAndTemp(
             request,
@@ -233,23 +280,6 @@ public sealed class AnthropicProvider : AiProviderBase
             out var thinkingDto,
             out var outputConfigDto,
             out var effectiveTemperature);
-
-        if (!hasImages && !hasTools && !hasToolMessages)
-        {
-            var normalizedMessages = NormalizeAnthropicMessages(request.Messages);
-            var dto = new AnthropicRequestDto
-            {
-                Model = request.Model,
-                MaxTokens = effectiveMaxTokens,
-                System = string.IsNullOrWhiteSpace(request.SystemPrompt) ? null : request.SystemPrompt.Trim(),
-                Messages = normalizedMessages,
-                Temperature = effectiveTemperature,
-                Thinking = thinkingDto,
-                OutputConfig = outputConfigDto,
-                Stream = true,
-            };
-            return JsonSerializer.Serialize(dto, ProviderJsonContext.Default.AnthropicRequestDto);
-        }
 
         var root = new JsonObject
         {
@@ -277,116 +307,79 @@ public sealed class AnthropicProvider : AiProviderBase
         {
             root["output_config"] = new JsonObject { ["effort"] = outputConfigDto.Effort };
         }
+
+        var cacheBreakpointsUsed = 0;
+
         if (!string.IsNullOrWhiteSpace(request.SystemPrompt))
         {
-            root["system"] = request.SystemPrompt.Trim();
+            var trimmedSystem = request.SystemPrompt.Trim();
+            if (enablePromptCaching && cacheBreakpointsUsed < MaxAnthropicCacheBreakpoints)
+            {
+                var sysBlock = new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = trimmedSystem,
+                    ["cache_control"] = CreateEphemeralCacheControl(),
+                };
+                cacheBreakpointsUsed++;
+
+                var sysArray = new JsonArray();
+                sysArray.Add((JsonNode)sysBlock);
+                root["system"] = sysArray;
+            }
+            else
+            {
+                root["system"] = trimmedSystem;
+            }
+        }
+
+        // Normalize and merge ALL consecutive same-role messages across text, image, tool_use, and tool_result blocks.
+        var normalized = NormalizeAnthropicMessageBlocks(request.Messages);
+
+        // Attach a prompt cache breakpoint on the last stable historical message block (before the trailing newest message).
+        if (enablePromptCaching &&
+            cacheBreakpointsUsed < MaxAnthropicCacheBreakpoints &&
+            normalized.Count >= 2)
+        {
+            for (var i = normalized.Count - 2; i >= 0; i--)
+            {
+                var candidateBlocks = normalized[i].Blocks;
+                if (candidateBlocks.Count > 0)
+                {
+                    candidateBlocks[^1]["cache_control"] = CreateEphemeralCacheControl();
+                    cacheBreakpointsUsed++;
+                    break;
+                }
+            }
         }
 
         var msgArray = new JsonArray();
-        foreach (var msg in request.Messages)
+        foreach (var (role, blocks) in normalized)
         {
-            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase))
+            if (blocks.Count == 1 &&
+                string.Equals(blocks[0]["type"]?.ToString(), "text", StringComparison.Ordinal) &&
+                !blocks[0].ContainsKey("cache_control") &&
+                blocks[0]["text"] is JsonValue textVal &&
+                textVal.TryGetValue<string>(out var plainText))
             {
-                var toolResultBlock = new JsonObject
-                {
-                    ["type"] = "tool_result",
-                    ["tool_use_id"] = msg.ToolCallId ?? string.Empty,
-                    ["content"] = msg.Content,
-                };
-                if (msgArray.Count > 0 &&
-                    msgArray[^1] is JsonObject prevUser &&
-                    string.Equals(prevUser["role"]?.ToString(), "user", StringComparison.Ordinal) &&
-                    prevUser["content"] is JsonArray prevArr)
-                {
-                    prevArr.Add((JsonNode)toolResultBlock);
-                }
-                else
-                {
-                    var blocks = new JsonArray();
-                    blocks.Add((JsonNode)toolResultBlock);
-                    msgArray.Add((JsonNode)new JsonObject
-                    {
-                        ["role"] = "user",
-                        ["content"] = blocks,
-                    });
-                }
-
-                continue;
-            }
-
-            var role = string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase) ? "assistant" : "user";
-            if (msgArray.Count == 0 && role != "user")
-            {
-                continue;
-            }
-
-            if (role == "assistant" && msg.ToolCalls is { Count: > 0 })
-            {
-                var blocks = new JsonArray();
-                if (!string.IsNullOrWhiteSpace(msg.Content))
-                {
-                    blocks.Add((JsonNode)new JsonObject
-                    {
-                        ["type"] = "text",
-                        ["text"] = msg.Content,
-                    });
-                }
-
-                foreach (var tc in msg.ToolCalls)
-                {
-                    blocks.Add((JsonNode)new JsonObject
-                    {
-                        ["type"] = "tool_use",
-                        ["id"] = tc.CallId,
-                        ["name"] = tc.Name,
-                        ["input"] = ParseJsonObjectOrEmpty(tc.ArgumentsJson),
-                    });
-                }
-
                 msgArray.Add((JsonNode)new JsonObject
                 {
-                    ["role"] = "assistant",
-                    ["content"] = blocks,
+                    ["role"] = role,
+                    ["content"] = plainText,
                 });
-                continue;
             }
-
-            var imgs = msg.Attachments?.Where(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)).ToList();
-            if (imgs is { Count: > 0 })
+            else
             {
                 var contentBlocks = new JsonArray();
-                foreach (var img in imgs)
+                foreach (var block in blocks)
                 {
-                    contentBlocks.Add((JsonNode)new JsonObject
-                    {
-                        ["type"] = "image",
-                        ["source"] = new JsonObject
-                        {
-                            ["type"] = "base64",
-                            ["media_type"] = img.MimeType,
-                            ["data"] = img.Base64Data,
-                        },
-                    });
+                    contentBlocks.Add((JsonNode)block);
                 }
-
-                contentBlocks.Add((JsonNode)new JsonObject
-                {
-                    ["type"] = "text",
-                    ["text"] = msg.Content,
-                });
 
                 msgArray.Add((JsonNode)new JsonObject
                 {
                     ["role"] = role,
                     ["content"] = contentBlocks,
-                });
-            }
-            else
-            {
-                msgArray.Add((JsonNode)new JsonObject
-                {
-                    ["role"] = role,
-                    ["content"] = msg.Content,
                 });
             }
         }
@@ -406,10 +399,138 @@ public sealed class AnthropicProvider : AiProviderBase
                 });
             }
 
+            if (enablePromptCaching &&
+                toolsArr.Count > 0 &&
+                cacheBreakpointsUsed < MaxAnthropicCacheBreakpoints &&
+                toolsArr[^1] is JsonObject lastToolObj)
+            {
+                lastToolObj["cache_control"] = CreateEphemeralCacheControl();
+                cacheBreakpointsUsed++;
+            }
+
             root["tools"] = toolsArr;
         }
 
         return root.ToJsonString();
+    }
+
+    private static JsonObject CreateEphemeralCacheControl() =>
+        new() { ["type"] = "ephemeral" };
+
+    private static bool IsUnsupportedPromptCachingError(string? errorBody)
+    {
+        if (string.IsNullOrWhiteSpace(errorBody))
+        {
+            return false;
+        }
+
+        if (errorBody.Contains("cache_control", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return errorBody.Contains("system", StringComparison.OrdinalIgnoreCase) &&
+               (errorBody.Contains("string", StringComparison.OrdinalIgnoreCase) ||
+                errorBody.Contains("array", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static List<(string Role, List<JsonObject> Blocks)> NormalizeAnthropicMessageBlocks(IReadOnlyList<AiChatMessage> messages)
+    {
+        var normalized = new List<(string Role, List<JsonObject> Blocks)>();
+        foreach (var msg in messages)
+        {
+            string role;
+            var blocks = new List<JsonObject>();
+
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase))
+            {
+                role = "user";
+                blocks.Add(new JsonObject
+                {
+                    ["type"] = "tool_result",
+                    ["tool_use_id"] = msg.ToolCallId ?? string.Empty,
+                    ["content"] = msg.Content ?? string.Empty,
+                });
+            }
+            else if (string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase))
+            {
+                role = "assistant";
+                if (!string.IsNullOrWhiteSpace(msg.Content))
+                {
+                    blocks.Add(new JsonObject
+                    {
+                        ["type"] = "text",
+                        ["text"] = msg.Content,
+                    });
+                }
+
+                if (msg.ToolCalls is { Count: > 0 })
+                {
+                    foreach (var tc in msg.ToolCalls)
+                    {
+                        blocks.Add(new JsonObject
+                        {
+                            ["type"] = "tool_use",
+                            ["id"] = tc.CallId,
+                            ["name"] = tc.Name,
+                            ["input"] = ParseJsonObjectOrEmpty(tc.ArgumentsJson),
+                        });
+                    }
+                }
+            }
+            else
+            {
+                role = "user";
+                var imgs = msg.Attachments?.Where(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)).ToList();
+                if (imgs is { Count: > 0 })
+                {
+                    foreach (var img in imgs)
+                    {
+                        var mime = string.IsNullOrWhiteSpace(img.MimeType) ? "image/png" : img.MimeType.Trim();
+                        blocks.Add(new JsonObject
+                        {
+                            ["type"] = "image",
+                            ["source"] = new JsonObject
+                            {
+                                ["type"] = "base64",
+                                ["media_type"] = mime,
+                                ["data"] = img.Base64Data,
+                            },
+                        });
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(msg.Content))
+                {
+                    blocks.Add(new JsonObject
+                    {
+                        ["type"] = "text",
+                        ["text"] = msg.Content,
+                    });
+                }
+            }
+
+            if (blocks.Count == 0)
+            {
+                continue;
+            }
+
+            if (normalized.Count == 0 && role != "user")
+            {
+                continue;
+            }
+
+            if (normalized.Count > 0 && string.Equals(normalized[^1].Role, role, StringComparison.Ordinal))
+            {
+                normalized[^1].Blocks.AddRange(blocks);
+            }
+            else
+            {
+                normalized.Add((role, blocks));
+            }
+        }
+
+        return normalized;
     }
 
     private static string ResolveMessagesEndpoint(string baseUrl)
@@ -426,33 +547,6 @@ public sealed class AnthropicProvider : AiProviderBase
         }
 
         return $"{trimmed}/v1/messages";
-    }
-
-    private static List<OpenAiMessageDto> NormalizeAnthropicMessages(IReadOnlyList<AiChatMessage> messages)
-    {
-        var list = new List<OpenAiMessageDto>();
-        foreach (var msg in messages)
-        {
-            var role = string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase)
-                ? "assistant"
-                : "user";
-
-            if (list.Count == 0 && role != "user")
-            {
-                continue;
-            }
-
-            if (list.Count > 0 && list[^1].Role == role)
-            {
-                list[^1].Content = $"{list[^1].Content}\n\n{msg.Content}";
-            }
-            else
-            {
-                list.Add(new OpenAiMessageDto { Role = role, Content = msg.Content });
-            }
-        }
-
-        return list;
     }
 
     private static IEnumerable<AiStreamChunk> ParseAnthropicEvent(

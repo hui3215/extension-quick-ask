@@ -1,9 +1,10 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using ExtensionQuickAsk.Core.Models;
-using ExtensionQuickAsk.Core.Providers;
+using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -18,6 +19,10 @@ public static partial class WebPageContentFetcher
 {
     private const int MaxDownloadBytes = 1_500_000;
     private const int MaxExtractedChars = 12_000;
+    private const int MaxRedirects = NetworkSafetyHelper.DefaultMaxRedirects;
+    private const string FetchUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ExtensionQuickAsk/0.4";
+
+    private static readonly ConcurrentDictionary<string, HttpClient> PooledClients = new(StringComparer.OrdinalIgnoreCase);
 
     public static bool TryExtractSingleHttpUrl(string? text, out Uri? uri)
     {
@@ -50,80 +55,9 @@ public static partial class WebPageContentFetcher
         return true;
     }
 
-    public static bool IsPrivateOrLocalUri(Uri? uri)
-    {
-        if (uri is null || uri.Scheme is not ("http" or "https") || string.IsNullOrWhiteSpace(uri.Host))
-        {
-            return true;
-        }
+    public static bool IsPrivateOrLocalUri(Uri? uri) => NetworkSafetyHelper.IsPrivateOrLocalUri(uri);
 
-        if (!string.IsNullOrEmpty(uri.UserInfo))
-        {
-            return true;
-        }
-
-        var host = uri.DnsSafeHost.Trim().Trim('[', ']').TrimEnd('.').ToLowerInvariant();
-        if (string.IsNullOrEmpty(host) ||
-            string.Equals(host, "localhost", StringComparison.Ordinal) ||
-            host.EndsWith(".localhost", StringComparison.Ordinal) ||
-            host.EndsWith(".local", StringComparison.Ordinal) ||
-            host.EndsWith(".internal", StringComparison.Ordinal) ||
-            host.EndsWith(".home.arpa", StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        if (IPAddress.TryParse(host, out var ip))
-        {
-            return IsPrivateOrLocalIp(ip);
-        }
-
-        return false;
-    }
-
-    public static bool IsPrivateOrLocalIp(IPAddress address)
-    {
-        ArgumentNullException.ThrowIfNull(address);
-        if (address.IsIPv4MappedToIPv6)
-        {
-            address = address.MapToIPv4();
-        }
-
-        if (IPAddress.IsLoopback(address))
-        {
-            return true;
-        }
-
-        if (address.AddressFamily == AddressFamily.InterNetwork)
-        {
-            var b = address.GetAddressBytes();
-            return b[0] == 0 ||                                      // 0.0.0.0/8
-                   b[0] == 10 ||                                     // 10.0.0.0/8
-                   (b[0] == 100 && b[1] >= 64 && b[1] <= 127) ||     // 100.64.0.0/10 (CGNAT)
-                   b[0] == 127 ||                                    // 127.0.0.0/8
-                   (b[0] == 169 && b[1] == 254) ||                   // 169.254.0.0/16 (Link-local / Cloud metadata)
-                   (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||      // 172.16.0.0/12
-                   (b[0] == 192 && b[1] == 168) ||                   // 192.168.0.0/16
-                   b[0] >= 224;                                      // Multicast & Reserved
-        }
-
-        if (address.AddressFamily == AddressFamily.InterNetworkV6)
-        {
-            if (address.IsIPv6LinkLocal ||
-                address.IsIPv6SiteLocal ||
-                address.IsIPv6Multicast ||
-                address.Equals(IPAddress.IPv6Any) ||
-                address.Equals(IPAddress.IPv6None))
-            {
-                return true;
-            }
-
-            var b = address.GetAddressBytes();
-            return (b[0] & 0xFE) == 0xFC; // fc00::/7 Unique Local Address
-        }
-
-        return true;
-    }
+    public static bool IsPrivateOrLocalIp(IPAddress address) => NetworkSafetyHelper.IsPrivateOrLocalIp(address);
 
     public static Task<WebPageFetchResult> FetchReadableTextAsync(
         Uri url,
@@ -136,80 +70,85 @@ public static partial class WebPageContentFetcher
             MaxExtractedChars,
             blockPrivateNetwork: false,
             overrideClient: overrideClient,
+            timeoutSeconds: 12,
+            dnsResolver: null,
             cancellationToken: cancellationToken);
 
-    public static async Task<WebPageFetchResult> FetchReadableTextAsync(
+    public static Task<WebPageFetchResult> FetchReadableTextAsync(
         Uri url,
         GlobalChatSettings settings,
         int maxExtractedChars,
         bool blockPrivateNetwork,
         HttpClient? overrideClient = null,
         int timeoutSeconds = 12,
+        CancellationToken cancellationToken = default) =>
+        FetchReadableTextAsync(
+            url,
+            settings,
+            maxExtractedChars,
+            blockPrivateNetwork,
+            overrideClient,
+            timeoutSeconds,
+            dnsResolver: null,
+            cancellationToken);
+
+    public static async Task<WebPageFetchResult> FetchReadableTextAsync(
+        Uri url,
+        GlobalChatSettings settings,
+        int maxExtractedChars,
+        bool blockPrivateNetwork,
+        HttpClient? overrideClient,
+        int timeoutSeconds,
+        Func<string, CancellationToken, Task<IPAddress[]>>? dnsResolver,
         CancellationToken cancellationToken = default)
     {
-        if (url.Scheme is not ("http" or "https"))
+        ArgumentNullException.ThrowIfNull(url);
+        settings ??= GlobalChatSettings.Default;
+
+        if (!url.IsAbsoluteUri || url.Scheme is not ("http" or "https"))
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "仅支持抓取 http/https 网页链接。");
+            return new WebPageFetchResult(false, url.ToString(), string.Empty, string.Empty, "仅支持抓取 http/https 网页链接。");
         }
 
         var effectiveMaxChars = Math.Clamp(maxExtractedChars, 1000, 15_000);
-        if (blockPrivateNetwork)
+        if (blockPrivateNetwork && IsPrivateOrLocalUri(url))
         {
-            if (IsPrivateOrLocalUri(url))
-            {
-                return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "安全限制：AI 工具禁止访问本机或内网/保留网段地址。");
-            }
-
-            if (overrideClient is null &&
-                string.IsNullOrWhiteSpace(settings.HttpProxy) &&
-                !IPAddress.TryParse(url.DnsSafeHost.Trim('[', ']'), out _))
-            {
-                try
-                {
-                    using var dnsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    dnsCts.CancelAfter(TimeSpan.FromSeconds(4));
-                    var resolvedIps = await Dns.GetHostAddressesAsync(url.DnsSafeHost, dnsCts.Token).ConfigureAwait(false);
-                    if (resolvedIps.Any(IsPrivateOrLocalIp))
-                    {
-                        return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "安全限制：目标域名解析到本机或内网地址，已拒绝抓取。");
-                    }
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch
-                {
-                    // Let HttpClient handle or report connectivity/DNS errors cleanly
-                }
-            }
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "安全限制：AI 工具禁止访问本机或内网/保留网段地址。");
         }
 
         var effectiveTimeoutSeconds = Math.Clamp(timeoutSeconds, 5, 30);
-        var client = overrideClient ?? AiProviderBase.GetPooledHttpClient(settings);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(effectiveTimeoutSeconds));
 
+        var hasExplicitDns = dnsResolver is not null;
+        var hasProxy = !string.IsNullOrWhiteSpace(settings.HttpProxy);
+        var skipDnsLookup = !hasExplicitDns && (overrideClient is not null || hasProxy);
+
         try
         {
-            using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ExtensionQuickAsk/0.1");
-            req.Headers.TryAddWithoutValidation("Accept", "text/html,text/plain,application/xhtml+xml,application/json;q=0.8,*/*;q=0.5");
+            var client = overrideClient ?? GetOrCreateHttpClient(settings);
 
-            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+            using var resp = await NetworkSafetyHelper.SendWithSafeRedirectsAsync(
+                client,
+                url,
+                CreateFetchRequest,
+                validatePrivateNetwork: blockPrivateNetwork,
+                maxRedirects: MaxRedirects,
+                dnsResolver: dnsResolver,
+                skipDnsLookup: skipDnsLookup,
+                failClosedOnDnsError: hasExplicitDns,
+                completionOption: HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken: cts.Token).ConfigureAwait(false);
+
             var finalUri = resp.RequestMessage?.RequestUri ?? url;
-            if (blockPrivateNetwork && IsPrivateOrLocalUri(finalUri))
-            {
-                return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "安全限制：目标链接重定向到了本机或内网地址，已拦截。");
-            }
-
             if (!resp.IsSuccessStatusCode)
             {
                 return new WebPageFetchResult(false, finalUri.AbsoluteUri, string.Empty, string.Empty, $"网页返回 HTTP {(int)resp.StatusCode}。");
             }
 
             await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
-            var rawText = await ReadLimitedUtf8Async(stream, MaxDownloadBytes, cts.Token).ConfigureAwait(false);
+            var charset = resp.Content.Headers.ContentType?.CharSet;
+            var rawText = await ReadLimitedTextAsync(stream, charset, MaxDownloadBytes, cts.Token).ConfigureAwait(false);
             var mediaType = resp.Content.Headers.ContentType?.MediaType ?? string.Empty;
 
             if (mediaType.Contains("html", StringComparison.OrdinalIgnoreCase) || rawText.Contains("<html", StringComparison.OrdinalIgnoreCase) || rawText.Contains("<body", StringComparison.OrdinalIgnoreCase))
@@ -238,14 +177,48 @@ public static partial class WebPageContentFetcher
                 ? new WebPageFetchResult(false, finalUri.AbsoluteUri, finalUri.Host, string.Empty, "目标页面正文为空。")
                 : new WebPageFetchResult(true, finalUri.AbsoluteUri, finalUri.Host, Truncate(plain, effectiveMaxChars));
         }
+        catch (NetworkSafetyException ex)
+        {
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, ex.Message);
+        }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, $"抓取网页超时（{effectiveTimeoutSeconds} 秒）。");
         }
         catch (Exception ex)
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, $"抓取网页失败：{ex.Message}");
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, $"抓取网页失败：{SecretRedactor.Redact(ex.Message)}");
         }
+    }
+
+    private static HttpRequestMessage CreateFetchRequest(Uri targetUri)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Get, targetUri);
+        req.Headers.TryAddWithoutValidation("User-Agent", FetchUserAgent);
+        req.Headers.TryAddWithoutValidation("Accept", "text/html,text/plain,application/xhtml+xml,application/json;q=0.8,*/*;q=0.5");
+        return req;
+    }
+
+    private static HttpClient GetOrCreateHttpClient(GlobalChatSettings settings)
+    {
+        var proxyKey = settings.HttpProxy?.Trim() ?? string.Empty;
+        if (!string.IsNullOrEmpty(proxyKey) && !Uri.TryCreate(proxyKey, UriKind.Absolute, out _))
+        {
+            throw new InvalidOperationException($"HTTP 代理地址格式无效：{settings.HttpProxy}（示例：http://127.0.0.1:7890）。");
+        }
+
+        return PooledClients.GetOrAdd(proxyKey, static key =>
+        {
+            var handler = NetworkSafetyHelper.CreateSafeHttpHandler(
+                proxyUrl: key,
+                allowAutoRedirect: false,
+                pooledConnectionLifetime: TimeSpan.FromMinutes(3),
+                connectTimeout: TimeSpan.FromSeconds(15));
+            return new HttpClient(handler, disposeHandler: true)
+            {
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+        });
     }
 
     public static (string Title, string Content) ExtractFromHtml(string html)
@@ -419,7 +392,24 @@ public static partial class WebPageContentFetcher
         return null;
     }
 
-    private static async Task<string> ReadLimitedUtf8Async(Stream stream, int maxBytes, CancellationToken ct)
+    private static async Task<string> ReadLimitedTextAsync(
+        Stream stream,
+        string? contentTypeCharSet,
+        int maxBytes,
+        CancellationToken ct)
+    {
+        var rawBytes = await ReadLimitedBytesAsync(stream, maxBytes, ct).ConfigureAwait(false);
+        if (rawBytes.Length == 0)
+        {
+            return string.Empty;
+        }
+
+        var (encoding, bomLength) = ResolveResponseEncoding(contentTypeCharSet, rawBytes);
+        var decoded = encoding.GetString(rawBytes, bomLength, rawBytes.Length - bomLength);
+        return decoded.TrimStart('\uFEFF');
+    }
+
+    private static async Task<byte[]> ReadLimitedBytesAsync(Stream stream, int maxBytes, CancellationToken ct)
     {
         using var ms = new MemoryStream();
         var buffer = new byte[8192];
@@ -437,7 +427,96 @@ public static partial class WebPageContentFetcher
             remaining -= read;
         }
 
-        return Encoding.UTF8.GetString(ms.ToArray());
+        return ms.ToArray();
+    }
+
+    internal static (Encoding Encoding, int BomLength) ResolveResponseEncoding(string? contentTypeCharSet, byte[] rawBytes)
+    {
+        // 1. Respect explicit Byte Order Mark (BOM) when present
+        if (rawBytes.Length >= 4 &&
+            rawBytes[0] == 0xFF && rawBytes[1] == 0xFE && rawBytes[2] == 0x00 && rawBytes[3] == 0x00)
+        {
+            return (Encoding.UTF32, 4);
+        }
+
+        if (rawBytes.Length >= 4 &&
+            rawBytes[0] == 0x00 && rawBytes[1] == 0x00 && rawBytes[2] == 0xFE && rawBytes[3] == 0xFF)
+        {
+            return (new UTF32Encoding(bigEndian: true, byteOrderMark: true), 4);
+        }
+
+        if (rawBytes.Length >= 3 &&
+            rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF)
+        {
+            return (Encoding.UTF8, 3);
+        }
+
+        if (rawBytes.Length >= 2 && rawBytes[0] == 0xFF && rawBytes[1] == 0xFE)
+        {
+            return (Encoding.Unicode, 2);
+        }
+
+        if (rawBytes.Length >= 2 && rawBytes[0] == 0xFE && rawBytes[1] == 0xFF)
+        {
+            return (Encoding.BigEndianUnicode, 2);
+        }
+
+        // 2. Respect HTTP Content-Type charset header
+        if (TryResolveEncoding(contentTypeCharSet, out var headerEncoding))
+        {
+            return (headerEncoding, 0);
+        }
+
+        // 3. Fallback to HTML <meta charset="..."> sniff in leading bytes
+        var sniffLen = Math.Min(rawBytes.Length, 2048);
+        var asciiHead = Encoding.ASCII.GetString(rawBytes, 0, sniffLen);
+        var metaCharsetMatch = HtmlMetaCharsetRegex().Match(asciiHead);
+        if (metaCharsetMatch.Success && TryResolveEncoding(metaCharsetMatch.Groups[1].Value, out var metaEncoding))
+        {
+            return (metaEncoding, 0);
+        }
+
+        // 4. Safe UTF-8 fallback
+        return (Encoding.UTF8, 0);
+    }
+
+    private static bool TryResolveEncoding(string? rawCharset, [NotNullWhen(true)] out Encoding? encoding)
+    {
+        encoding = null;
+        if (string.IsNullOrWhiteSpace(rawCharset))
+        {
+            return false;
+        }
+
+        var normalized = rawCharset.Trim().Trim('"', '\'').Trim();
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return false;
+        }
+
+        var mapped = normalized.ToLowerInvariant() switch
+        {
+            "utf8" => "utf-8",
+            "utf16" or "utf-16le" or "ucs-2" => "utf-16",
+            "utf32" or "utf-32le" => "utf-32",
+            "latin1" or "latin-1" or "iso_8859-1" => "iso-8859-1",
+            "ascii" => "us-ascii",
+            _ => normalized,
+        };
+
+        try
+        {
+            encoding = Encoding.GetEncoding(mapped);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
     }
 
     private static string NormalizeWhitespace(string input)
@@ -500,4 +579,7 @@ public static partial class WebPageContentFetcher
 
     [GeneratedRegex(@"([a-zA-Z0-9_-]+)\s*=\s*(?:""([^""]*)""|'([^']*)'|([^\s>""']+))", RegexOptions.Compiled)]
     private static partial Regex HtmlAttributeRegex();
+
+    [GeneratedRegex(@"<meta\b[^>]*\bcharset\s*=\s*[""']?\s*([a-zA-Z0-9._-]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex HtmlMetaCharsetRegex();
 }

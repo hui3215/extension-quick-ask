@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
@@ -197,6 +198,141 @@ public sealed class WebPageContentFetcherTests
         Assert.Contains("https://www.eso.org/images/large/milkyway.jpg", res.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("favicon.ico", res.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("data:image", res.Content, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FetchReadableTextAsync_BlocksRedirectToLoopbackBeforeDispatchingSecondRequest()
+    {
+        var requestedUris = new List<string>();
+        using var client = new HttpClient(new StubHandler(req =>
+        {
+            requestedUris.Add(req.RequestUri!.AbsoluteUri);
+            var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+            redirect.Headers.Location = new Uri("http://127.0.0.1:9000/secret");
+            return redirect;
+        }));
+
+        var res = await WebPageContentFetcher.FetchReadableTextAsync(
+            new Uri("https://public.example.com/article"),
+            GlobalChatSettings.Default,
+            maxExtractedChars: 4000,
+            blockPrivateNetwork: true,
+            overrideClient: client,
+            timeoutSeconds: 10,
+            dnsResolver: (_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }),
+            cancellationToken: CancellationToken.None);
+
+        Assert.False(res.Success);
+        Assert.Contains("重定向", res.ErrorMessage ?? string.Empty, StringComparison.Ordinal);
+        Assert.Single(requestedUris);
+        Assert.Equal("https://public.example.com/article", requestedUris[0]);
+    }
+
+    [Fact]
+    public async Task FetchReadableTextAsync_BlocksDnsResolvingToPrivateIpBeforeRequest_AndFollowsValidPublicRedirectWithUpdatedUserAgent()
+    {
+        var dnsBlockedSent = false;
+        using var blockedClient = new HttpClient(new StubHandler(_ =>
+        {
+            dnsBlockedSent = true;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+
+        var dnsBlocked = await WebPageContentFetcher.FetchReadableTextAsync(
+            new Uri("https://rebind.example.test/secret"),
+            GlobalChatSettings.Default,
+            maxExtractedChars: 4000,
+            blockPrivateNetwork: true,
+            overrideClient: blockedClient,
+            timeoutSeconds: 10,
+            dnsResolver: (_, _) => Task.FromResult(new[] { IPAddress.Parse("192.168.1.10") }),
+            cancellationToken: CancellationToken.None);
+
+        Assert.False(dnsBlocked.Success);
+        Assert.False(dnsBlockedSent);
+        Assert.Contains("内网", dnsBlocked.ErrorMessage ?? string.Empty, StringComparison.Ordinal);
+
+        string? capturedUserAgent = null;
+        using var redirectClient = new HttpClient(new StubHandler(req =>
+        {
+            capturedUserAgent = req.Headers.UserAgent.ToString();
+            if (req.RequestUri!.AbsoluteUri == "https://docs.example.com/old")
+            {
+                var r = new HttpResponseMessage(HttpStatusCode.MovedPermanently);
+                r.Headers.Location = new Uri("https://docs.example.com/new");
+                return r;
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><head><title>New Guide</title></head><body><p>Updated page.</p></body></html>", Encoding.UTF8, "text/html"),
+            };
+        }));
+
+        var followed = await WebPageContentFetcher.FetchReadableTextAsync(
+            new Uri("https://docs.example.com/old"),
+            GlobalChatSettings.Default,
+            maxExtractedChars: 4000,
+            blockPrivateNetwork: true,
+            overrideClient: redirectClient,
+            timeoutSeconds: 10,
+            dnsResolver: (_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }),
+            cancellationToken: CancellationToken.None);
+
+        Assert.True(followed.Success);
+        Assert.Equal("https://docs.example.com/new", followed.Url);
+        Assert.Equal("New Guide", followed.Title);
+        Assert.Contains("Updated page.", followed.Content, StringComparison.Ordinal);
+        Assert.Contains("ExtensionQuickAsk/0.4", capturedUserAgent ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain("ExtensionQuickAsk/0.1", capturedUserAgent ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FetchReadableTextAsync_RespectsContentTypeCharset_AndFallsBackSafelyToUtf8()
+    {
+        const string latinHtml = "<html><head><title>Café</title></head><body><p>Résumé naïve</p></body></html>";
+        var latinBytes = Encoding.Latin1.GetBytes(latinHtml);
+
+        using var latinClient = new HttpClient(new StubHandler(_ =>
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(latinBytes),
+            };
+            resp.Content.Headers.ContentType = new MediaTypeHeaderValue("text/html") { CharSet = "iso-8859-1" };
+            return resp;
+        }));
+
+        var latinRes = await WebPageContentFetcher.FetchReadableTextAsync(
+            new Uri("https://latin.example.com/menu"),
+            GlobalChatSettings.Default,
+            latinClient,
+            CancellationToken.None);
+
+        Assert.True(latinRes.Success);
+        Assert.Equal("Café", latinRes.Title);
+        Assert.Contains("Résumé naïve", latinRes.Content, StringComparison.Ordinal);
+
+        var utf8FallbackBytes = Encoding.UTF8.GetBytes("<html><head><title>中文标题</title></head><body><p>安全回退测试</p></body></html>");
+        using var unknownCharsetClient = new HttpClient(new StubHandler(_ =>
+        {
+            var resp = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(utf8FallbackBytes),
+            };
+            resp.Content.Headers.ContentType = new MediaTypeHeaderValue("text/html") { CharSet = "x-unsupported-charset-999" };
+            return resp;
+        }));
+
+        var fallbackRes = await WebPageContentFetcher.FetchReadableTextAsync(
+            new Uri("https://fallback.example.com/page"),
+            GlobalChatSettings.Default,
+            unknownCharsetClient,
+            CancellationToken.None);
+
+        Assert.True(fallbackRes.Success);
+        Assert.Equal("中文标题", fallbackRes.Title);
+        Assert.Contains("安全回退测试", fallbackRes.Content, StringComparison.Ordinal);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

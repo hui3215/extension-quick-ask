@@ -399,6 +399,217 @@ public sealed class RemoteImageCacheAndPlaceholderTests
         }
     }
 
+    [Fact]
+    public async Task RemoteImageCacheService_BlocksDirectPrivateUrlsDnsPrivateIpsAnd302LoopbackRedirects()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"quickask_rem_ssrf_{Guid.NewGuid():N}");
+        var requestedUris = new List<string>();
+
+        using var handler = new StubHttpHandler((req, _) =>
+        {
+            lock (requestedUris)
+            {
+                requestedUris.Add(req.RequestUri!.AbsoluteUri);
+            }
+
+            if (req.RequestUri!.AbsoluteUri == "https://public.example.com/redirect-to-loopback.png")
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("http://127.0.0.1:8080/secret.png");
+                return Task.FromResult(redirect);
+            }
+
+            if (req.RequestUri.AbsoluteUri == "https://public.example.com/redirect-to-cdn.png")
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.MovedPermanently);
+                redirect.Headers.Location = new Uri("https://cdn.example.com/final.png");
+                return Task.FromResult(redirect);
+            }
+
+            var ok = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(MinimalValidPng),
+            };
+            ok.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            return Task.FromResult(ok);
+        });
+
+        Task<IPAddress[]> OfflineDns(string host, CancellationToken _) =>
+            host.Equals("rebind.evil.test", StringComparison.OrdinalIgnoreCase)
+                ? Task.FromResult(new[] { IPAddress.Parse("10.0.0.8") })
+                : Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") });
+
+        try
+        {
+            using var cache = new RemoteImageCacheService(
+                cacheDirectory: tempDir,
+                overrideHandler: handler,
+                notifyDebounceMs: 0,
+                dnsResolver: OfflineDns);
+
+            // 1. Direct loopback / private / metadata URLs are rejected synchronously with zero HTTP calls
+            foreach (var blockedUrl in new[]
+                     {
+                         "http://127.0.0.1/secret.png",
+                         "http://localhost:8080/a.png",
+                         "http://169.254.169.254/latest/meta-data/",
+                         "http://[::1]:5000/img.png",
+                         "http://printer.local/logo.png",
+                     })
+            {
+                var res = cache.ResolveOrQueue(new RemoteImageRequest(blockedUrl, "内网图", null, null, false));
+                Assert.Equal(RemoteImageLoadState.Failed, res.State);
+                Assert.Null(res.LocalFilePath);
+                Assert.False(string.IsNullOrWhiteSpace(res.PlaceholderFilePath));
+                Assert.True(File.Exists(res.PlaceholderFilePath));
+                Assert.Contains("安全限制", res.ErrorMessage ?? string.Empty, StringComparison.Ordinal);
+                Assert.False(cache.Retry(blockedUrl));
+            }
+
+            Assert.Empty(requestedUris);
+
+            // 2. Host whose DNS resolves to private IP is blocked before any HTTP request is dispatched
+            const string dnsPrivateUrl = "https://rebind.evil.test/pic.png";
+            var dnsBlockedDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            cache.ImageUpdated += () =>
+            {
+                var p = cache.ResolveOrQueue(new RemoteImageRequest(dnsPrivateUrl, "DNS内网", null, null, false));
+                if (p.State == RemoteImageLoadState.Failed)
+                {
+                    dnsBlockedDone.TrySetResult(true);
+                }
+            };
+            _ = cache.ResolveOrQueue(new RemoteImageRequest(dnsPrivateUrl, "DNS内网", null, null, false));
+            await dnsBlockedDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var dnsRes = cache.ResolveOrQueue(new RemoteImageRequest(dnsPrivateUrl, "DNS内网", null, null, false));
+            Assert.Equal(RemoteImageLoadState.Failed, dnsRes.State);
+            Assert.Contains("内网", dnsRes.ErrorMessage ?? string.Empty, StringComparison.Ordinal);
+            Assert.Empty(requestedUris);
+
+            // 3. 302 redirect from public URL to 127.0.0.1 is intercepted BEFORE sending second hop
+            const string redirectSsrfUrl = "https://public.example.com/redirect-to-loopback.png";
+            var redirectBlockedDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            cache.ImageUpdated += () =>
+            {
+                var p = cache.ResolveOrQueue(new RemoteImageRequest(redirectSsrfUrl, "重定向拦截", null, null, false));
+                if (p.State == RemoteImageLoadState.Failed)
+                {
+                    redirectBlockedDone.TrySetResult(true);
+                }
+            };
+            _ = cache.ResolveOrQueue(new RemoteImageRequest(redirectSsrfUrl, "重定向拦截", null, null, false));
+            await redirectBlockedDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var redirectRes = cache.ResolveOrQueue(new RemoteImageRequest(redirectSsrfUrl, "重定向拦截", null, null, false));
+            Assert.Equal(RemoteImageLoadState.Failed, redirectRes.State);
+            Assert.Contains("重定向", redirectRes.ErrorMessage ?? string.Empty, StringComparison.Ordinal);
+            Assert.DoesNotContain(requestedUris, u => u.Contains("127.0.0.1", StringComparison.Ordinal));
+            Assert.Contains(redirectSsrfUrl, requestedUris);
+
+            // 4. Legitimate public redirect succeeds and caches image
+            const string validRedirectUrl = "https://public.example.com/redirect-to-cdn.png";
+            var validRedirectDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            cache.ImageUpdated += () =>
+            {
+                var p = cache.ResolveOrQueue(new RemoteImageRequest(validRedirectUrl, "正常重定向", null, null, false));
+                if (p.State == RemoteImageLoadState.Ready)
+                {
+                    validRedirectDone.TrySetResult(true);
+                }
+            };
+            _ = cache.ResolveOrQueue(new RemoteImageRequest(validRedirectUrl, "正常重定向", null, null, false));
+            await validRedirectDone.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var validRes = cache.ResolveOrQueue(new RemoteImageRequest(validRedirectUrl, "正常重定向", null, null, false));
+            Assert.Equal(RemoteImageLoadState.Ready, validRes.State);
+            Assert.True(File.Exists(validRes.LocalFilePath));
+        }
+        finally
+        {
+            TryDeleteDirectory(tempDir);
+        }
+    }
+
+    [Fact]
+    public async Task RemoteImageCacheService_WhenRemoteLoadingDisabled_SkipsDownloadReturnsPlaceholderAndCanReEnable()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"quickask_rem_priv_{Guid.NewGuid():N}");
+        var requestCount = 0;
+        var enabledBySetting = false;
+
+        using var handler = new StubHttpHandler((_, _) =>
+        {
+            Interlocked.Increment(ref requestCount);
+            var ok = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(MinimalValidPng),
+            };
+            ok.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            return Task.FromResult(ok);
+        });
+
+        try
+        {
+            const string url = "https://images.example.com/privacy-check.png";
+            using var cache = new RemoteImageCacheService(
+                cacheDirectory: tempDir,
+                overrideHandler: handler,
+                notifyDebounceMs: 0,
+                isRemoteLoadingEnabled: () => enabledBySetting);
+
+            // Disabled via delegate: zero network calls, returns local placeholder, Retry returns false
+            var disabledRes = cache.ResolveOrQueue(new RemoteImageRequest(url, "隐私测试图", null, null, false));
+            Assert.Equal(RemoteImageLoadState.Failed, disabledRes.State);
+            Assert.Null(disabledRes.LocalFilePath);
+            Assert.False(string.IsNullOrWhiteSpace(disabledRes.PlaceholderFilePath));
+            Assert.True(File.Exists(disabledRes.PlaceholderFilePath));
+            Assert.Contains("关闭", disabledRes.ErrorMessage ?? string.Empty, StringComparison.Ordinal);
+            Assert.False(cache.Retry(url));
+            Assert.Equal(0, requestCount);
+
+            // Markdown pipeline substitutes local placeholder instead of leaking raw https URL to host renderer
+            var normalizedMd = MarkdownImageProcessor.NormalizeForCmdPal(
+                $"![隐私测试图]({url})",
+                remoteImageResolver: cache.ResolveOrQueue);
+            Assert.Contains("ph_err_", normalizedMd, StringComparison.Ordinal);
+            Assert.DoesNotContain(url, normalizedMd, StringComparison.Ordinal);
+
+            // Also verify property switch independently blocks when delegate is true
+            enabledBySetting = true;
+            cache.AllowRemoteImageLoading = false;
+            var propDisabledRes = cache.ResolveOrQueue(new RemoteImageRequest(url, "隐私测试图", null, null, false));
+            Assert.Equal(RemoteImageLoadState.Failed, propDisabledRes.State);
+            Assert.False(cache.Retry(url));
+            Assert.Equal(0, requestCount);
+
+            // Re-enable both switches: download proceeds normally and reaches Ready
+            var readySignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            cache.ImageUpdated += () =>
+            {
+                var p = cache.ResolveOrQueue(new RemoteImageRequest(url, "隐私测试图", null, null, false));
+                if (p.State == RemoteImageLoadState.Ready)
+                {
+                    readySignal.TrySetResult(true);
+                }
+            };
+
+            cache.AllowRemoteImageLoading = true;
+            var loadingRes = cache.ResolveOrQueue(new RemoteImageRequest(url, "隐私测试图", null, null, false));
+            Assert.Equal(RemoteImageLoadState.Loading, loadingRes.State);
+            await readySignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            var readyRes = cache.ResolveOrQueue(new RemoteImageRequest(url, "隐私测试图", null, null, false));
+            Assert.Equal(RemoteImageLoadState.Ready, readyRes.State);
+            Assert.True(File.Exists(readyRes.LocalFilePath));
+            Assert.Equal(1, requestCount);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempDir);
+        }
+    }
+
     private static void TryDeleteDirectory(string path)
     {
         try

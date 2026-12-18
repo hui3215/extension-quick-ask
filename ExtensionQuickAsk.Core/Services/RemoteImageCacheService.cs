@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -47,6 +48,11 @@ public sealed class RemoteImageCacheService : IDisposable
     private const int MaxConcurrentDownloads = 4;
     private const int DefaultTimeoutSeconds = 25;
     private const int MaxPlaceholderFiles = 160;
+    private const int MaxRedirects = NetworkSafetyHelper.DefaultMaxRedirects;
+    private const string RemoteLoadingDisabledMessage = "已关闭远程图片自动加载";
+    private const string PrivateNetworkBlockedMessage = "安全限制：禁止访问本机或内网图片地址";
+    private const string ImageUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ExtensionQuickAsk/0.4";
 
     private static readonly string[] CachedImageExtensions =
     [
@@ -57,6 +63,8 @@ public sealed class RemoteImageCacheService : IDisposable
     private readonly string _placeholderDirectory;
     private readonly Func<bool> _isDarkThemeDetector;
     private readonly Func<string?>? _proxyUrlProvider;
+    private readonly Func<bool>? _isRemoteLoadingEnabled;
+    private readonly Func<string, CancellationToken, Task<IPAddress[]>>? _dnsResolver;
     private readonly HttpMessageHandler? _overrideHandler;
     private readonly int _maxCachedFiles;
     private readonly long _maxCacheBytes;
@@ -77,6 +85,7 @@ public sealed class RemoteImageCacheService : IDisposable
     private int _writesSincePrune;
     private int _placeholderWritesSincePrune;
     private int _notifyPending;
+    private volatile bool _allowRemoteImageLoading = true;
     private bool _disposed;
 
     public RemoteImageCacheService(
@@ -87,7 +96,9 @@ public sealed class RemoteImageCacheService : IDisposable
         int maxCachedFiles = 200,
         long maxCacheBytes = 150L * 1024 * 1024,
         int timeoutSeconds = DefaultTimeoutSeconds,
-        int notifyDebounceMs = 120)
+        int notifyDebounceMs = 120,
+        Func<bool>? isRemoteLoadingEnabled = null,
+        Func<string, CancellationToken, Task<IPAddress[]>>? dnsResolver = null)
     {
         var root = string.IsNullOrWhiteSpace(cacheDirectory)
             ? Path.Combine(Path.GetTempPath(), "ExtensionQuickAsk_ImageCache")
@@ -96,6 +107,8 @@ public sealed class RemoteImageCacheService : IDisposable
         _placeholderDirectory = Path.Combine(root, "Placeholders");
         _isDarkThemeDetector = isDarkThemeDetector ?? (() => true);
         _proxyUrlProvider = proxyUrlProvider;
+        _isRemoteLoadingEnabled = isRemoteLoadingEnabled;
+        _dnsResolver = dnsResolver;
         _overrideHandler = overrideHandler;
         _maxCachedFiles = Math.Max(16, maxCachedFiles);
         _maxCacheBytes = Math.Max(4L * 1024 * 1024, maxCacheBytes);
@@ -111,6 +124,20 @@ public sealed class RemoteImageCacheService : IDisposable
     public string CacheDirectory => _remoteDirectory;
 
     public string PlaceholderDirectory => _placeholderDirectory;
+
+    /// <summary>
+    /// Controls whether remote image downloads are permitted. When <c>false</c> (or when the
+    /// constructor's <c>isRemoteLoadingEnabled</c> delegate returns <c>false</c>), remote fetches
+    /// are skipped without issuing any network requests and a local placeholder is returned.
+    /// </summary>
+    public bool AllowRemoteImageLoading
+    {
+        get => _allowRemoteImageLoading;
+        set => _allowRemoteImageLoading = value;
+    }
+
+    private bool IsRemoteLoadingAllowed() =>
+        _allowRemoteImageLoading && (_isRemoteLoadingEnabled?.Invoke() ?? true);
 
     public RemoteImageResolution ResolveOrQueue(RemoteImageRequest request)
     {
@@ -129,6 +156,16 @@ public sealed class RemoteImageCacheService : IDisposable
             request.HeightHint,
             request.IsCompactContext,
             cleanUrl);
+
+        if (!IsRemoteLoadingAllowed())
+        {
+            return BuildSkippedResolution(cleanUrl, urlHash, host, phW, phH, request.AltText, RemoteLoadingDisabledMessage);
+        }
+
+        if (NetworkSafetyHelper.IsPrivateOrLocalUri(uri))
+        {
+            return BuildSkippedResolution(cleanUrl, urlHash, host, phW, phH, request.AltText, PrivateNetworkBlockedMessage);
+        }
 
         if (_entries.TryGetValue(cleanUrl, out var existing))
         {
@@ -247,13 +284,13 @@ public sealed class RemoteImageCacheService : IDisposable
 
     public bool Retry(string? cleanUrl)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(cleanUrl))
+        if (_disposed || !IsRemoteLoadingAllowed() || string.IsNullOrWhiteSpace(cleanUrl))
         {
             return false;
         }
 
         var trimmed = cleanUrl.Trim();
-        if (!TryValidateRemoteHttpUri(trimmed, out _))
+        if (!TryValidateRemoteHttpUri(trimmed, out var uri) || NetworkSafetyHelper.IsPrivateOrLocalUri(uri))
         {
             return false;
         }
@@ -352,20 +389,32 @@ public sealed class RemoteImageCacheService : IDisposable
                 return;
             }
 
+            if (!IsRemoteLoadingAllowed())
+            {
+                _entries.TryRemove(cleanUrl, out _);
+                return;
+            }
+
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(_timeoutSeconds));
 
+            var targetUri = new Uri(cleanUrl);
             var client = GetOrCreateHttpClient();
-            using var req = new HttpRequestMessage(HttpMethod.Get, cleanUrl);
-            req.Headers.TryAddWithoutValidation(
-                "User-Agent",
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ExtensionQuickAsk/0.3");
-            req.Headers.TryAddWithoutValidation(
-                "Accept",
-                "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+            var hasExplicitDns = _dnsResolver is not null;
+            var hasProxy = _overrideHandler is null && !string.IsNullOrWhiteSpace(_proxyUrlProvider?.Invoke());
+            var skipDnsLookup = !hasExplicitDns && (_overrideHandler is not null || hasProxy);
 
-            using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
-                .ConfigureAwait(false);
+            using var resp = await NetworkSafetyHelper.SendWithSafeRedirectsAsync(
+                client,
+                targetUri,
+                CreateImageRequest,
+                validatePrivateNetwork: true,
+                maxRedirects: MaxRedirects,
+                dnsResolver: _dnsResolver,
+                skipDnsLookup: skipDnsLookup,
+                failClosedOnDnsError: hasExplicitDns,
+                completionOption: HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken: timeoutCts.Token).ConfigureAwait(false);
 
             if (!resp.IsSuccessStatusCode)
             {
@@ -427,6 +476,10 @@ public sealed class RemoteImageCacheService : IDisposable
             }
 
             TriggerImageUpdated(immediate: false);
+        }
+        catch (NetworkSafetyException ex)
+        {
+            MarkFailedIfCurrent(cleanUrl, generation, ex.Message);
         }
         catch (OperationCanceledException) when (_disposed)
         {
@@ -541,19 +594,11 @@ public sealed class RemoteImageCacheService : IDisposable
                 return _sharedClient;
             }
 
-            var handler = new SocketsHttpHandler
-            {
-                AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
-                AllowAutoRedirect = true,
-                MaxAutomaticRedirections = 10,
-                PooledConnectionLifetime = TimeSpan.FromMinutes(3),
-            };
-
-            if (!string.IsNullOrWhiteSpace(proxyUrl) && Uri.TryCreate(proxyUrl, UriKind.Absolute, out var proxyUri))
-            {
-                handler.Proxy = new WebProxy(proxyUri);
-                handler.UseProxy = true;
-            }
+            var handler = NetworkSafetyHelper.CreateSafeHttpHandler(
+                proxyUrl: proxyUrl,
+                allowAutoRedirect: false,
+                pooledConnectionLifetime: TimeSpan.FromMinutes(3),
+                connectTimeout: TimeSpan.FromSeconds(15));
 
             var nextClient = new HttpClient(handler, disposeHandler: true)
             {
@@ -565,6 +610,49 @@ public sealed class RemoteImageCacheService : IDisposable
             _sharedClientProxyKey = proxyUrl;
             return _sharedClient;
         }
+    }
+
+    private RemoteImageResolution BuildSkippedResolution(
+        string cleanUrl,
+        string urlHash,
+        string host,
+        int phW,
+        int phH,
+        string altText,
+        string reason)
+    {
+        var placeholderPath = GetOrCreatePlaceholderPath(
+            urlHash,
+            isError: true,
+            phW,
+            phH,
+            altText,
+            host,
+            reason);
+        if (!string.IsNullOrWhiteSpace(placeholderPath))
+        {
+            RegisterPathMetadata(
+                placeholderPath,
+                new RemoteImagePathMetadata(cleanUrl, RemoteImageLoadState.Failed, null, reason));
+        }
+
+        return new RemoteImageResolution(
+            RemoteImageLoadState.Failed,
+            null,
+            placeholderPath,
+            phW,
+            phH,
+            reason);
+    }
+
+    private static HttpRequestMessage CreateImageRequest(Uri targetUri)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Get, targetUri);
+        req.Headers.TryAddWithoutValidation("User-Agent", ImageUserAgent);
+        req.Headers.TryAddWithoutValidation(
+            "Accept",
+            "image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+        return req;
     }
 
     private string? GetOrCreatePlaceholderPath(

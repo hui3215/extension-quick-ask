@@ -20,7 +20,8 @@ public sealed record RemoteImageRequest(
     string AltText,
     int? WidthHint,
     int? HeightHint,
-    bool IsCompactContext);
+    bool IsCompactContext,
+    bool IsTinyOrBadge = false);
 
 public sealed record RemoteImageResolution(
     RemoteImageLoadState State,
@@ -165,6 +166,11 @@ public sealed class RemoteImageCacheService : IDisposable
         if (NetworkSafetyHelper.IsPrivateOrLocalUri(uri))
         {
             return BuildSkippedResolution(cleanUrl, urlHash, host, phW, phH, request.AltText, PrivateNetworkBlockedMessage);
+        }
+
+        if (request.IsTinyOrBadge)
+        {
+            return new RemoteImageResolution(RemoteImageLoadState.NotRequested, null, null, 0, 0, null);
         }
 
         if (_entries.TryGetValue(cleanUrl, out var existing))

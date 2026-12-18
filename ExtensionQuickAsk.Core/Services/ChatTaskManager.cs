@@ -183,8 +183,24 @@ public sealed class ChatTaskManager : IDisposable
         LaunchGenerationTask(session, assistantMsg, isContinuation: false, usageSource: TokenUsageSources.Chat, attachments, forceWebSearch);
     }
 
+    public bool CanContinueSession(string sessionId)
+    {
+        if (string.IsNullOrWhiteSpace(sessionId) || _disposed || IsSessionRunning(sessionId))
+        {
+            return false;
+        }
+
+        var lastAssistant = _repository.GetLastMessage(sessionId, ChatMessageRole.Assistant);
+        return CanContinueMessage(lastAssistant);
+    }
+
     public bool ContinueGeneration(string sessionId)
     {
+        if (string.IsNullOrWhiteSpace(sessionId) || _disposed)
+        {
+            return false;
+        }
+
         var session = _repository.GetSession(sessionId);
         if (session is null || IsSessionRunning(sessionId))
         {
@@ -197,18 +213,51 @@ public sealed class ChatTaskManager : IDisposable
             return false;
         }
 
-        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        _repository.UpdateMessage(
+        var entry = new ActiveTaskEntry(
+            session.Id,
             lastAssistant!.Id,
-            lastAssistant.Content,
-            lastAssistant.ReasoningContent,
-            MessageStatus.Streaming,
-            null,
-            lastAssistant.ElapsedMs,
-            now);
+            initialContent: lastAssistant.Content,
+            initialReasoning: lastAssistant.ReasoningContent,
+            initialElapsedMs: lastAssistant.ElapsedMs);
 
-        LaunchGenerationTask(session, lastAssistant, isContinuation: true, usageSource: TokenUsageSources.Continuation);
-        return true;
+        if (!_activeTasks.TryAdd(session.Id, entry))
+        {
+            entry.Dispose();
+            return false;
+        }
+
+        try
+        {
+            var freshAssistant = _repository.GetLastMessage(sessionId, ChatMessageRole.Assistant);
+            if (!CanContinueMessage(freshAssistant) || freshAssistant!.Id != lastAssistant.Id)
+            {
+                RemoveActiveEntry(session.Id, entry);
+                return false;
+            }
+
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            _repository.UpdateMessage(
+                freshAssistant.Id,
+                freshAssistant.Content,
+                freshAssistant.ReasoningContent,
+                MessageStatus.Streaming,
+                null,
+                freshAssistant.ElapsedMs,
+                now);
+
+            LaunchGenerationTask(
+                session,
+                freshAssistant,
+                isContinuation: true,
+                usageSource: TokenUsageSources.Continuation,
+                preclaimedEntry: entry);
+            return true;
+        }
+        catch
+        {
+            RemoveActiveEntry(session.Id, entry);
+            throw;
+        }
     }
 
     public static bool CanContinueMessage(ChatMessage? assistantMessage)
@@ -1080,16 +1129,21 @@ public sealed class ChatTaskManager : IDisposable
         bool isContinuation,
         string usageSource,
         IReadOnlyList<ChatAttachment>? attachments = null,
-        bool forceWebSearch = false)
+        bool forceWebSearch = false,
+        ActiveTaskEntry? preclaimedEntry = null)
     {
-        var entry = new ActiveTaskEntry(
+        var entry = preclaimedEntry ?? new ActiveTaskEntry(
             session.Id,
             assistantMsg.Id,
             initialContent: isContinuation ? assistantMsg.Content : string.Empty,
             initialReasoning: isContinuation ? assistantMsg.ReasoningContent : null,
             initialElapsedMs: isContinuation ? assistantMsg.ElapsedMs : 0);
 
-        _activeTasks[session.Id] = entry;
+        if (preclaimedEntry is null)
+        {
+            _activeTasks[session.Id] = entry;
+        }
+
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         _repository.UpdateSessionState(session.Id, SessionRunStatus.Pending, null, 0, now);
         NotifySessionUpdated(session.Id, SessionRunStatus.Pending, isContentDelta: false, requiresListRefresh: true);

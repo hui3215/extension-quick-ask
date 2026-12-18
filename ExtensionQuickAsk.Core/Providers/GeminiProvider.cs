@@ -38,7 +38,7 @@ public sealed class GeminiProvider : AiProviderBase
         var client = CreateHttpClient(globalSettings, out var shouldDispose);
         try
         {
-            HttpResponseMessage response;
+            HttpResponseMessage? response = null;
             Stream? responseStream = null;
             string? nonStreamingJsonBody = null;
 
@@ -53,6 +53,7 @@ public sealed class GeminiProvider : AiProviderBase
                         if (OpenAiCompatibleProvider.IsUnsupportedToolsError(errBody))
                         {
                             response.Dispose();
+                            response = null;
                             allowTools = false;
                             var fallbackPayload = BuildGeminiPayload(request, includeTools: false);
                             response = await SendGeminiPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
@@ -62,20 +63,24 @@ public sealed class GeminiProvider : AiProviderBase
                             var detail = ExtractServerErrorMessage(errBody);
                             var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
                             response.Dispose();
+                            response = null;
                             throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
                         }
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
+                    response?.Dispose();
                     throw;
                 }
                 catch (AiProviderException)
                 {
+                    response?.Dispose();
                     throw;
                 }
                 catch (Exception ex)
                 {
+                    response?.Dispose();
                     throw new AiProviderException(FormatNetworkError(ex, connectDisplaySeconds), innerException: ex);
                 }
 

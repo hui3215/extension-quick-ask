@@ -610,6 +610,78 @@ public sealed class RemoteImageCacheAndPlaceholderTests
         }
     }
 
+    [Fact]
+    public void MarkdownImageProcessor_EnforcesPrivacyAndSsrfOnTinyImagesAndBadges_AndNeverLeaksRawUrlWhenPlaceholderMissing()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"quickask_rem_tiny_{Guid.NewGuid():N}");
+        var requestCount = 0;
+        var enabledBySetting = false;
+
+        using var handler = new StubHttpHandler((_, _) =>
+        {
+            Interlocked.Increment(ref requestCount);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+        });
+
+        try
+        {
+            using var cache = new RemoteImageCacheService(
+                cacheDirectory: tempDir,
+                overrideHandler: handler,
+                notifyDebounceMs: 0,
+                isRemoteLoadingEnabled: () => enabledBySetting);
+
+            // 1. Privacy disabled: tiny 16x16 tracker pixel AND shields.io badge must BOTH be intercepted (zero network requests, no raw https URL leaked)
+            const string trackingAndBadgeMd = """
+                <img src="https://evil.example/pixel.png" width="16" height="16" alt="tracker" />
+                ![CI](https://img.shields.io/badge/build-passing-brightgreen)
+                """;
+            var disabledOut = MarkdownImageProcessor.NormalizeForCmdPal(trackingAndBadgeMd, remoteImageResolver: cache.ResolveOrQueue);
+            Assert.DoesNotContain("https://evil.example", disabledOut, StringComparison.Ordinal);
+            Assert.DoesNotContain("https://img.shields.io", disabledOut, StringComparison.Ordinal);
+            Assert.Contains("ph_err_", disabledOut, StringComparison.Ordinal);
+            Assert.Equal(0, requestCount);
+
+            // 2. Privacy enabled: tiny localhost/metadata SSRF images MUST STILL be intercepted, while public badge still passes through
+            enabledBySetting = true;
+            const string ssrfAndPublicBadgeMd = """
+                <img src="http://127.0.0.1:8080/admin" width="16" alt="local-ssrf" />
+                <img src="http://169.254.169.254/latest/meta-data" height="24" alt="meta-ssrf" />
+                ![CI](https://img.shields.io/badge/build-passing-brightgreen)
+                """;
+            var enabledOut = MarkdownImageProcessor.NormalizeForCmdPal(ssrfAndPublicBadgeMd, remoteImageResolver: cache.ResolveOrQueue);
+            Assert.DoesNotContain("127.0.0.1", enabledOut, StringComparison.Ordinal);
+            Assert.DoesNotContain("169.254.169.254", enabledOut, StringComparison.Ordinal);
+            Assert.Contains("ph_err_", enabledOut, StringComparison.Ordinal);
+            Assert.Contains("https://img.shields.io/badge/build-passing-brightgreen?--x-cmdpal-fit=fit", enabledOut, StringComparison.Ordinal);
+            Assert.Equal(0, requestCount);
+
+            // 3. Defense in depth: if resolver returns Failed WITHOUT a placeholder file path (e.g. disk failure),
+            // MarkdownImageProcessor MUST degrade to plain text and NEVER emit raw ![...](http(s)://...)
+            var noPlaceholderOut = MarkdownImageProcessor.NormalizeForCmdPal(
+                """
+                ![机密图](https://evil.example/secret.png)
+                <img src="http://127.0.0.1/internal.png" width="16" alt="内网像素" />
+                """,
+                remoteImageResolver: _ => new RemoteImageResolution(
+                    RemoteImageLoadState.Failed,
+                    LocalFilePath: null,
+                    PlaceholderFilePath: null,
+                    PlaceholderLogicalWidth: 0,
+                    PlaceholderLogicalHeight: 0,
+                    ErrorMessage: "已拦截"));
+            Assert.DoesNotContain("https://evil.example", noPlaceholderOut, StringComparison.Ordinal);
+            Assert.DoesNotContain("127.0.0.1", noPlaceholderOut, StringComparison.Ordinal);
+            Assert.DoesNotContain("![", noPlaceholderOut, StringComparison.Ordinal);
+            Assert.Contains("[图片已拦截：机密图]", noPlaceholderOut, StringComparison.Ordinal);
+            Assert.Contains("[图片已拦截：内网像素]", noPlaceholderOut, StringComparison.Ordinal);
+        }
+        finally
+        {
+            TryDeleteDirectory(tempDir);
+        }
+    }
+
     private static void TryDeleteDirectory(string path)
     {
         try

@@ -290,15 +290,22 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         LoadSettings();
 
         // Migrate legacy boolean disable flag into single-source three-state notification mode
+        var migratedLegacyNotification = false;
         if (legacyNotificationsDisabled && !string.Equals(_notificationMode.Value, "muted", StringComparison.OrdinalIgnoreCase))
         {
             _notificationMode.Value = "muted";
+            migratedLegacyNotification = true;
         }
 
         // Preserve any persisted custom default provider if LoadSettings left it empty
         if (string.IsNullOrWhiteSpace(_defaultProvider.Value) && !string.IsNullOrWhiteSpace(persistedDefaultProvider))
         {
             _defaultProvider.Value = persistedDefaultProvider;
+        }
+
+        if (migratedLegacyNotification)
+        {
+            SaveSettings();
         }
 
         Settings.SettingsChanged += (_, _) =>
@@ -597,8 +604,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             var legacyBool = TryExtractBoolSetting(root, Namespaced("enableDesktopNotifications"));
             var notifMode = TryExtractStringSetting(root, Namespaced("notificationMode"));
             var legacyDisabled = legacyBool == false &&
-                                 (string.IsNullOrWhiteSpace(notifMode) ||
-                                  string.Equals(notifMode, "all", StringComparison.OrdinalIgnoreCase));
+                                 !string.Equals(notifMode, "muted", StringComparison.OrdinalIgnoreCase);
 
             return (
                 string.IsNullOrWhiteSpace(defaultProvider) ? null : NormalizeProviderId(defaultProvider),

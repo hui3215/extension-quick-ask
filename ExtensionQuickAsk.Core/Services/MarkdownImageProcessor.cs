@@ -470,8 +470,8 @@ public static class MarkdownImageProcessor
                             out var resolved))
                     {
                         var linkHref = TryPeekSurroundingLinkHref(normalized, i, nextPos);
-                        sb.Append(FormatMarkdownImage(alt, resolved.NormalizedUri, title));
-                        if (collectImages)
+                        sb.Append(resolved.BlockedFallbackText ?? FormatMarkdownImage(alt, resolved.NormalizedUri, title));
+                        if (collectImages && !string.IsNullOrEmpty(resolved.NormalizedUri))
                         {
                             images.Add(new ExtractedMarkdownImage(
                                 Index: images.Count + 1,
@@ -511,8 +511,8 @@ public static class MarkdownImageProcessor
                             out var resolved))
                     {
                         var linkHref = TryPeekSurroundingLinkHref(normalized, i, refEnd);
-                        sb.Append(FormatMarkdownImage(refAlt, resolved.NormalizedUri, refDef.Title));
-                        if (collectImages)
+                        sb.Append(resolved.BlockedFallbackText ?? FormatMarkdownImage(refAlt, resolved.NormalizedUri, refDef.Title));
+                        if (collectImages && !string.IsNullOrEmpty(resolved.NormalizedUri))
                         {
                             images.Add(new ExtractedMarkdownImage(
                                 Index: images.Count + 1,
@@ -555,8 +555,8 @@ public static class MarkdownImageProcessor
                             localPathMetadataLookup,
                             out var resolved))
                     {
-                        sb.Append(FormatMarkdownImage(picTag.Alt, resolved.NormalizedUri, picTag.Title));
-                        if (collectImages)
+                        sb.Append(resolved.BlockedFallbackText ?? FormatMarkdownImage(picTag.Alt, resolved.NormalizedUri, picTag.Title));
+                        if (collectImages && !string.IsNullOrEmpty(resolved.NormalizedUri))
                         {
                             images.Add(new ExtractedMarkdownImage(
                                 Index: images.Count + 1,
@@ -594,8 +594,8 @@ public static class MarkdownImageProcessor
                             localPathMetadataLookup,
                             out var resolved))
                     {
-                        sb.Append(FormatMarkdownImage(imgTag.Alt, resolved.NormalizedUri, imgTag.Title));
-                        if (collectImages)
+                        sb.Append(resolved.BlockedFallbackText ?? FormatMarkdownImage(imgTag.Alt, resolved.NormalizedUri, imgTag.Title));
+                        if (collectImages && !string.IsNullOrEmpty(resolved.NormalizedUri))
                         {
                             images.Add(new ExtractedMarkdownImage(
                                 Index: images.Count + 1,
@@ -1540,14 +1540,15 @@ public static class MarkdownImageProcessor
                                 (widthHint.HasValue && widthHint.Value < SmallIconActionBarThresholdPx) ||
                                 (heightHint.HasValue && heightHint.Value < SmallIconActionBarThresholdPx);
 
-            if (remoteImageResolver is not null && !isTinyOrBadge)
+            if (remoteImageResolver is not null)
             {
                 var resolution = remoteImageResolver(new RemoteImageRequest(
                     CleanUrl: cleanUrl,
                     AltText: altText,
                     WidthHint: widthHint,
                     HeightHint: heightHint,
-                    IsCompactContext: isCompactContext));
+                    IsCompactContext: isCompactContext,
+                    IsTinyOrBadge: isTinyOrBadge));
 
                 if (resolution.State == RemoteImageLoadState.Ready &&
                     !string.IsNullOrWhiteSpace(resolution.LocalFilePath) &&
@@ -1585,6 +1586,23 @@ public static class MarkdownImageProcessor
                         HeightHint: resolution.PlaceholderLogicalHeight > 0 ? resolution.PlaceholderLogicalHeight : null,
                         LoadState: resolution.State,
                         LoadError: resolution.ErrorMessage);
+                    return true;
+                }
+
+                // Never fall back to emitting raw http(s):// image Markdown when the resolver handled
+                // or blocked the URL (e.g. privacy disabled, SSRF blocked, or placeholder disk failure).
+                if (resolution.State != RemoteImageLoadState.NotRequested)
+                {
+                    resolved = new ResolvedImageSource(
+                        NormalizedUri: string.Empty,
+                        LocalFilePath: null,
+                        CleanRemoteUrl: cleanUrl,
+                        SourceKind: MarkdownImageSourceKind.RemoteHttp,
+                        WidthHint: null,
+                        HeightHint: null,
+                        LoadState: resolution.State,
+                        LoadError: resolution.ErrorMessage,
+                        BlockedFallbackText: FormatSafeImageFallbackText(altText, resolution.State, resolution.ErrorMessage));
                     return true;
                 }
             }
@@ -1969,6 +1987,22 @@ public static class MarkdownImageProcessor
         int? WidthHint,
         int? HeightHint);
 
+    private static string FormatSafeImageFallbackText(string? altText, RemoteImageLoadState state, string? errorMessage)
+    {
+        var label = state == RemoteImageLoadState.Loading ? "图片加载中" : "图片已拦截";
+        var safeAlt = altText?.Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal)
+            .Replace("[", string.Empty, StringComparison.Ordinal)
+            .Replace("]", string.Empty, StringComparison.Ordinal)
+            .Trim();
+        if (string.IsNullOrWhiteSpace(safeAlt) || string.Equals(safeAlt, "图片", StringComparison.Ordinal))
+        {
+            return string.IsNullOrWhiteSpace(errorMessage) ? $"[{label}]" : $"[{label}：{errorMessage}]";
+        }
+
+        return $"[{label}：{safeAlt}]";
+    }
+
     private readonly record struct ResolvedImageSource(
         string NormalizedUri,
         string? LocalFilePath,
@@ -1977,5 +2011,6 @@ public static class MarkdownImageProcessor
         int? WidthHint,
         int? HeightHint,
         RemoteImageLoadState LoadState,
-        string? LoadError);
+        string? LoadError,
+        string? BlockedFallbackText = null);
 }

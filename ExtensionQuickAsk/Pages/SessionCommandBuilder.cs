@@ -28,6 +28,10 @@ internal static partial class SessionCommandBuilder
         var copyFullReplyCmd = new CopyLatestReplyCommand(services, session.Id, codeBlockOnly: false);
         var copyLastCodeCmd = new CopyLatestReplyCommand(services, session.Id, codeBlockOnly: true);
 
+        var canContinue = !isRunning &&
+                          (effectiveStatus == SessionRunStatus.Paused ||
+                           (effectiveStatus == SessionRunStatus.Error && services.TaskManager.CanContinueSession(session.Id)));
+
         if (isRunning)
         {
             // Primary (Enter): Stop generation
@@ -59,9 +63,9 @@ internal static partial class SessionCommandBuilder
                 Icon = IconCatalog.FollowUp,
             });
         }
-        else if (effectiveStatus == SessionRunStatus.Paused)
+        else if (canContinue)
         {
-            // Primary (Enter): Continue generation
+            // Primary (Enter): Continue generation (supports both Paused and partial Error breakpoint resume)
             list.Add(new CommandContextItem(new AnonymousCommand(() =>
             {
                 services.TaskManager.MarkSessionViewing(session.Id);
@@ -75,7 +79,9 @@ internal static partial class SessionCommandBuilder
             })
             {
                 Title = "继续生成",
-                Subtitle = "从已暂停处自动衔接上下文继续输出",
+                Subtitle = effectiveStatus == SessionRunStatus.Error
+                    ? "从上次中断处自动衔接已生成内容继续输出"
+                    : "从已暂停处自动衔接上下文继续输出",
                 RequestedShortcut = KeyboardShortcuts.ContinueGeneration,
             });
 
@@ -107,8 +113,8 @@ internal static partial class SessionCommandBuilder
             });
         }
 
-        // Ensure Copy Full Reply is always accessible via Ctrl+Shift+C when streaming/paused too
-        if (isRunning || effectiveStatus == SessionRunStatus.Paused)
+        // Ensure Copy Full Reply is always accessible via Ctrl+Shift+C when streaming/continuable too
+        if (isRunning || canContinue)
         {
             list.Add(new CommandContextItem(copyFullReplyCmd)
             {

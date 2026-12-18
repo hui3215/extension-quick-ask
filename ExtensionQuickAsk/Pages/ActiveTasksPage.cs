@@ -156,6 +156,24 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
             }
             else if (eff == SessionRunStatus.Error)
             {
+                if (_services.TaskManager.CanContinueSession(session.Id))
+                {
+                    more.Add(new CommandContextItem(new AnonymousCommand(() =>
+                    {
+                        _services.TaskManager.ContinueGeneration(session.Id);
+                        RaiseItemsChanged();
+                    })
+                    {
+                        Name = "继续生成",
+                        Icon = IconCatalog.ContinuePlay,
+                        Result = CommandResult.KeepOpen(),
+                    })
+                    {
+                        Title = "继续生成",
+                        RequestedShortcut = KeyboardShortcuts.ContinueGeneration,
+                    });
+                }
+
                 more.Add(new CommandContextItem(new AnonymousCommand(() =>
                 {
                     _services.TaskManager.RegenerateLastTurn(session.Id);

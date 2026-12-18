@@ -337,29 +337,36 @@ public static class NetworkSafetyHelper
             var response = await client.SendAsync(request, completionOption, cancellationToken).ConfigureAwait(false);
             if (!IsRedirectStatusCode(response.StatusCode) || response.Headers.Location is null)
             {
-                // Defense in depth: if an injected client unexpectedly followed a redirect automatically,
-                // validate the resulting URI before exposing response data.
-                var finalUri = response.RequestMessage?.RequestUri;
-                if (validatePrivateNetwork &&
-                    finalUri is not null &&
-                    !finalUri.Equals(currentUri))
+                try
                 {
-                    var finalValidation = await ValidateSafeRemoteUriAsync(
-                        finalUri,
-                        dnsResolver,
-                        skipDnsLookup: skipDnsLookup,
-                        failClosedOnDnsError: failClosedOnDnsError,
-                        dnsTimeout: null,
-                        cancellationToken: cancellationToken).ConfigureAwait(false);
-                    if (!finalValidation.IsSafe)
+                    // Defense in depth: if an injected client unexpectedly followed a redirect automatically,
+                    // validate the resulting URI before exposing response data.
+                    var finalUri = response.RequestMessage?.RequestUri;
+                    if (validatePrivateNetwork &&
+                        finalUri is not null &&
+                        !finalUri.Equals(currentUri))
                     {
-                        response.Dispose();
-                        throw new NetworkSafetyException("安全限制：目标链接重定向到了本机或内网地址，已拦截。");
+                        var finalValidation = await ValidateSafeRemoteUriAsync(
+                            finalUri,
+                            dnsResolver,
+                            skipDnsLookup: skipDnsLookup,
+                            failClosedOnDnsError: failClosedOnDnsError,
+                            dnsTimeout: null,
+                            cancellationToken: cancellationToken).ConfigureAwait(false);
+                        if (!finalValidation.IsSafe)
+                        {
+                            throw new NetworkSafetyException("安全限制：目标链接重定向到了本机或内网地址，已拦截。");
+                        }
                     }
-                }
 
-                response.RequestMessage ??= new HttpRequestMessage(request.Method, currentUri);
-                return response;
+                    response.RequestMessage ??= new HttpRequestMessage(request.Method, currentUri);
+                    return response;
+                }
+                catch
+                {
+                    response.Dispose();
+                    throw;
+                }
             }
 
             var statusCode = response.StatusCode;

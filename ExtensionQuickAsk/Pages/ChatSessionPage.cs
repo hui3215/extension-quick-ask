@@ -384,9 +384,10 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             if (req.AttachClipboard)
             {
                 var clip = ClipboardInspectionService.Inspect(loadImageBytes: true);
-                if (clip.ImageAttachment is not null)
+                var clipImages = clip.GetAllImageAttachments();
+                if (clipImages.Count > 0)
                 {
-                    attachments.Add(clip.ImageAttachment);
+                    attachments.AddRange(clipImages);
                 }
 
                 if (!string.IsNullOrWhiteSpace(clip.Text))

@@ -196,6 +196,24 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         }
         else if (effectiveStatus == SessionRunStatus.Error)
         {
+            if (_services.TaskManager.CanContinueSession(session.Id))
+            {
+                list.Add(new CommandContextItem(new AnonymousCommand(() =>
+                {
+                    _services.TaskManager.ContinueGeneration(session.Id);
+                    RaiseItemsChanged();
+                })
+                {
+                    Name = "继续生成",
+                    Icon = IconCatalog.ContinuePlay,
+                    Result = CommandResult.KeepOpen(),
+                })
+                {
+                    Title = "继续生成（后台）",
+                    RequestedShortcut = KeyboardShortcuts.ContinueGeneration,
+                });
+            }
+
             list.Add(new CommandContextItem(new AnonymousCommand(() =>
             {
                 _services.TaskManager.RegenerateLastTurn(session.Id);

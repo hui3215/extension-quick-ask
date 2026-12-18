@@ -497,6 +497,65 @@ public sealed class ChatTaskManagerTests : IDisposable
         Assert.Contains(MarkdownImageProcessor.ImageOutputSystemHint, capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task ContinueGeneration_CanContinueSessionAndConcurrentCallsLaunchOnlySingleTask()
+    {
+        var providerInvocations = 0;
+        var fakeProvider = new FakeStreamingProvider(
+            [new AiStreamChunk(AiChunkKind.Content, "已输出片段")],
+            delayPerChunkMs: 10,
+            onRequestCaptured: _ => Interlocked.Increment(ref providerInvocations),
+            errorAfterChunks: new AiProviderException("流式响应空闲超时"));
+
+        using var manager = CreateManager(fakeProvider, () => true);
+
+        // 1. Session ends in Error with partial content -> CanContinueSession must be true
+        var partialErrSession = manager.CreateSession();
+        manager.StartPrompt(partialErrSession.Id, "请生成长报告");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(partialErrSession.Id), 3000);
+        Assert.True(manager.CanContinueSession(partialErrSession.Id));
+
+        // 2. Session ends in Error with NO content/reasoning -> CanContinueSession must be false
+        var emptyErrSession = manager.CreateSession();
+        fakeProvider.SetNextError(new AiProviderException("401 未授权"));
+        manager.StartPrompt(emptyErrSession.Id, "空失败");
+        await WaitUntilAsync(() => !manager.IsSessionRunning(emptyErrSession.Id), 3000);
+        Assert.False(manager.CanContinueSession(emptyErrSession.Id));
+
+        // 3. Concurrent ContinueGeneration calls on partialErrSession must atomically launch EXACTLY ONE stream
+        Interlocked.Exchange(ref providerInvocations, 0);
+        fakeProvider.SetNextChunks(
+            [
+                new AiStreamChunk(AiChunkKind.Content, "·续写A"),
+                new AiStreamChunk(AiChunkKind.Content, "·续写B"),
+            ],
+            delayMs: 80);
+
+        using var startGate = new ManualResetEventSlim(false);
+        var tasks = Enumerable.Range(0, 8)
+            .Select(_ => Task.Run(() =>
+            {
+                startGate.Wait();
+                return manager.ContinueGeneration(partialErrSession.Id);
+            }))
+            .ToArray();
+
+        startGate.Set();
+        var results = await Task.WhenAll(tasks);
+
+        Assert.Equal(1, results.Count(r => r));
+        Assert.Equal(7, results.Count(r => !r));
+        Assert.False(manager.CanContinueSession(partialErrSession.Id)); // False while running
+
+        await WaitUntilAsync(() => !manager.IsSessionRunning(partialErrSession.Id), 4000);
+
+        Assert.Equal(1, Volatile.Read(ref providerInvocations));
+        Assert.False(manager.CanContinueSession(partialErrSession.Id)); // False once Complete
+        var finalMsg = _repo.GetLastMessage(partialErrSession.Id, ChatMessageRole.Assistant)!;
+        Assert.Equal(MessageStatus.Complete, finalMsg.Status);
+        Assert.Equal("已输出片段·续写A·续写B", finalMsg.Content);
+    }
+
     private ChatTaskManager CreateManager(
         IAiChatProvider provider,
         Func<bool> foregroundChecker,

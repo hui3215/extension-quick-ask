@@ -255,9 +255,10 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
         if (attachClipboard)
         {
             var clip = ClipboardInspectionService.Inspect(loadImageBytes: true);
-            if (clip.ImageAttachment is not null)
+            var clipImages = clip.GetAllImageAttachments();
+            if (clipImages.Count > 0)
             {
-                attachments.Add(clip.ImageAttachment);
+                attachments.AddRange(clipImages);
             }
 
             if (!string.IsNullOrWhiteSpace(clip.Text))

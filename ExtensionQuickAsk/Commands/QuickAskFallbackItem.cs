@@ -1,13 +1,221 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Storage;
 using ExtensionQuickAsk.Pages;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 
 namespace ExtensionQuickAsk.Commands;
+
+internal sealed record QuickAskHotpathSnapshot(
+    IReadOnlyList<PromptTemplate> Templates,
+    IReadOnlyList<ProviderConfig> EnabledProviders,
+    IReadOnlyDictionary<string, ProviderConfig> ProvidersById,
+    MemorySummaryCounts MemoryCounts,
+    TodoSummaryCounts TodoCounts,
+    long LoadedAtTickMs);
+
+/// <summary>
+/// Thread-safe, short-TTL stale-while-revalidate memory cache for <see cref="QuickAskFallbackItem"/>
+/// hot-path queries. Guarantees zero synchronous SQLite reads during Command Palette typing while
+/// supporting active invalidation on write operations.
+/// </summary>
+internal sealed partial class QuickAskHotpathCache : IDisposable
+{
+    public const long DefaultCacheTtlMs = 8_000;
+
+    private readonly IChatRepository _repository;
+    private readonly IModelCatalogService _modelCatalog;
+    private readonly Action<IReadOnlyList<ProviderConfig>>? _onProvidersRefreshed;
+    private readonly long _cacheTtlMs;
+    private QuickAskHotpathSnapshot _snapshot;
+    private int _invalidated;
+    private int _refreshInFlight;
+    private int _disposed;
+
+    public QuickAskHotpathCache(
+        IChatRepository repository,
+        IModelCatalogService modelCatalog,
+        Action<IReadOnlyList<ProviderConfig>>? onProvidersRefreshed = null,
+        long cacheTtlMs = DefaultCacheTtlMs)
+    {
+        _repository = repository;
+        _modelCatalog = modelCatalog;
+        _onProvidersRefreshed = onProvidersRefreshed;
+        _cacheTtlMs = Math.Max(1_000, cacheTtlMs);
+        _snapshot = CreateBuiltInFallbackSnapshot(modelCatalog);
+    }
+
+    public event Action? Invalidated;
+
+    public void WarmUpSync()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            RefreshCore();
+        }
+        catch
+        {
+            // Keep built-in fallback snapshot if DB warmup fails transiently
+        }
+    }
+
+    public QuickAskHotpathSnapshot GetSnapshot()
+    {
+        var current = Volatile.Read(ref _snapshot);
+        var now = Environment.TickCount64;
+        if (Volatile.Read(ref _invalidated) != 0 ||
+            current.LoadedAtTickMs == 0 ||
+            now - current.LoadedAtTickMs >= _cacheTtlMs)
+        {
+            TriggerBackgroundRefresh();
+        }
+
+        return current;
+    }
+
+    public ProviderConfig ResolveProviderConfig(QuickAskHotpathSnapshot snapshot, string? providerId)
+    {
+        var key = providerId?.Trim();
+        if (!string.IsNullOrWhiteSpace(key) && snapshot.ProvidersById.TryGetValue(key, out var found))
+        {
+            return found;
+        }
+
+        return AiProviderMetadata.CreateDefaultConfig(AiProviderMetadata.ParseProviderId(key), _modelCatalog);
+    }
+
+    public void Invalidate(bool refreshInBackground = true)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _invalidated, 1);
+        Invalidated?.Invoke();
+        if (refreshInBackground)
+        {
+            TriggerBackgroundRefresh();
+        }
+    }
+
+    public void Dispose()
+    {
+        Volatile.Write(ref _disposed, 1);
+    }
+
+    private void TriggerBackgroundRefresh()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        if (Interlocked.CompareExchange(ref _refreshInFlight, 1, 0) != 0)
+        {
+            return;
+        }
+
+        _ = Task.Run(RefreshWorker);
+    }
+
+    private void RefreshWorker()
+    {
+        try
+        {
+            while (Volatile.Read(ref _disposed) == 0)
+            {
+                Interlocked.Exchange(ref _invalidated, 0);
+                RefreshCore();
+                if (Volatile.Read(ref _invalidated) == 0)
+                {
+                    break;
+                }
+            }
+        }
+        catch
+        {
+            // Swallow transient/disposal SQLite errors on background refresh
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _refreshInFlight, 0);
+            if (Volatile.Read(ref _invalidated) != 0 && Volatile.Read(ref _disposed) == 0)
+            {
+                TriggerBackgroundRefresh();
+            }
+        }
+    }
+
+    private void RefreshCore()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        var templates = _repository.GetAllPromptTemplates();
+        var allProviders = _repository.GetAllProviderConfigs();
+        var memoryCounts = _repository.GetMemorySummaryCounts();
+        var todoCounts = _repository.GetTodoSummaryCounts();
+
+        var enabledProviders = new List<ProviderConfig>(allProviders.Count);
+        var byId = new Dictionary<string, ProviderConfig>(allProviders.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < allProviders.Count; i++)
+        {
+            var cfg = allProviders[i];
+            if (!string.IsNullOrWhiteSpace(cfg.ProviderId))
+            {
+                byId[cfg.ProviderId.Trim()] = cfg;
+            }
+
+            if (cfg.Enabled)
+            {
+                enabledProviders.Add(cfg);
+            }
+        }
+
+        var fresh = new QuickAskHotpathSnapshot(
+            Templates: templates,
+            EnabledProviders: enabledProviders,
+            ProvidersById: byId,
+            MemoryCounts: memoryCounts,
+            TodoCounts: todoCounts,
+            LoadedAtTickMs: Environment.TickCount64);
+
+        Volatile.Write(ref _snapshot, fresh);
+        _onProvidersRefreshed?.Invoke(allProviders);
+    }
+
+    private static QuickAskHotpathSnapshot CreateBuiltInFallbackSnapshot(IModelCatalogService modelCatalog)
+    {
+        var templates = PromptTemplate.CreateBuiltInDefaults();
+        var providers = AiProviderMetadata.AllProviders
+            .Select(p => AiProviderMetadata.CreateDefaultConfig(p, modelCatalog))
+            .ToList();
+        var byId = providers.ToDictionary(p => p.ProviderId, StringComparer.OrdinalIgnoreCase);
+        return new QuickAskHotpathSnapshot(
+            Templates: templates,
+            EnabledProviders: providers,
+            ProvidersById: byId,
+            MemoryCounts: new MemorySummaryCounts(0, 0, 0),
+            TodoCounts: new TodoSummaryCounts(0, 0, 0, 0),
+            LoadedAtTickMs: 0);
+    }
+}
 
 internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
 {
@@ -22,6 +230,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
         Icon = IconCatalog.QuickAsk;
     }
 
+    public void InvalidateCache() => _services.InvalidateQuickAskMetadataCache();
+
     public override void UpdateQuery(string query)
     {
         var trimmed = query?.Trim() ?? string.Empty;
@@ -34,13 +244,13 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
             return;
         }
 
-        var templates = _services.Repository.GetAllPromptTemplates();
-        var providers = _services.Repository.GetAllProviderConfigs();
-        var parsed = QuickPromptParser.Parse(trimmed, templates, providers);
+        // Zero synchronous SQLite reads on the hot typing path: served from short-TTL memory cache
+        var snapshot = _services.FallbackMetadataCache.GetSnapshot();
+        var parsed = QuickPromptParser.Parse(trimmed, snapshot.Templates, snapshot.EnabledProviders);
 
         if (parsed.ActionKind == QuickActionKind.OpenMemories)
         {
-            var counts = _services.Repository.GetMemorySummaryCounts();
+            var counts = snapshot.MemoryCounts;
             Title = "打开 AI 长期记忆库 · Memory";
             Subtitle = $"共 {counts.Total} 条记忆 · {counts.Enabled} 条已启用 · {counts.Pinned} 条常驻";
             Icon = IconCatalog.Memory;
@@ -96,7 +306,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
 
         if (parsed.ActionKind == QuickActionKind.OpenTodos)
         {
-            var counts = _services.Repository.GetTodoSummaryCounts();
+            var counts = snapshot.TodoCounts;
             Title = "打开 AI 待办清单 · Todo";
             Subtitle = $"待完成 {counts.OpenCount} · 今日到期 {counts.DueTodayCount} · 逾期 {counts.OverdueCount}";
             Icon = IconCatalog.TodoList;
@@ -159,7 +369,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
 
         var global = _services.SettingsManager.GetSnapshot();
         var providerId = parsed.ProviderIdOverride ?? global.DefaultProviderId;
-        var cfg = _services.Repository.GetProviderConfig(providerId);
+        var cfg = _services.FallbackMetadataCache.ResolveProviderConfig(snapshot, providerId);
         var model = !string.IsNullOrWhiteSpace(parsed.ModelIdOverride) ? parsed.ModelIdOverride : cfg.DefaultModel;
         var providerShort = cfg.GetShortDisplayTag();
 

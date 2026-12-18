@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -14,9 +15,160 @@ public static class TokenUsageDashboardCardBuilder
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
+    public static double? EstimateReportCostUsd(
+        TokenUsageReport? report,
+        IReadOnlyDictionary<string, ProviderConfig>? providersById = null,
+        IModelCatalogService? catalogService = null)
+    {
+        if (report is null || report.Overview.TotalRequests <= 0)
+        {
+            return null;
+        }
+
+        if (report.ByModel.Count == 0)
+        {
+            return report.Overview.HasCostEstimate
+                ? Math.Round(Math.Max(0.0, report.Overview.EstimatedCostUsd), 6)
+                : null;
+        }
+
+        var totalUsd = 0.0;
+        var hasAnyEstimate = false;
+
+        foreach (var modelUsage in report.ByModel)
+        {
+            if (modelUsage.HasCostEstimate)
+            {
+                totalUsd += Math.Max(0.0, modelUsage.EstimatedCostUsd);
+                hasAnyEstimate = true;
+                continue;
+            }
+
+            ProviderConfig? provider = null;
+            if (providersById is not null && !string.IsNullOrWhiteSpace(modelUsage.ProviderId))
+            {
+                providersById.TryGetValue(modelUsage.ProviderId, out provider);
+            }
+
+            var dynamicEstimate = EstimateModelTokensCostUsd(
+                provider,
+                modelUsage.Model,
+                modelUsage.InputTokens,
+                modelUsage.OutputTokens,
+                modelUsage.CachedTokens,
+                catalogService);
+
+            if (dynamicEstimate.HasValue)
+            {
+                totalUsd += dynamicEstimate.Value;
+                hasAnyEstimate = true;
+            }
+        }
+
+        return hasAnyEstimate ? Math.Round(totalUsd, 6) : null;
+    }
+
+    public static double? EstimateSeriesCostUsd(
+        IReadOnlyList<ModelTrendSeries>? series,
+        IReadOnlyDictionary<string, ProviderConfig>? providersById = null,
+        IModelCatalogService? catalogService = null)
+    {
+        if (series is null || series.Count == 0)
+        {
+            return null;
+        }
+
+        var totalUsd = 0.0;
+        var hasAnyEstimate = false;
+
+        foreach (var item in series)
+        {
+            if (string.Equals(item.Model, "__other__", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            ProviderConfig? provider = null;
+            if (providersById is not null && !string.IsNullOrWhiteSpace(item.ProviderId))
+            {
+                providersById.TryGetValue(item.ProviderId, out provider);
+            }
+
+            var est = EstimateModelTokensCostUsd(
+                provider,
+                item.Model,
+                item.InputTokens,
+                item.OutputTokens,
+                item.CachedTokens,
+                catalogService);
+
+            if (est.HasValue)
+            {
+                totalUsd += est.Value;
+                hasAnyEstimate = true;
+            }
+        }
+
+        return hasAnyEstimate ? Math.Round(totalUsd, 6) : null;
+    }
+
+    private static double? EstimateModelTokensCostUsd(
+        ProviderConfig? provider,
+        string? modelId,
+        long inputTokens,
+        long outputTokens,
+        long cachedTokens,
+        IModelCatalogService? catalogService)
+    {
+        var safeInput = Math.Max(0L, inputTokens);
+        var safeOutput = Math.Max(0L, outputTokens);
+        var safeCached = Math.Max(0L, cachedTokens);
+
+        if (safeInput <= int.MaxValue && safeOutput <= int.MaxValue && safeCached <= int.MaxValue)
+        {
+            return ModelPricingCatalog.EstimateCostUsd(
+                provider,
+                modelId,
+                (int)safeInput,
+                (int)safeOutput,
+                (int)safeCached,
+                catalogService);
+        }
+
+        var pricing = ModelPricingCatalog.TryResolvePricing(provider, modelId, catalogService);
+        if (pricing is null)
+        {
+            return null;
+        }
+
+        var cachedRate = pricing.CachedInputPricePerMillionUsd ?? pricing.InputPricePerMillionUsd;
+        var isAnthropic = provider is not null &&
+                          string.Equals(ProviderProtocols.Normalize(provider.Protocol, provider.ProviderId), ProviderProtocols.Anthropic, StringComparison.Ordinal);
+
+        double cost;
+        if (isAnthropic)
+        {
+            cost = ((safeInput * pricing.InputPricePerMillionUsd)
+                    + (safeCached * cachedRate)
+                    + (safeOutput * pricing.OutputPricePerMillionUsd)) / 1_000_000.0;
+        }
+        else
+        {
+            var effectiveCached = Math.Min(safeCached, safeInput);
+            var uncachedInput = safeInput - effectiveCached;
+            cost = ((uncachedInput * pricing.InputPricePerMillionUsd)
+                    + (effectiveCached * cachedRate)
+                    + (safeOutput * pricing.OutputPricePerMillionUsd)) / 1_000_000.0;
+        }
+
+        return Math.Round(cost, 6);
+    }
+
     public static string BuildActivityHeaderCardJson(
         TokenActivityOverview overview,
-        TokenActivityMode activeMode)
+        TokenActivityMode activeMode,
+        bool showEstimatedCost = false,
+        double? allTimeEstimatedCostUsd = null)
     {
         ArgumentNullException.ThrowIfNull(overview);
 
@@ -81,6 +233,15 @@ public static class TokenUsageDashboardCardBuilder
                 "最长连续天数",
                 separator: true);
 
+            if (showEstimatedCost)
+            {
+                WriteActivityKpiColumn(
+                    w,
+                    TokenUsageReportFormatter.FormatUsd(allTimeEstimatedCostUsd),
+                    "估算总费用",
+                    separator: true);
+            }
+
             w.WriteEndArray(); // columns
             w.WriteEndObject(); // ColumnSet
             w.WriteEndArray(); // Container.items
@@ -137,7 +298,9 @@ public static class TokenUsageDashboardCardBuilder
 
     public static string BuildTrendKpiCardJson(
         TokenTrendWindow activeWindow,
-        TokenTrendKpiSnapshot kpi)
+        TokenTrendKpiSnapshot kpi,
+        bool showEstimatedCost = false,
+        double? windowEstimatedCostUsd = null)
     {
         ArgumentNullException.ThrowIfNull(kpi);
 
@@ -217,6 +380,14 @@ public static class TokenUsageDashboardCardBuilder
             WriteTrendKpiCardColumn(w, cacheValue, "Cache 命中率", cacheDeltaText, cacheDeltaDir);
             WriteTrendKpiCardColumn(w, totalValue, "Token 总数", totalDeltaText, totalDeltaDir);
             WriteTrendKpiCardColumn(w, avgValue, "日均 Token", avgDeltaText, avgDeltaDir);
+
+            if (showEstimatedCost)
+            {
+                var costLabel = activeWindow == TokenTrendWindow.Last30Days ? "近 30 日估算" : "近 7 日估算";
+                var costValue = TokenUsageReportFormatter.FormatUsd(windowEstimatedCostUsd);
+                var costNote = windowEstimatedCostUsd.HasValue ? "USD 参考" : "暂无单价";
+                WriteTrendKpiCardColumn(w, costValue, costLabel, costNote, deltaDirection: 0);
+            }
 
             w.WriteEndArray(); // columns
             w.WriteEndObject(); // ColumnSet

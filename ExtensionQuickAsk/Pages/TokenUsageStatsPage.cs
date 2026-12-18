@@ -31,6 +31,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
     private bool _hasRenderedOnce;
     private bool _wasEmpty;
     private bool _lastHadModelToggleBar;
+    private bool _lastShowCost;
     private bool _disposed;
 
     public TokenUsageStatsPage(AppServices services, Action? onStatsMutated = null, bool subscribeLiveEvents = false)
@@ -49,6 +50,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
         if (_subscribed)
         {
             _services.TaskManager.TokenUsageRecorded += OnTokenUsageRecorded;
+            _services.SettingsManager.Changed += OnSettingsChanged;
         }
     }
 
@@ -75,6 +77,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
             if (_subscribed)
             {
                 _services.TaskManager.TokenUsageRecorded -= OnTokenUsageRecorded;
+                _services.SettingsManager.Changed -= OnSettingsChanged;
             }
         }
     }
@@ -146,15 +149,52 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                 var structureNeedsRebuild = rebuildCards ||
                                             !_hasRenderedOnce ||
                                             _wasEmpty ||
-                                            _lastHadModelToggleBar != showModelToggleBar;
+                                            _lastHadModelToggleBar != showModelToggleBar ||
+                                            _lastShowCost != showCost;
 
                 if (structureNeedsRebuild)
                 {
+                    double? allTimeCostUsd = null;
+                    double? windowCostUsd = null;
+                    if (showCost)
+                    {
+                        var providersById = _services.FallbackMetadataCache.GetSnapshot().ProvidersById;
+                        var reportRange = _trendWindow == TokenTrendWindow.Last30Days
+                            ? TokenUsageTimeRange.Last30Days
+                            : TokenUsageTimeRange.Last7Days;
+
+                        var allTimeReport = _services.Repository.QueryTokenUsageReport(TokenUsageTimeRange.AllTime, trendDays: 1);
+                        var windowReport = _services.Repository.QueryTokenUsageReport(
+                            reportRange,
+                            trendDays: _trendWindow == TokenTrendWindow.Last30Days ? 30 : 7);
+
+                        allTimeCostUsd = TokenUsageDashboardCardBuilder.EstimateReportCostUsd(
+                            allTimeReport,
+                            providersById,
+                            _services.ModelCatalog);
+                        windowCostUsd = TokenUsageDashboardCardBuilder.EstimateReportCostUsd(
+                            windowReport,
+                            providersById,
+                            _services.ModelCatalog)
+                            ?? TokenUsageDashboardCardBuilder.EstimateSeriesCostUsd(
+                                dashboard.ModelSeries,
+                                providersById,
+                                _services.ModelCatalog);
+                    }
+
                     var activityHeaderCard = new DashboardCardForm(
-                        TokenUsageDashboardCardBuilder.BuildActivityHeaderCardJson(dashboard.ActivityOverview, _activityMode),
+                        TokenUsageDashboardCardBuilder.BuildActivityHeaderCardJson(
+                            dashboard.ActivityOverview,
+                            _activityMode,
+                            showEstimatedCost: showCost,
+                            allTimeEstimatedCostUsd: allTimeCostUsd),
                         HandleCardAction);
                     var trendKpiCard = new DashboardCardForm(
-                        TokenUsageDashboardCardBuilder.BuildTrendKpiCardJson(_trendWindow, dashboard.TrendKpi),
+                        TokenUsageDashboardCardBuilder.BuildTrendKpiCardJson(
+                            _trendWindow,
+                            dashboard.TrendKpi,
+                            showEstimatedCost: showCost,
+                            windowEstimatedCostUsd: windowCostUsd),
                         HandleCardAction);
 
                     if (showModelToggleBar)
@@ -184,6 +224,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
 
                     _wasEmpty = false;
                     _lastHadModelToggleBar = showModelToggleBar;
+                    _lastShowCost = showCost;
                     _hasRenderedOnce = true;
                     shouldRaiseItemsChanged = !suppressItemsChanged;
                     itemCount = _contentItems.Length;
@@ -511,6 +552,21 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
     private void OnTokenUsageRecorded()
     {
         RefreshDashboard(rebuildCards: true);
+    }
+
+    private void OnSettingsChanged()
+    {
+        var showCost = _services.SettingsManager.GetSnapshot().ShowEstimatedCostInTokenStats;
+        bool needsRefresh;
+        lock (_stateLock)
+        {
+            needsRefresh = !_disposed && _hasRenderedOnce && _lastShowCost != showCost;
+        }
+
+        if (needsRefresh)
+        {
+            RefreshDashboard(rebuildCards: true);
+        }
     }
 
     private sealed partial class DashboardCardForm : FormContent

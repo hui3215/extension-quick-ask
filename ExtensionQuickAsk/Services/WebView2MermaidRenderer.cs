@@ -15,27 +15,34 @@ namespace ExtensionQuickAsk.Services;
 internal sealed partial class WebView2MermaidRenderer : IDisposable
 {
     private const uint WmAppRunWork = 0x8001;
-    private const uint WmQuit = 0x0012;
+    private const int InitTimeoutSeconds = 12;
+    private const int RenderTimeoutSeconds = 15;
+    private const int InitialRetryBackoffMs = 5_000;
+    private const int MaxRetryBackoffMs = 60_000;
+
+    private static readonly TimeSpan DefaultIdleTimeout = TimeSpan.FromMinutes(5);
+    private static readonly WndProcDelegate SharedWndProc = DefWindowProcW;
+    private static readonly IntPtr SharedWndProcPtr = Marshal.GetFunctionPointerForDelegate(SharedWndProc);
 
     private readonly string _assetsDirectory;
     private readonly string _userDataDirectory;
+    private readonly TimeSpan _idleTimeout;
     private readonly SemaphoreSlim _renderGate = new(1, 1);
-    private readonly ConcurrentQueue<Action> _staWorkQueue = new();
     private readonly Lock _initLock = new();
+    private readonly Timer _idleTimer;
 
-    private Thread? _staThread;
-    private uint _staThreadId;
-    private IntPtr _hwnd;
-    private CoreWebView2Controller? _controller;
-    private CoreWebView2? _webView;
-    private TaskCompletionSource<bool>? _readyTcs;
-    private WndProcDelegate? _wndProcRef;
+    private StaHostSession? _currentSession;
+    private long _lastActivityTickMs;
+    private long _nextRetryAllowedTickMs;
+    private int _consecutiveInitFailures;
     private bool _disposed;
 
-    public WebView2MermaidRenderer(string userDataDirectory)
+    public WebView2MermaidRenderer(string userDataDirectory, TimeSpan? idleTimeout = null)
     {
         _userDataDirectory = userDataDirectory;
         _assetsDirectory = Path.Combine(AppContext.BaseDirectory, "Assets", "Mermaid");
+        _idleTimeout = idleTimeout is { TotalSeconds: >= 5 } custom ? custom : DefaultIdleTimeout;
+        _idleTimer = new Timer(OnIdleTimerElapsed, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     public static bool IsSystemDarkTheme()
@@ -58,7 +65,7 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
 
     public async Task<byte[]?> RenderPngAsync(string mermaidCode, bool isDarkTheme, CancellationToken cancellationToken)
     {
-        if (_disposed ||
+        if (Volatile.Read(ref _disposed) ||
             string.IsNullOrWhiteSpace(mermaidCode) ||
             !File.Exists(Path.Combine(_assetsDirectory, "mermaid.min.js")) ||
             !File.Exists(Path.Combine(_assetsDirectory, "render.html")))
@@ -66,23 +73,49 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
             return null;
         }
 
-        await _renderGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var acquired = false;
         try
         {
-            var ready = await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
-            if (!ready)
+            await _renderGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            acquired = true;
+
+            if (Volatile.Read(ref _disposed))
+            {
+                return null;
+            }
+
+            var session = await EnsureInitializedAsync(cancellationToken).ConfigureAwait(false);
+            if (session is null)
             {
                 return null;
             }
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            cts.CancelAfter(TimeSpan.FromSeconds(15));
+            cts.CancelAfter(TimeSpan.FromSeconds(RenderTimeoutSeconds));
 
             var tcs = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
             using var reg = cts.Token.Register(() => tcs.TrySetResult(null));
 
-            PostToSta(() => _ = ExecuteRenderOnStaAsync(mermaidCode, isDarkTheme, tcs));
-            return await tcs.Task.ConfigureAwait(false);
+            if (!PostToSta(session, () => _ = ExecuteRenderOnStaAsync(session, mermaidCode, isDarkTheme, tcs)))
+            {
+                return null;
+            }
+
+            var png = await tcs.Task.ConfigureAwait(false);
+            if (png is not null)
+            {
+                TouchActivityAndArmIdleTimer();
+            }
+            else if (Volatile.Read(ref session.ShutdownRequested) != 0)
+            {
+                DetachIfCurrent(session);
+            }
+            else
+            {
+                TouchActivityAndArmIdleTimer();
+            }
+
+            return png;
         }
         catch
         {
@@ -90,12 +123,22 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
         }
         finally
         {
-            _renderGate.Release();
+            if (acquired)
+            {
+                try
+                {
+                    _renderGate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
         }
     }
 
     public void Dispose()
     {
+        StaHostSession? sessionToClose;
         lock (_initLock)
         {
             if (_disposed)
@@ -104,83 +147,324 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
             }
 
             _disposed = true;
-            if (_staThreadId != 0)
-            {
-                PostToSta(() =>
-                {
-                    try
-                    {
-                        _controller?.Close();
-                    }
-                    catch
-                    {
-                    }
-
-                    if (_hwnd != IntPtr.Zero)
-                    {
-                        _ = DestroyWindow(_hwnd);
-                        _hwnd = IntPtr.Zero;
-                    }
-
-                    PostQuitMessage(0);
-                });
-            }
+            sessionToClose = _currentSession;
+            _currentSession = null;
         }
 
-        _renderGate.Dispose();
+        try
+        {
+            _idleTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _idleTimer.Dispose();
+        }
+        catch
+        {
+        }
+
+        if (sessionToClose is not null)
+        {
+            ShutdownSession(sessionToClose, waitMs: 1500);
+        }
+
+        try
+        {
+            _renderGate.Dispose();
+        }
+        catch
+        {
+        }
     }
 
-    private Task<bool> EnsureInitializedAsync(CancellationToken cancellationToken)
+    private async Task<StaHostSession?> EnsureInitializedAsync(CancellationToken cancellationToken)
     {
-        Task<bool> readyTask;
+        StaHostSession? session;
         lock (_initLock)
         {
             if (_disposed)
             {
-                return Task.FromResult(false);
+                return null;
             }
 
-            if (_readyTcs is not null)
+            if (_currentSession is not null)
             {
-                readyTask = _readyTcs.Task;
-            }
-            else
-            {
-                _readyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                readyTask = _readyTcs.Task;
-                _staThread = new Thread(StaMessageLoop)
+                if (_currentSession.ReadyTcs.Task.IsCompleted)
                 {
-                    Name = "QuickAsk.WebView2Mermaid",
-                    IsBackground = true,
-                };
-                _staThread.SetApartmentState(ApartmentState.STA);
-                _staThread.Start();
+                    if (_currentSession.ReadyTcs.Task.IsCompletedSuccessfully &&
+                        _currentSession.ReadyTcs.Task.Result &&
+                        Volatile.Read(ref _currentSession.ShutdownRequested) == 0)
+                    {
+                        return _currentSession;
+                    }
+
+                    // Stale/failed session: clear so backoff retry can rebuild
+                    var stale = _currentSession;
+                    _currentSession = null;
+                    _ = Task.Run(() => ShutdownSession(stale, waitMs: 500), CancellationToken.None);
+                }
+                else
+                {
+                    session = _currentSession;
+                    goto WaitReady;
+                }
+            }
+
+            var now = Environment.TickCount64;
+            if (now < _nextRetryAllowedTickMs)
+            {
+                return null;
+            }
+
+            session = new StaHostSession();
+            _currentSession = session;
+            var staThread = new Thread(() => StaMessageLoop(session))
+            {
+                Name = "QuickAsk.WebView2Mermaid",
+                IsBackground = true,
+            };
+            staThread.SetApartmentState(ApartmentState.STA);
+            session.Thread = staThread;
+            staThread.Start();
+        }
+
+    WaitReady:
+        bool ready;
+        try
+        {
+            ready = await session.ReadyTcs.Task
+                .WaitAsync(TimeSpan.FromSeconds(InitTimeoutSeconds), cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Caller cancelled while initializing; clear failed/incomplete session without heavy backoff
+            HandleInitializationFailure(session, applyBackoff: false);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[QuickAsk] WebView2 init wait failed: {ex.Message}");
+            HandleInitializationFailure(session, applyBackoff: true);
+            return null;
+        }
+
+        if (!ready || Volatile.Read(ref session.ShutdownRequested) != 0)
+        {
+            HandleInitializationFailure(session, applyBackoff: true);
+            return null;
+        }
+
+        lock (_initLock)
+        {
+            if (_disposed || !ReferenceEquals(_currentSession, session))
+            {
+                return null;
+            }
+
+            _consecutiveInitFailures = 0;
+            _nextRetryAllowedTickMs = 0;
+        }
+
+        TouchActivityAndArmIdleTimer();
+        return session;
+    }
+
+    private void HandleInitializationFailure(StaHostSession failedSession, bool applyBackoff)
+    {
+        lock (_initLock)
+        {
+            if (ReferenceEquals(_currentSession, failedSession))
+            {
+                _currentSession = null;
+            }
+
+            if (applyBackoff)
+            {
+                _consecutiveInitFailures = Math.Min(_consecutiveInitFailures + 1, 6);
+                var backoffMs = Math.Min(
+                    MaxRetryBackoffMs,
+                    InitialRetryBackoffMs * (1 << Math.Max(0, _consecutiveInitFailures - 1)));
+                _nextRetryAllowedTickMs = Environment.TickCount64 + backoffMs;
             }
         }
 
-        return readyTask.WaitAsync(TimeSpan.FromSeconds(12), cancellationToken);
+        ShutdownSession(failedSession, waitMs: 1000);
     }
 
-    private void StaMessageLoop()
+    private void DetachIfCurrent(StaHostSession session)
     {
-        _staThreadId = GetCurrentThreadId();
-        SynchronizationContext.SetSynchronizationContext(new StaSynchronizationContext(this));
+        lock (_initLock)
+        {
+            if (ReferenceEquals(_currentSession, session))
+            {
+                _currentSession = null;
+            }
+        }
+    }
+
+    private void TouchActivityAndArmIdleTimer()
+    {
+        Volatile.Write(ref _lastActivityTickMs, Environment.TickCount64);
+        if (Volatile.Read(ref _disposed))
+        {
+            return;
+        }
+
         try
         {
-            _hwnd = CreateHiddenHostWindow();
-            if (_hwnd == IntPtr.Zero)
+            _idleTimer.Change(_idleTimeout, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    private void OnIdleTimerElapsed(object? state)
+    {
+        if (Volatile.Read(ref _disposed))
+        {
+            return;
+        }
+
+        var acquired = false;
+        try
+        {
+            acquired = _renderGate.Wait(0);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (!acquired)
+        {
+            // A render is actively running; its finally block will re-arm the idle timer.
+            return;
+        }
+
+        try
+        {
+            if (Volatile.Read(ref _disposed))
             {
-                _readyTcs?.TrySetResult(false);
                 return;
             }
 
-            _ = InitializeWebViewOnStaAsync();
+            var elapsedMs = Environment.TickCount64 - Volatile.Read(ref _lastActivityTickMs);
+            var idleThresholdMs = (long)_idleTimeout.TotalMilliseconds;
+            if (elapsedMs < idleThresholdMs)
+            {
+                var remainingMs = Math.Max(1000, idleThresholdMs - elapsedMs);
+                try
+                {
+                    _idleTimer.Change(TimeSpan.FromMilliseconds(remainingMs), Timeout.InfiniteTimeSpan);
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+
+                return;
+            }
+
+            StaHostSession? sessionToReclaim;
+            lock (_initLock)
+            {
+                if (_disposed || _currentSession is null)
+                {
+                    return;
+                }
+
+                sessionToReclaim = _currentSession;
+                _currentSession = null;
+            }
+
+            Debug.WriteLine("[QuickAsk] Reclaiming idle headless WebView2 Mermaid host to save memory.");
+            ShutdownSession(sessionToReclaim, waitMs: 2500);
+        }
+        finally
+        {
+            try
+            {
+                _renderGate.Release();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+    }
+
+    private static void ShutdownSession(StaHostSession session, int waitMs)
+    {
+        if (Interlocked.Exchange(ref session.ShutdownRequested, 1) != 0)
+        {
+            return;
+        }
+
+        session.ReadyTcs.TrySetResult(false);
+
+        var tid = Volatile.Read(ref session.ThreadId);
+        if (tid != 0)
+        {
+            session.WorkQueue.Enqueue(() => CleanupSessionResourcesOnSta(session));
+            _ = PostThreadMessageW(tid, WmAppRunWork, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        if (waitMs > 0 && session.Thread is { IsAlive: true } t && t != Thread.CurrentThread)
+        {
+            try
+            {
+                _ = t.Join(waitMs);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private static void CleanupSessionResourcesOnSta(StaHostSession session)
+    {
+        try
+        {
+            session.WebView = null;
+            session.Controller?.Close();
+            session.Controller = null;
+        }
+        catch
+        {
+        }
+
+        if (session.Hwnd != IntPtr.Zero)
+        {
+            _ = DestroyWindow(session.Hwnd);
+            session.Hwnd = IntPtr.Zero;
+        }
+
+        PostQuitMessage(0);
+    }
+
+    private void StaMessageLoop(StaHostSession session)
+    {
+        Volatile.Write(ref session.ThreadId, GetCurrentThreadId());
+        SynchronizationContext.SetSynchronizationContext(new StaSynchronizationContext(session));
+        try
+        {
+            if (Volatile.Read(ref session.ShutdownRequested) != 0 || Volatile.Read(ref _disposed))
+            {
+                session.ReadyTcs.TrySetResult(false);
+                return;
+            }
+
+            session.Hwnd = CreateHiddenHostWindow();
+            if (session.Hwnd == IntPtr.Zero)
+            {
+                session.ReadyTcs.TrySetResult(false);
+                return;
+            }
+
+            _ = InitializeWebViewOnStaAsync(session);
 
             while (GetMessageW(out var msg, IntPtr.Zero, 0, 0) > 0)
             {
                 if (msg.message == WmAppRunWork)
                 {
-                    while (_staWorkQueue.TryDequeue(out var work))
+                    while (session.WorkQueue.TryDequeue(out var work))
                     {
                         try
                         {
@@ -202,61 +486,122 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
         catch (Exception ex)
         {
             Debug.WriteLine($"[QuickAsk] WebView2 STA thread error: {ex.Message}");
-            _readyTcs?.TrySetResult(false);
+            session.ReadyTcs.TrySetResult(false);
+        }
+        finally
+        {
+            try
+            {
+                session.WebView = null;
+                session.Controller?.Close();
+                session.Controller = null;
+            }
+            catch
+            {
+            }
+
+            if (session.Hwnd != IntPtr.Zero)
+            {
+                _ = DestroyWindow(session.Hwnd);
+                session.Hwnd = IntPtr.Zero;
+            }
+
+            Volatile.Write(ref session.ThreadId, 0);
+            session.ReadyTcs.TrySetResult(false);
         }
     }
 
-    private async Task InitializeWebViewOnStaAsync()
+    private async Task InitializeWebViewOnStaAsync(StaHostSession session)
     {
         try
         {
+            if (Volatile.Read(ref session.ShutdownRequested) != 0 || Volatile.Read(ref _disposed))
+            {
+                session.ReadyTcs.TrySetResult(false);
+                PostQuitMessage(0);
+                return;
+            }
+
             Directory.CreateDirectory(_userDataDirectory);
             var env = await CoreWebView2Environment.CreateAsync(
                 browserExecutableFolder: null,
                 userDataFolder: _userDataDirectory);
 
-            _controller = await env.CreateCoreWebView2ControllerAsync(_hwnd);
-            _controller.Bounds = new Rectangle(0, 0, 1000, 700);
-            _controller.IsVisible = true;
-            _webView = _controller.CoreWebView2;
+            if (Volatile.Read(ref session.ShutdownRequested) != 0 || session.Hwnd == IntPtr.Zero)
+            {
+                session.ReadyTcs.TrySetResult(false);
+                CleanupSessionResourcesOnSta(session);
+                return;
+            }
 
-            _webView.Settings.AreDevToolsEnabled = false;
-            _webView.Settings.IsStatusBarEnabled = false;
-            _webView.Settings.AreDefaultContextMenusEnabled = false;
-            _webView.SetVirtualHostNameToFolderMapping(
+            session.Controller = await env.CreateCoreWebView2ControllerAsync(session.Hwnd);
+            session.Controller.Bounds = new Rectangle(0, 0, 1000, 700);
+            session.Controller.IsVisible = true;
+            session.WebView = session.Controller.CoreWebView2;
+
+            session.WebView.Settings.AreDevToolsEnabled = false;
+            session.WebView.Settings.IsStatusBarEnabled = false;
+            session.WebView.Settings.AreDefaultContextMenusEnabled = false;
+            session.WebView.SetVirtualHostNameToFolderMapping(
                 "quickask.local",
                 _assetsDirectory,
                 CoreWebView2HostResourceAccessKind.Allow);
 
+            session.WebView.ProcessFailed += (_, _) =>
+            {
+                Debug.WriteLine("[QuickAsk] WebView2 Mermaid browser process exited; scheduling recreation on next render.");
+                DetachIfCurrent(session);
+                _ = Task.Run(() => ShutdownSession(session, waitMs: 500));
+            };
+
             var navDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnNavCompleted(object? s, CoreWebView2NavigationCompletedEventArgs e)
             {
-                _webView.NavigationCompleted -= OnNavCompleted;
+                if (session.WebView is not null)
+                {
+                    session.WebView.NavigationCompleted -= OnNavCompleted;
+                }
+
                 navDone.TrySetResult(e.IsSuccess);
             }
 
-            _webView.NavigationCompleted += OnNavCompleted;
+            session.WebView.NavigationCompleted += OnNavCompleted;
             var renderHtmlPath = Path.Combine(_assetsDirectory, "render.html");
             var versionTick = File.Exists(renderHtmlPath)
                 ? File.GetLastWriteTimeUtc(renderHtmlPath).Ticks
                 : DateTimeOffset.UtcNow.Ticks;
-            _webView.Navigate($"https://quickask.local/render.html?v={versionTick}");
+            session.WebView.Navigate($"https://quickask.local/render.html?v={versionTick}");
 
             var ok = await navDone.Task;
-            _readyTcs?.TrySetResult(ok);
+            if (!ok || Volatile.Read(ref session.ShutdownRequested) != 0)
+            {
+                session.ReadyTcs.TrySetResult(false);
+                CleanupSessionResourcesOnSta(session);
+                return;
+            }
+
+            session.ReadyTcs.TrySetResult(true);
         }
         catch (Exception ex)
         {
             Debug.WriteLine($"[QuickAsk] WebView2 init failed: {ex.Message}");
-            _readyTcs?.TrySetResult(false);
+            session.ReadyTcs.TrySetResult(false);
+            CleanupSessionResourcesOnSta(session);
         }
     }
 
-    private async Task ExecuteRenderOnStaAsync(string mermaidCode, bool isDarkTheme, TaskCompletionSource<byte[]?> tcs)
+    private async Task ExecuteRenderOnStaAsync(
+        StaHostSession session,
+        string mermaidCode,
+        bool isDarkTheme,
+        TaskCompletionSource<byte[]?> tcs)
     {
         try
         {
-            if (_webView is null || _controller is null || _disposed)
+            if (session.WebView is null ||
+                session.Controller is null ||
+                Volatile.Read(ref session.ShutdownRequested) != 0 ||
+                Volatile.Read(ref _disposed))
             {
                 tcs.TrySetResult(null);
                 return;
@@ -265,7 +610,7 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
             var encodedCode = JsonEncodedText.Encode(mermaidCode).ToString();
             var darkLiteral = isDarkTheme ? "true" : "false";
             var script = $"window.renderMermaid(\"{encodedCode}\", {darkLiteral});";
-            var rawResult = await _webView.ExecuteScriptAsync(script);
+            var rawResult = await session.WebView.ExecuteScriptAsync(script);
 
             var width = 900;
             var height = 560;
@@ -303,7 +648,7 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
 
             try
             {
-                _controller.DefaultBackgroundColor = isDarkTheme
+                session.Controller.DefaultBackgroundColor = isDarkTheme
                     ? Color.FromArgb(255, 32, 32, 32)
                     : Color.FromArgb(255, 250, 250, 250);
             }
@@ -311,11 +656,11 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
             {
             }
 
-            _controller.Bounds = new Rectangle(0, 0, width, height);
+            session.Controller.Bounds = new Rectangle(0, 0, width, height);
             await Task.Delay(60);
 
             using var ms = new MemoryStream();
-            await _webView.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
+            await session.WebView.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, ms);
             tcs.TrySetResult(ms.ToArray());
         }
         catch (Exception ex)
@@ -325,31 +670,50 @@ internal sealed partial class WebView2MermaidRenderer : IDisposable
         }
     }
 
-    private void PostToSta(Action work)
+    private static bool PostToSta(StaHostSession session, Action work)
     {
-        if (_staThreadId == 0)
+        var tid = Volatile.Read(ref session.ThreadId);
+        if (tid == 0 || Volatile.Read(ref session.ShutdownRequested) != 0)
         {
-            return;
+            return false;
         }
 
-        _staWorkQueue.Enqueue(work);
-        _ = PostThreadMessageW(_staThreadId, WmAppRunWork, IntPtr.Zero, IntPtr.Zero);
+        session.WorkQueue.Enqueue(work);
+        return PostThreadMessageW(tid, WmAppRunWork, IntPtr.Zero, IntPtr.Zero);
     }
 
-    private sealed class StaSynchronizationContext(WebView2MermaidRenderer owner) : SynchronizationContext
+    private sealed class StaHostSession
+    {
+        public ConcurrentQueue<Action> WorkQueue { get; } = new();
+
+        public TaskCompletionSource<bool> ReadyTcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Thread? Thread { get; set; }
+
+        public uint ThreadId;
+
+        public IntPtr Hwnd { get; set; }
+
+        public CoreWebView2Controller? Controller { get; set; }
+
+        public CoreWebView2? WebView { get; set; }
+
+        public int ShutdownRequested;
+    }
+
+    private sealed class StaSynchronizationContext(StaHostSession session) : SynchronizationContext
     {
         public override void Post(SendOrPostCallback d, object? state) =>
-            owner.PostToSta(() => d(state));
+            _ = PostToSta(session, () => d(state));
     }
 
-    private IntPtr CreateHiddenHostWindow()
+    private static IntPtr CreateHiddenHostWindow()
     {
         const string className = "QuickAskMermaidWebViewHost";
-        _wndProcRef = DefWindowProcW;
         var wc = new WndClassEx
         {
             cbSize = (uint)Marshal.SizeOf<WndClassEx>(),
-            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_wndProcRef),
+            lpfnWndProc = SharedWndProcPtr,
             hInstance = GetModuleHandleW(null),
             lpszClassName = className,
         };

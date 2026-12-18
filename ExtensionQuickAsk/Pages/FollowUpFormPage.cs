@@ -57,32 +57,22 @@ internal sealed partial class FollowUpFormPage : ContentPage
     }
 
     private FollowUpCardForm BuildForm() =>
-        new(_draftPrompt, _multiLineMode, _attachClipboardDefault, [.. _attachments], OnCardAction);
+        new(_draftPrompt, _multiLineMode, _attachClipboardDefault, _editLastTurnMode, [.. _attachments], OnCardAction);
 
     private IContextItem[] BuildCommands()
     {
         var list = new List<IContextItem>
         {
-            new CommandContextItem(new AnonymousCommand(() => _ = PickFiles(imagesOnly: false))
-            {
-                Name = "上传文件",
-                Icon = IconCatalog.AttachFile,
-                Result = CommandResult.KeepOpen(),
-            })
+            new CommandContextItem(new DynamicResultCommand("上传文件", IconCatalog.AttachFile, () => PickFiles(imagesOnly: false)))
             {
                 Title = "上传文件",
-                Subtitle = "附加本地代码、文档、CSV 或图片",
+                Subtitle = "附加本地代码、文档、CSV 或图片（建议点卡片内按钮以自动保留未提交草稿）",
                 RequestedShortcut = KeyboardShortcuts.AttachFile,
             },
-            new CommandContextItem(new AnonymousCommand(() => _ = PickFiles(imagesOnly: true))
-            {
-                Name = "选择图片",
-                Icon = IconCatalog.AttachImage,
-                Result = CommandResult.KeepOpen(),
-            })
+            new CommandContextItem(new DynamicResultCommand("选择图片", IconCatalog.AttachImage, () => PickFiles(imagesOnly: true)))
             {
                 Title = "选择图片",
-                Subtitle = "附加多模态图片输入（PNG / JPG / WebP）",
+                Subtitle = "附加多模态图片输入（建议点卡片内按钮以自动保留未提交草稿）",
                 RequestedShortcut = KeyboardShortcuts.AttachImage,
             },
             new CommandContextItem(new AnonymousCommand(ToggleMultiLine)
@@ -93,6 +83,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
             })
             {
                 Title = _multiLineMode ? "切换为单行输入" : "切换为多行输入",
+                Subtitle = "点击卡片内「切换模式」按钮可同时保留未提交草稿",
                 RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
             },
         };
@@ -107,6 +98,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
             })
             {
                 Title = $"清空已选附件 ({_attachments.Count})",
+                Subtitle = "点击卡片内「清空附件」按钮可同时保留未提交草稿",
                 IsCritical = true,
             });
         }
@@ -114,11 +106,20 @@ internal sealed partial class FollowUpFormPage : ContentPage
         return [.. list];
     }
 
-    private CommandResult OnCardAction(string prompt, bool attachClipboard)
+    private CommandResult OnCardAction(string action, string prompt, bool attachClipboard)
     {
+        // Always capture the current form draft first so switching mode or picking/clearing files never wipes unsaved text
         _draftPrompt = prompt;
         _attachClipboardDefault = attachClipboard;
-        return ExecuteSend(prompt, attachClipboard);
+
+        return action switch
+        {
+            "pickImages" => PickFiles(imagesOnly: true),
+            "pickFiles" => PickFiles(imagesOnly: false),
+            "toggleMode" => ToggleMultiLineAndKeepOpen(),
+            "clearAttachments" => ClearAttachmentsWithToast(),
+            _ => ExecuteSend(prompt, attachClipboard),
+        };
     }
 
     private CommandResult ExecuteSend(string prompt, bool attachClipboard)
@@ -129,9 +130,9 @@ internal sealed partial class FollowUpFormPage : ContentPage
         if (attachClipboard)
         {
             var clip = ClipboardInspectionService.Inspect(loadImageBytes: true);
-            if (clip.ImageAttachment is not null)
+            foreach (var img in clip.GetAllImageAttachments())
             {
-                attachments.Add(clip.ImageAttachment);
+                attachments.Add(img);
             }
 
             if (!string.IsNullOrWhiteSpace(clip.Text))
@@ -169,21 +170,42 @@ internal sealed partial class FollowUpFormPage : ContentPage
 
     private CommandResult PickFiles(bool imagesOnly)
     {
-        var picked = NativeFilePicker.PickAttachments(imagesOnly);
-        if (picked.Count == 0)
+        var result = NativeFilePicker.PickAttachmentsDetailed(imagesOnly);
+        if (!result.HasAnyOutcome)
         {
             return CommandResult.KeepOpen();
         }
 
-        _attachments.AddRange(picked);
-        _form = BuildForm();
-        Commands = BuildCommands();
-        RaiseItemsChanged();
+        if (result.Attachments.Count > 0)
+        {
+            _attachments.AddRange(result.Attachments);
+            _form = BuildForm();
+            Commands = BuildCommands();
+            RaiseItemsChanged();
+        }
+
         return CommandResult.ShowToast(new ToastArgs
         {
-            Message = $"已添加 {picked.Count} 个附件",
+            Message = FormatPickToastMessage(result, imagesOnly),
             Result = CommandResult.KeepOpen(),
         });
+    }
+
+    private static string FormatPickToastMessage(AttachmentPickResult result, bool imagesOnly)
+    {
+        if (result.Attachments.Count > 0 && result.Errors.Count == 0)
+        {
+            return $"已添加 {result.Attachments.Count} 个{(imagesOnly ? "图片" : "附件")}：{string.Join("、", result.Attachments.Select(p => p.FileName))}";
+        }
+
+        if (result.Attachments.Count > 0)
+        {
+            return $"已添加 {result.Attachments.Count} 个附件，跳过 {result.Errors.Count} 个：{result.Errors[0]}";
+        }
+
+        return result.Errors.Count == 1
+            ? result.Errors[0]
+            : $"已跳过 {result.Errors.Count} 个受限文件：{result.Errors[0]}";
     }
 
     private void ClearAttachments()
@@ -194,6 +216,16 @@ internal sealed partial class FollowUpFormPage : ContentPage
         RaiseItemsChanged();
     }
 
+    private CommandResult ClearAttachmentsWithToast()
+    {
+        ClearAttachments();
+        return CommandResult.ShowToast(new ToastArgs
+        {
+            Message = "已清空已选附件（追问草稿已保留）",
+            Result = CommandResult.KeepOpen(),
+        });
+    }
+
     private void ToggleMultiLine()
     {
         _multiLineMode = !_multiLineMode;
@@ -202,28 +234,54 @@ internal sealed partial class FollowUpFormPage : ContentPage
         RaiseItemsChanged();
     }
 
+    private CommandResult ToggleMultiLineAndKeepOpen()
+    {
+        ToggleMultiLine();
+        return CommandResult.KeepOpen();
+    }
+
+    private sealed partial class DynamicResultCommand : InvokableCommand
+    {
+        private readonly Func<ICommandResult> _handler;
+
+        public DynamicResultCommand(string name, IconInfo icon, Func<ICommandResult> handler)
+        {
+            Name = name;
+            Icon = icon;
+            _handler = handler;
+        }
+
+        public override ICommandResult Invoke() => _handler();
+    }
+
     private sealed partial class FollowUpCardForm : FormContent
     {
-        private readonly Func<string, bool, ICommandResult> _onSubmit;
+        private readonly Func<string, string, bool, ICommandResult> _onAction;
 
         public FollowUpCardForm(
             string draftPrompt,
             bool multiLineMode,
             bool attachClipboardDefault,
+            bool editLastTurnMode,
             IReadOnlyList<ChatAttachment> attachments,
-            Func<string, bool, ICommandResult> onSubmit)
+            Func<string, string, bool, ICommandResult> onAction)
         {
-            _onSubmit = onSubmit;
+            _onAction = onAction;
             var clip = ClipboardInspectionService.InspectCachedMetadata();
             var placeholder = multiLineMode
                 ? "输入多行追问或粘贴代码片段…"
                 : "输入追问内容…";
+            var primaryTitle = editLastTurnMode ? "保存并重新生成" : "发送追问";
+            var toggleModeTitle = multiLineMode ? "切换单行模式" : "切换多行模式";
 
             var attachFacts = string.Empty;
             if (attachments.Count > 0)
             {
                 var lines = attachments.Select(a =>
-                    $$"""{ "title": "{{(a.IsImage ? "图片" : "文件")}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString(a.FileName)}}" }""");
+                {
+                    var kb = Math.Max(1, (int)Math.Ceiling(a.SizeBytes / 1024.0));
+                    return $$"""{ "title": "{{(a.IsImage ? "图片" : "文件")}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString($"{a.FileName} ({kb} KB)")}}" }""";
+                });
                 attachFacts = $$"""
                     ,
                     {
@@ -232,6 +290,51 @@ internal sealed partial class FollowUpFormPage : ContentPage
                         "facts": [{{string.Join(",", lines)}}]
                     }
                     """;
+            }
+
+            var actions = new List<string>(5)
+            {
+                $$"""
+                {
+                    "type": "Action.Submit",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(primaryTitle)}}",
+                    "style": "positive",
+                    "data": { "action": "submit" }
+                }
+                """,
+                """
+                {
+                    "type": "Action.Submit",
+                    "title": "添加图片",
+                    "data": { "action": "pickImages" }
+                }
+                """,
+                """
+                {
+                    "type": "Action.Submit",
+                    "title": "添加文件",
+                    "data": { "action": "pickFiles" }
+                }
+                """,
+                $$"""
+                {
+                    "type": "Action.Submit",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(toggleModeTitle)}}",
+                    "data": { "action": "toggleMode" }
+                }
+                """,
+            };
+
+            if (attachments.Count > 0)
+            {
+                actions.Add("""
+                    {
+                        "type": "Action.Submit",
+                        "title": "清空附件",
+                        "style": "destructive",
+                        "data": { "action": "clearAttachments" }
+                    }
+                    """);
             }
 
             TemplateJson = $$"""
@@ -259,11 +362,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
                         }
                     ],
                     "actions": [
-                        {
-                            "type": "Action.Submit",
-                            "title": "发送追问",
-                            "style": "positive"
-                        }
+                        {{string.Join(",\n", actions)}}
                     ]
                 }
                 """;
@@ -271,10 +370,44 @@ internal sealed partial class FollowUpFormPage : ContentPage
 
         public override ICommandResult SubmitForm(string inputs, string data)
         {
-            var obj = JsonNode.Parse(inputs)?.AsObject();
-            var prompt = obj?["prompt"]?.ToString() ?? string.Empty;
-            var attachClipboard = string.Equals(obj?["attachClipboard"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
-            return _onSubmit(prompt, attachClipboard);
+            JsonObject? inputObj = null;
+            if (!string.IsNullOrWhiteSpace(inputs))
+            {
+                try
+                {
+                    inputObj = JsonNode.Parse(inputs)?.AsObject();
+                }
+                catch
+                {
+                }
+            }
+
+            var action = "submit";
+            if (!string.IsNullOrWhiteSpace(data))
+            {
+                try
+                {
+                    var dataObj = JsonNode.Parse(data)?.AsObject();
+                    var parsedAction = dataObj?["action"]?.ToString();
+                    if (!string.IsNullOrWhiteSpace(parsedAction))
+                    {
+                        action = parsedAction;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            if (string.Equals(action, "submit", StringComparison.Ordinal) &&
+                inputObj?["action"]?.ToString() is { Length: > 0 } fallbackAction)
+            {
+                action = fallbackAction;
+            }
+
+            var prompt = inputObj?["prompt"]?.ToString() ?? string.Empty;
+            var attachClipboard = string.Equals(inputObj?["attachClipboard"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+            return _onAction(action, prompt, attachClipboard);
         }
     }
 }

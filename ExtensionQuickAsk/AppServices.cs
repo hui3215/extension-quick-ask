@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using ExtensionQuickAsk.Commands;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
@@ -20,7 +21,7 @@ internal sealed partial class AppServices : IDisposable
         var basePath = Utilities.BaseSettingsPath("ExtensionQuickAsk");
         SettingsManager = new GlobalSettingsManager();
 
-        var appVersion = typeof(AppServices).Assembly.GetName().Version ?? new Version(0, 2, 0, 0);
+        var appVersion = typeof(AppServices).Assembly.GetName().Version ?? new Version(0, 4, 1, 0);
         ModelCatalog = new ModelCatalogService(
             cacheDirectory: Path.Combine(basePath, "ModelCatalog"),
             httpClientFactory: CreateCatalogHttpClient,
@@ -31,6 +32,13 @@ internal sealed partial class AppServices : IDisposable
         Repository = new SqliteChatRepository(dbPath);
         Repository.Initialize();
         Repository.RecoverInterruptedStreamingSessions();
+
+        // Warm up fallback metadata cache and sync enabled custom providers into GlobalSettingsManager
+        FallbackMetadataCache = new QuickAskHotpathCache(
+            Repository,
+            ModelCatalog,
+            onProvidersRefreshed: SettingsManager.SyncAvailableProviders);
+        FallbackMetadataCache.WarmUpSync();
 
         // Trigger non-blocking stale-while-revalidate refresh after local initialization
         ModelCatalog.EnsureFreshInBackground();
@@ -68,6 +76,10 @@ internal sealed partial class AppServices : IDisposable
             overrideWebFetchClient: null,
             modelCatalog: ModelCatalog);
 
+        SettingsManager.Changed += OnHotpathMetadataMutated;
+        TaskManager.MemoriesChanged += OnHotpathMetadataMutated;
+        TaskManager.TodosChanged += OnHotpathMetadataMutated;
+
         TaskManager.BackgroundNotificationRequested += info =>
             DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
         AutoScrollService = new CommandPaletteAutoScrollService(
@@ -91,6 +103,8 @@ internal sealed partial class AppServices : IDisposable
 
     public GlobalSettingsManager SettingsManager { get; }
 
+    public QuickAskHotpathCache FallbackMetadataCache { get; }
+
     public AiProviderFactory ProviderFactory { get; }
 
     public WebSearchService WebSearchService { get; }
@@ -113,11 +127,17 @@ internal sealed partial class AppServices : IDisposable
 
     public CommandPaletteAutoScrollService AutoScrollService { get; }
 
+    public void InvalidateQuickAskMetadataCache() => FallbackMetadataCache.Invalidate();
+
     public RemoteImagePathMetadata? TryLookupRemoteImageMetadata(string localPath) =>
         RemoteImageCache.TryGetPathMetadata(localPath, out var meta) ? meta : null;
 
     public void Dispose()
     {
+        SettingsManager.Changed -= OnHotpathMetadataMutated;
+        TaskManager.MemoriesChanged -= OnHotpathMetadataMutated;
+        TaskManager.TodosChanged -= OnHotpathMetadataMutated;
+        FallbackMetadataCache.Dispose();
         _todoReminderService.Dispose();
         PageRegistry.Dispose();
         AutoScrollService.Dispose();
@@ -127,6 +147,8 @@ internal sealed partial class AppServices : IDisposable
         Repository.Dispose();
         ModelCatalog.Dispose();
     }
+
+    private void OnHotpathMetadataMutated() => FallbackMetadataCache.Invalidate();
 
     private HttpClient CreateCatalogHttpClient()
     {
@@ -138,7 +160,7 @@ internal sealed partial class AppServices : IDisposable
         };
         if (!string.IsNullOrWhiteSpace(proxyUrl) && Uri.TryCreate(proxyUrl, UriKind.Absolute, out var proxyUri))
         {
-            handler.Proxy = new WebProxy(proxyUri);
+            handler.Proxy = new LoopbackBypassWebProxy(proxyUri);
             handler.UseProxy = true;
         }
 
@@ -146,5 +168,45 @@ internal sealed partial class AppServices : IDisposable
         {
             Timeout = System.Threading.Timeout.InfiniteTimeSpan,
         };
+    }
+
+    private sealed class LoopbackBypassWebProxy(Uri proxyUri) : IWebProxy
+    {
+        private readonly WebProxy _inner = new(proxyUri, BypassOnLocal: true);
+
+        public ICredentials? Credentials
+        {
+            get => _inner.Credentials;
+            set => _inner.Credentials = value;
+        }
+
+        public Uri? GetProxy(Uri destination) =>
+            IsBypassed(destination) ? destination : _inner.GetProxy(destination);
+
+        public bool IsBypassed(Uri host)
+        {
+            if (host is null || host.IsLoopback)
+            {
+                return true;
+            }
+
+            var hostName = host.IdnHost;
+            if (string.Equals(hostName, "localhost", StringComparison.OrdinalIgnoreCase) ||
+                hostName.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (IPAddress.TryParse(hostName, out var ip) &&
+                (IPAddress.IsLoopback(ip) ||
+                 ip.Equals(IPAddress.Any) ||
+                 ip.Equals(IPAddress.IPv6Any) ||
+                 (ip.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(ip.MapToIPv4()))))
+            {
+                return true;
+            }
+
+            return _inner.IsBypassed(host);
+        }
     }
 }

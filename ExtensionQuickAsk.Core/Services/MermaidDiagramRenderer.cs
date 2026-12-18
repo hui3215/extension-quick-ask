@@ -21,17 +21,29 @@ public sealed record MermaidCacheEntry(
 
 public sealed class MermaidDiagramRenderer
 {
+    private const long FailedEntryRetryTtlMs = 30_000;
+
     private readonly string _cacheDirectory;
     private readonly Func<GlobalChatSettings, HttpClient>? _httpClientFactory;
     private readonly Func<string, bool, CancellationToken, Task<byte[]?>>? _localRenderer;
     private readonly Func<bool> _isDarkThemeDetector;
-    private readonly ConcurrentDictionary<string, MermaidCacheEntry> _entries = new(StringComparer.Ordinal);
+    private readonly int _maxCachedFiles;
+    private readonly long _maxCacheBytes;
+    private readonly int _maxMemoryEntries;
+    private readonly int _diskPruneInterval;
+    private readonly ConcurrentDictionary<string, CacheSlot> _entries = new(StringComparer.Ordinal);
+    private readonly Lock _pruneLock = new();
+    private long _accessSequence;
+    private int _writesSincePrune;
 
     public MermaidDiagramRenderer(
         string? cacheDirectory = null,
         Func<GlobalChatSettings, HttpClient>? httpClientFactory = null,
         Func<string, bool, CancellationToken, Task<byte[]?>>? localRenderer = null,
-        Func<bool>? isDarkThemeDetector = null)
+        Func<bool>? isDarkThemeDetector = null,
+        int maxCachedFiles = 200,
+        long maxCacheBytes = 50L * 1024 * 1024,
+        int maxMemoryEntries = 256)
     {
         _cacheDirectory = string.IsNullOrWhiteSpace(cacheDirectory)
             ? Path.Combine(Path.GetTempPath(), "ExtensionQuickAsk_MermaidCache")
@@ -39,12 +51,18 @@ public sealed class MermaidDiagramRenderer
         _httpClientFactory = httpClientFactory;
         _localRenderer = localRenderer;
         _isDarkThemeDetector = isDarkThemeDetector ?? (() => true);
+        _maxCachedFiles = Math.Max(1, maxCachedFiles);
+        _maxCacheBytes = Math.Max(1024, maxCacheBytes);
+        _maxMemoryEntries = Math.Max(1, maxMemoryEntries);
+        _diskPruneInterval = Math.Clamp(_maxCachedFiles / 8, 1, 16);
         Directory.CreateDirectory(_cacheDirectory);
     }
 
     public event Action? DiagramRendered;
 
     public string CacheDirectory => _cacheDirectory;
+
+    public int MemoryEntryCount => _entries.Count;
 
     public MermaidCacheEntry GetOrQueueRender(string mermaidCode, GlobalChatSettings settings)
     {
@@ -63,26 +81,53 @@ public sealed class MermaidDiagramRenderer
         var cacheKey = ComputeCacheKey(normalized, isDark, settings.MermaidRenderMode);
         var cachedPath = Path.Combine(_cacheDirectory, $"{cacheKey}.png");
 
-        if (File.Exists(cachedPath) && new FileInfo(cachedPath).Length > 100)
+        if (IsValidCachedFile(cachedPath))
         {
             var ready = new MermaidCacheEntry(MermaidRenderState.Ready, cachedPath, null);
-            _entries[cacheKey] = ready;
+            SetMemoryEntry(cacheKey, ready);
             return ready;
         }
 
-        if (_entries.TryGetValue(cacheKey, out var existing) &&
-            existing.State is MermaidRenderState.Rendering or MermaidRenderState.Ready or MermaidRenderState.Failed)
+        if (_entries.TryGetValue(cacheKey, out var existingSlot))
         {
-            return existing;
+            var existing = existingSlot.Entry;
+            if (existing.State == MermaidRenderState.Rendering)
+            {
+                return existing;
+            }
+
+            if (existing.State == MermaidRenderState.Ready)
+            {
+                if (!string.IsNullOrWhiteSpace(existing.ImageFilePath) && IsValidCachedFile(existing.ImageFilePath))
+                {
+                    TouchMemoryEntry(cacheKey, existingSlot);
+                    return existing;
+                }
+
+                // Cached file was pruned or deleted from disk; remove stale entry so we re-render
+                _entries.TryRemove(cacheKey, out _);
+            }
+            else if (existing.State == MermaidRenderState.Failed)
+            {
+                if (Environment.TickCount64 - existingSlot.CreatedAtTickMs < FailedEntryRetryTtlMs)
+                {
+                    return existing;
+                }
+
+                // Allow retry after failure TTL expires (e.g., once WebView2 recovers from transient failure)
+                _entries.TryRemove(cacheKey, out _);
+            }
         }
 
         var rendering = new MermaidCacheEntry(MermaidRenderState.Rendering, null, null);
-        if (_entries.TryAdd(cacheKey, rendering))
+        var renderingSlot = CreateSlot(rendering);
+        if (_entries.TryAdd(cacheKey, renderingSlot))
         {
+            PruneMemoryEntriesIfNeeded();
             _ = Task.Run(() => RenderAndCacheAsync(cacheKey, normalized, cachedPath, isDark, settings));
         }
 
-        return _entries.GetValueOrDefault(cacheKey, rendering);
+        return _entries.TryGetValue(cacheKey, out var current) ? current.Entry : rendering;
     }
 
     public async Task<MermaidCacheEntry> RenderAndCacheAsync(
@@ -102,6 +147,43 @@ public sealed class MermaidDiagramRenderer
         return await RenderAndCacheAsync(cacheKey, normalized, cachedPath, isDark, settings, cancellationToken).ConfigureAwait(false);
     }
 
+    public void PruneCacheNow()
+    {
+        PruneDiskCacheIfNeeded(protectPath: null);
+        PruneMemoryEntriesIfNeeded();
+    }
+
+    public void ClearCache()
+    {
+        _entries.Clear();
+        lock (_pruneLock)
+        {
+            if (!Directory.Exists(_cacheDirectory))
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(_cacheDirectory, "*.png"))
+                {
+                    TryDeleteFile(file);
+                }
+
+                foreach (var tmp in Directory.EnumerateFiles(_cacheDirectory, "*.tmp"))
+                {
+                    TryDeleteFile(tmp);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
     private async Task<MermaidCacheEntry> RenderAndCacheAsync(
         string cacheKey,
         string mermaidCode,
@@ -112,10 +194,10 @@ public sealed class MermaidDiagramRenderer
     {
         try
         {
-            if (File.Exists(targetPath) && new FileInfo(targetPath).Length > 100)
+            if (IsValidCachedFile(targetPath))
             {
                 var hit = new MermaidCacheEntry(MermaidRenderState.Ready, targetPath, null);
-                _entries[cacheKey] = hit;
+                SetMemoryEntry(cacheKey, hit);
                 return hit;
             }
 
@@ -144,12 +226,26 @@ public sealed class MermaidDiagramRenderer
             if (pngBytes is { Length: > 100 } && IsPngHeader(pngBytes))
             {
                 Directory.CreateDirectory(_cacheDirectory);
-                var tempFile = targetPath + ".tmp";
-                await File.WriteAllBytesAsync(tempFile, pngBytes, cancellationToken).ConfigureAwait(false);
-                File.Move(tempFile, targetPath, overwrite: true);
+                var tempFile = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    await File.WriteAllBytesAsync(tempFile, pngBytes, cancellationToken).ConfigureAwait(false);
+                    File.Move(tempFile, targetPath, overwrite: true);
+                }
+                catch
+                {
+                    TryDeleteFile(tempFile);
+                    throw;
+                }
 
                 var ready = new MermaidCacheEntry(MermaidRenderState.Ready, targetPath, null);
-                _entries[cacheKey] = ready;
+                SetMemoryEntry(cacheKey, ready);
+
+                if (Interlocked.Increment(ref _writesSincePrune) % _diskPruneInterval == 0)
+                {
+                    PruneDiskCacheIfNeeded(protectPath: targetPath);
+                }
+
                 DiagramRendered?.Invoke();
                 return ready;
             }
@@ -158,16 +254,160 @@ public sealed class MermaidDiagramRenderer
                 ? "离线渲染未返回有效图像（已严格拦截外网请求）"
                 : "未能生成有效的 Mermaid PNG 图像";
             var failed = new MermaidCacheEntry(MermaidRenderState.Failed, null, errMsg);
-            _entries[cacheKey] = failed;
+            SetMemoryEntry(cacheKey, failed);
             DiagramRendered?.Invoke();
             return failed;
         }
         catch (Exception ex)
         {
             var failed = new MermaidCacheEntry(MermaidRenderState.Failed, null, ex.Message);
-            _entries[cacheKey] = failed;
+            SetMemoryEntry(cacheKey, failed);
             DiagramRendered?.Invoke();
             return failed;
+        }
+    }
+
+    private CacheSlot CreateSlot(MermaidCacheEntry entry) =>
+        new(entry, Interlocked.Increment(ref _accessSequence), Environment.TickCount64);
+
+    private void SetMemoryEntry(string cacheKey, MermaidCacheEntry entry)
+    {
+        _entries[cacheKey] = CreateSlot(entry);
+        PruneMemoryEntriesIfNeeded();
+    }
+
+    private void TouchMemoryEntry(string cacheKey, CacheSlot existing)
+    {
+        _entries[cacheKey] = existing with { LastAccessSeq = Interlocked.Increment(ref _accessSequence) };
+    }
+
+    private void PruneMemoryEntriesIfNeeded()
+    {
+        if (_entries.Count <= _maxMemoryEntries)
+        {
+            return;
+        }
+
+        lock (_pruneLock)
+        {
+            if (_entries.Count <= _maxMemoryEntries)
+            {
+                return;
+            }
+
+            var excess = _entries.Count - _maxMemoryEntries;
+            var candidates = _entries
+                .Where(static kv => kv.Value.Entry.State != MermaidRenderState.Rendering)
+                .OrderBy(static kv => kv.Value.LastAccessSeq)
+                .Take(excess)
+                .Select(static kv => kv.Key)
+                .ToList();
+
+            foreach (var key in candidates)
+            {
+                _entries.TryRemove(key, out _);
+            }
+        }
+    }
+
+    private void PruneDiskCacheIfNeeded(string? protectPath)
+    {
+        lock (_pruneLock)
+        {
+            if (!Directory.Exists(_cacheDirectory))
+            {
+                return;
+            }
+
+            List<FileInfo> files;
+            try
+            {
+                files = Directory.EnumerateFiles(_cacheDirectory, "*.png")
+                    .Where(static p => !p.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                    .Select(static p => new FileInfo(p))
+                    .Where(static fi => fi.Exists)
+                    .OrderByDescending(fi => !string.IsNullOrEmpty(protectPath) &&
+                                             string.Equals(fi.FullName, protectPath, StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                    .ThenByDescending(fi => GetEntryAccessSeq(fi.Name))
+                    .ThenByDescending(static fi => fi.LastWriteTimeUtc)
+                    .ToList();
+            }
+            catch (IOException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
+
+            long totalBytes = 0;
+            for (var i = 0; i < files.Count; i++)
+            {
+                var fi = files[i];
+                var fileLen = fi.Length;
+                var isProtected = !string.IsNullOrEmpty(protectPath) &&
+                                  string.Equals(fi.FullName, protectPath, StringComparison.OrdinalIgnoreCase);
+
+                if (!isProtected && (i >= _maxCachedFiles || totalBytes + fileLen > _maxCacheBytes))
+                {
+                    var key = Path.GetFileNameWithoutExtension(fi.Name);
+                    if (_entries.TryGetValue(key, out var slot) && slot.Entry.State == MermaidRenderState.Ready)
+                    {
+                        _entries.TryRemove(key, out _);
+                    }
+
+                    TryDeleteFile(fi.FullName);
+                }
+                else
+                {
+                    totalBytes += fileLen;
+                }
+            }
+        }
+    }
+
+    private long GetEntryAccessSeq(string fileName)
+    {
+        var key = Path.GetFileNameWithoutExtension(fileName);
+        return _entries.TryGetValue(key, out var slot) ? slot.LastAccessSeq : 0;
+    }
+
+    private static bool IsValidCachedFile(string path)
+    {
+        if (!File.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            return new FileInfo(path).Length > 100;
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
         }
     }
 
@@ -255,4 +495,9 @@ public sealed class MermaidDiagramRenderer
     private static bool IsPngHeader(byte[] bytes) =>
         bytes.Length >= 8 &&
         bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+
+    private sealed record CacheSlot(
+        MermaidCacheEntry Entry,
+        long LastAccessSeq,
+        long CreatedAtTickMs);
 }

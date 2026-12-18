@@ -156,7 +156,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             _singleLineEnterMode,
             _attachClipboardDefault,
             [.. _pendingAttachments],
-            OnCardSubmit);
+            OnCardAction);
     }
 
     private Details BuildFormDetailsLocked()
@@ -197,7 +197,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         };
     }
 
-    private CommandResult OnCardSubmit(string prompt, bool attachClipboard)
+    private CommandResult OnCardAction(string action, string prompt, bool attachClipboard)
     {
         lock (_lock)
         {
@@ -205,7 +205,14 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             _attachClipboardDefault = attachClipboard;
         }
 
-        return ExecuteAsk(prompt, attachClipboard);
+        return action switch
+        {
+            "pickImages" => PickAttachmentsAndRefresh(imagesOnly: true),
+            "pickFiles" => PickAttachmentsAndRefresh(imagesOnly: false),
+            "toggleMode" => ToggleInputModeAndKeepOpen(),
+            "clearAttachments" => ClearAttachmentsWithToast(),
+            _ => ExecuteAsk(prompt, attachClipboard),
+        };
     }
 
     private CommandResult ExecuteAsk(string prompt, bool attachClipboard)
@@ -220,9 +227,9 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         if (attachClipboard)
         {
             var clip = ClipboardInspectionService.Inspect(loadImageBytes: true);
-            if (clip.ImageAttachment is not null)
+            foreach (var img in clip.GetAllImageAttachments())
             {
-                attachments.Add(clip.ImageAttachment);
+                attachments.Add(img);
             }
 
             if (!string.IsNullOrWhiteSpace(clip.Text))
@@ -281,30 +288,51 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
     private CommandResult PickAttachmentsAndRefresh(bool imagesOnly)
     {
-        var picked = NativeFilePicker.PickAttachments(imagesOnly);
-        if (picked.Count == 0)
+        var result = NativeFilePicker.PickAttachmentsDetailed(imagesOnly);
+        if (!result.HasAnyOutcome)
         {
             return CommandResult.KeepOpen();
         }
 
-        lock (_lock)
+        if (result.Attachments.Count > 0)
         {
-            foreach (var item in picked)
+            lock (_lock)
             {
-                _pendingAttachments.Add(item);
+                foreach (var item in result.Attachments)
+                {
+                    _pendingAttachments.Add(item);
+                }
+
+                _askForm = CreateAskForm();
+                Details = BuildFormDetailsLocked();
+                Commands = BuildFormModeCommands();
             }
 
-            _askForm = CreateAskForm();
-            Details = BuildFormDetailsLocked();
-            Commands = BuildFormModeCommands();
+            RaiseItemsChanged();
         }
 
-        RaiseItemsChanged();
         return CommandResult.ShowToast(new ToastArgs
         {
-            Message = $"已添加 {picked.Count} 个{(imagesOnly ? "图片" : "附件")}：{string.Join("、", picked.Select(p => p.FileName))}",
+            Message = FormatPickToastMessage(result, imagesOnly),
             Result = CommandResult.KeepOpen(),
         });
+    }
+
+    private static string FormatPickToastMessage(AttachmentPickResult result, bool imagesOnly)
+    {
+        if (result.Attachments.Count > 0 && result.Errors.Count == 0)
+        {
+            return $"已添加 {result.Attachments.Count} 个{(imagesOnly ? "图片" : "附件")}：{string.Join("、", result.Attachments.Select(p => p.FileName))}";
+        }
+
+        if (result.Attachments.Count > 0)
+        {
+            return $"已添加 {result.Attachments.Count} 个附件，跳过 {result.Errors.Count} 个：{result.Errors[0]}";
+        }
+
+        return result.Errors.Count == 1
+            ? result.Errors[0]
+            : $"已跳过 {result.Errors.Count} 个受限文件：{result.Errors[0]}";
     }
 
     private void ClearAttachments()
@@ -320,6 +348,16 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         RaiseItemsChanged();
     }
 
+    private CommandResult ClearAttachmentsWithToast()
+    {
+        ClearAttachments();
+        return CommandResult.ShowToast(new ToastArgs
+        {
+            Message = "已清空已选附件（提问草稿已保留）",
+            Result = CommandResult.KeepOpen(),
+        });
+    }
+
     private void ToggleInputMode()
     {
         lock (_lock)
@@ -331,6 +369,12 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         }
 
         RaiseItemsChanged();
+    }
+
+    private CommandResult ToggleInputModeAndKeepOpen()
+    {
+        ToggleInputMode();
+        return CommandResult.KeepOpen();
     }
 
     private void ToggleReasoningExpanded()
@@ -712,26 +756,16 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
     {
         var list = new List<IContextItem>
         {
-            new CommandContextItem(new AnonymousCommand(() => _ = PickAttachmentsAndRefresh(imagesOnly: false))
-            {
-                Name = "上传文件",
-                Icon = IconCatalog.AttachFile,
-                Result = CommandResult.KeepOpen(),
-            })
+            new CommandContextItem(new DynamicResultCommand("上传文件", IconCatalog.AttachFile, () => PickAttachmentsAndRefresh(imagesOnly: false)))
             {
                 Title = "上传文件",
-                Subtitle = "附加本地代码、文档、CSV 或图片",
+                Subtitle = "附加本地代码、文档、CSV 或图片（建议点卡片内按钮以自动保留未提交草稿）",
                 RequestedShortcut = KeyboardShortcuts.AttachFile,
             },
-            new CommandContextItem(new AnonymousCommand(() => _ = PickAttachmentsAndRefresh(imagesOnly: true))
-            {
-                Name = "选择图片",
-                Icon = IconCatalog.AttachImage,
-                Result = CommandResult.KeepOpen(),
-            })
+            new CommandContextItem(new DynamicResultCommand("选择图片", IconCatalog.AttachImage, () => PickAttachmentsAndRefresh(imagesOnly: true)))
             {
                 Title = "选择图片",
-                Subtitle = "附加多模态图片输入（PNG / JPG / WebP）",
+                Subtitle = "附加多模态图片输入（建议点卡片内按钮以自动保留未提交草稿）",
                 RequestedShortcut = KeyboardShortcuts.AttachImage,
             },
             new CommandContextItem(new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () =>
@@ -759,6 +793,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             })
             {
                 Title = _singleLineEnterMode ? "切换为多行输入" : "切换为单行输入",
+                Subtitle = "点击卡片内「切换模式」按钮可同时保留未提交草稿",
                 RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
             },
             new CommandContextItem(new ProviderConfigListPage(_services))
@@ -779,6 +814,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             })
             {
                 Title = $"清空已选附件 ({_pendingAttachments.Count})",
+                Subtitle = "点击卡片内「清空附件」按钮可同时保留未提交草稿",
                 IsCritical = true,
             });
         }
@@ -786,9 +822,23 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         return [.. list];
     }
 
+    private sealed partial class DynamicResultCommand : InvokableCommand
+    {
+        private readonly Func<ICommandResult> _handler;
+
+        public DynamicResultCommand(string name, IconInfo icon, Func<ICommandResult> handler)
+        {
+            Name = name;
+            Icon = icon;
+            _handler = handler;
+        }
+
+        public override ICommandResult Invoke() => _handler();
+    }
+
     private sealed partial class QuickAskCardForm : FormContent
     {
-        private readonly Func<string, bool, ICommandResult> _onSubmit;
+        private readonly Func<string, string, bool, ICommandResult> _onAction;
 
         public QuickAskCardForm(
             ProviderConfig currentProvider,
@@ -796,17 +846,63 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             bool singleLineEnterMode,
             bool attachClipboardDefault,
             IReadOnlyList<ChatAttachment> attachments,
-            Func<string, bool, ICommandResult> onSubmit)
+            Func<string, string, bool, ICommandResult> onAction)
         {
-            _onSubmit = onSubmit;
+            _onAction = onAction;
 
             var clipboardInfo = ClipboardInspectionService.InspectCachedMetadata();
             var clipboardTitle = $"附带剪贴板（{clipboardInfo.FormatSummary()}）";
             var placeholder = singleLineEnterMode
                 ? "输入问题…"
                 : "输入多行问题或粘贴代码片段…";
-            var modelCaption = $"{AiProviderMetadata.GetShortTagName(currentProvider.ProviderId)} · {currentProvider.DefaultModel}";
+            var modelCaption = $"{currentProvider.GetShortDisplayTag()} · {currentProvider.DefaultModel}";
             var attachmentBlockJson = BuildAttachmentsBlockJson(attachments);
+            var toggleModeTitle = singleLineEnterMode ? "切换多行模式" : "切换单行模式";
+
+            var actions = new List<string>(5)
+            {
+                """
+                {
+                    "type": "Action.Submit",
+                    "title": "立即提问",
+                    "style": "positive",
+                    "data": { "action": "submit" }
+                }
+                """,
+                """
+                {
+                    "type": "Action.Submit",
+                    "title": "添加图片",
+                    "data": { "action": "pickImages" }
+                }
+                """,
+                """
+                {
+                    "type": "Action.Submit",
+                    "title": "添加文件",
+                    "data": { "action": "pickFiles" }
+                }
+                """,
+                $$"""
+                {
+                    "type": "Action.Submit",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(toggleModeTitle)}}",
+                    "data": { "action": "toggleMode" }
+                }
+                """,
+            };
+
+            if (attachments.Count > 0)
+            {
+                actions.Add("""
+                    {
+                        "type": "Action.Submit",
+                        "title": "清空附件",
+                        "style": "destructive",
+                        "data": { "action": "clearAttachments" }
+                    }
+                    """);
+            }
 
             // Place Input.Text as the very first focusable control in the Adaptive Card.
             TemplateJson = $$"""
@@ -834,11 +930,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                         }
                     ],
                     "actions": [
-                        {
-                            "type": "Action.Submit",
-                            "title": "立即提问",
-                            "style": "positive"
-                        }
+                        {{string.Join(",\n", actions)}}
                     ]
                 }
                 """;
@@ -846,10 +938,44 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
         public override ICommandResult SubmitForm(string inputs, string data)
         {
-            var obj = JsonNode.Parse(inputs)?.AsObject();
-            var prompt = obj?["prompt"]?.ToString() ?? string.Empty;
-            var attachClipboard = string.Equals(obj?["attachClipboard"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
-            return _onSubmit(prompt, attachClipboard);
+            JsonObject? inputObj = null;
+            if (!string.IsNullOrWhiteSpace(inputs))
+            {
+                try
+                {
+                    inputObj = JsonNode.Parse(inputs)?.AsObject();
+                }
+                catch
+                {
+                }
+            }
+
+            var action = "submit";
+            if (!string.IsNullOrWhiteSpace(data))
+            {
+                try
+                {
+                    var dataObj = JsonNode.Parse(data)?.AsObject();
+                    var parsedAction = dataObj?["action"]?.ToString();
+                    if (!string.IsNullOrWhiteSpace(parsedAction))
+                    {
+                        action = parsedAction;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            if (string.Equals(action, "submit", StringComparison.Ordinal) &&
+                inputObj?["action"]?.ToString() is { Length: > 0 } fallbackAction)
+            {
+                action = fallbackAction;
+            }
+
+            var prompt = inputObj?["prompt"]?.ToString() ?? string.Empty;
+            var attachClipboard = string.Equals(inputObj?["attachClipboard"]?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+            return _onAction(action, prompt, attachClipboard);
         }
 
         private static string BuildAttachmentsBlockJson(IReadOnlyList<ChatAttachment> attachments)

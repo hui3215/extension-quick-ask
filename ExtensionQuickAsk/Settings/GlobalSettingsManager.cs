@@ -1,6 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
 using ExtensionQuickAsk.Core.Models;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 
@@ -10,6 +14,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 {
     private const string SettingsNamespace = "quickask";
 
+    private readonly Lock _providerChoicesLock = new();
     private readonly ChoiceSetSetting _defaultProvider;
     private readonly TextSetting _defaultSystemPrompt;
     private readonly TextSetting _temperature;
@@ -18,13 +23,13 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly TextSetting _maxContextTurns;
     private readonly TextSetting _maxRenderedTurns;
     private readonly TextSetting _streamThrottleMs;
-    private readonly ToggleSetting _enableDesktopNotifications;
     private readonly ChoiceSetSetting _notificationMode;
     private readonly ToggleSetting _silentDesktopNotifications;
     private readonly ToggleSetting _hideAfterCopy;
     private readonly ToggleSetting _collapseReasoningWhenDone;
     private readonly ToggleSetting _autoScrollDuringStreaming;
     private readonly ChoiceSetSetting _mermaidRenderMode;
+    private readonly ToggleSetting _allowRemoteImageLoading;
     private readonly ToggleSetting _enableLongTermMemory;
     private readonly TextSetting _memoryMaxInjectItems;
     private readonly TextSetting _memoryMaxInjectChars;
@@ -39,19 +44,25 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     {
         FilePath = Path.Combine(Utilities.BaseSettingsPath("ExtensionQuickAsk"), "settings.json");
 
+        var (persistedDefaultProvider, legacyNotificationsDisabled) = PeekPersistedSettings(FilePath);
+        var initialProviderChoices = BuildBuiltInProviderChoices();
+        if (!string.IsNullOrWhiteSpace(persistedDefaultProvider) &&
+            !initialProviderChoices.Any(c => string.Equals(c.Value, persistedDefaultProvider, StringComparison.OrdinalIgnoreCase)))
+        {
+            initialProviderChoices.Add(new ChoiceSetSetting.Choice(
+                FormatFallbackProviderLabel(persistedDefaultProvider),
+                persistedDefaultProvider));
+        }
+
         _defaultProvider = new ChoiceSetSetting(
             Namespaced("defaultProvider"),
             "默认 AI 服务商",
-            "快速提问和新建会话默认使用的平台（各平台的 API Key 请在「模型与 API 配置」中安全配置）",
-            [
-                new ChoiceSetSetting.Choice("OpenAI / 兼容接口", AiProviderMetadata.OpenAiId),
-                new ChoiceSetSetting.Choice("Anthropic (Claude)", AiProviderMetadata.AnthropicId),
-                new ChoiceSetSetting.Choice("DeepSeek", AiProviderMetadata.DeepSeekId),
-                new ChoiceSetSetting.Choice("Google Gemini", AiProviderMetadata.GeminiId),
-                new ChoiceSetSetting.Choice("智谱 GLM (ZhipuAI)", AiProviderMetadata.ZhipuId),
-            ])
+            "快速提问和新建会话默认使用的平台（支持内置与已启用的自定义服务商；API Key 请在「模型与 API 配置」中安全配置）",
+            initialProviderChoices)
         {
-            Value = AiProviderMetadata.OpenAiId,
+            Value = !string.IsNullOrWhiteSpace(persistedDefaultProvider)
+                ? persistedDefaultProvider
+                : AiProviderMetadata.OpenAiId,
         };
 
         _defaultSystemPrompt = new TextSetting(
@@ -118,16 +129,11 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             Placeholder = "100",
         };
 
-        _enableDesktopNotifications = new ToggleSetting(
-            Namespaced("enableDesktopNotifications"),
-            "后台任务完成/异常桌面通知",
-            "关闭命令面板后，后台生成完成或出错时弹出 Windows 桌面通知提醒",
-            true);
-
+        // Single source of truth for desktop notification policy (eliminates conflict with legacy boolean toggle)
         _notificationMode = new ChoiceSetSetting(
             Namespaced("notificationMode"),
-            "桌面通知触发策略",
-            "控制后台任务在何种状态下发送 Windows 桌面通知",
+            "后台桌面通知策略",
+            "关闭命令面板后，控制后台任务完成或异常时是否弹出 Windows 桌面通知（选择静音即关闭所有后台通知）",
             [
                 new ChoiceSetSetting.Choice("完成与异常均通知", "all"),
                 new ChoiceSetSetting.Choice("仅请求异常时通知", "errorsOnly"),
@@ -174,6 +180,12 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         {
             Value = "localOnly",
         };
+
+        _allowRemoteImageLoading = new ToggleSetting(
+            Namespaced("allowRemoteImageLoading"),
+            "允许自动加载 AI 输出中的远程图片",
+            "开启后自动拉取并本地缓存 Markdown 中的 http(s):// 图片；关闭后不再向第三方图片服务器发起外网请求",
+            true);
 
         _enableLongTermMemory = new ToggleSetting(
             Namespaced("enableLongTermMemory"),
@@ -247,7 +259,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         _showEstimatedCostInTokenStats = new ToggleSetting(
             Namespaced("showEstimatedCostInTokenStats"),
             "在 Token 统计页显示参考费用估算",
-            "基于本地模型单价表计算参考 USD 费用（本地纯计算，不产生外部请求）",
+            "基于本地模型单价表在统计看板与报告中展示参考 USD 费用（本地纯计算，不产生外部请求）",
             true);
 
         Settings.Add(_defaultProvider);
@@ -258,13 +270,13 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_maxContextTurns);
         Settings.Add(_maxRenderedTurns);
         Settings.Add(_streamThrottleMs);
-        Settings.Add(_enableDesktopNotifications);
         Settings.Add(_notificationMode);
         Settings.Add(_silentDesktopNotifications);
         Settings.Add(_hideAfterCopy);
         Settings.Add(_collapseReasoningWhenDone);
         Settings.Add(_autoScrollDuringStreaming);
         Settings.Add(_mermaidRenderMode);
+        Settings.Add(_allowRemoteImageLoading);
         Settings.Add(_enableLongTermMemory);
         Settings.Add(_memoryMaxInjectItems);
         Settings.Add(_memoryMaxInjectChars);
@@ -276,6 +288,19 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_showEstimatedCostInTokenStats);
 
         LoadSettings();
+
+        // Migrate legacy boolean disable flag into single-source three-state notification mode
+        if (legacyNotificationsDisabled && !string.Equals(_notificationMode.Value, "muted", StringComparison.OrdinalIgnoreCase))
+        {
+            _notificationMode.Value = "muted";
+        }
+
+        // Preserve any persisted custom default provider if LoadSettings left it empty
+        if (string.IsNullOrWhiteSpace(_defaultProvider.Value) && !string.IsNullOrWhiteSpace(persistedDefaultProvider))
+        {
+            _defaultProvider.Value = persistedDefaultProvider;
+        }
+
         Settings.SettingsChanged += (_, _) =>
         {
             SaveSettings();
@@ -285,12 +310,95 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
     public event Action? Changed;
 
-    public void SetDefaultProvider(string providerId)
+    public void SyncAvailableProviders(IReadOnlyList<ProviderConfig>? providers)
     {
-        var normalized = AiProviderMetadata.IsBuiltInProviderId(providerId)
-            ? providerId.Trim().ToLowerInvariant()
-            : providerId.Trim();
-        _defaultProvider.Value = normalized;
+        if (providers is null || providers.Count == 0)
+        {
+            return;
+        }
+
+        lock (_providerChoicesLock)
+        {
+            var currentValue = _defaultProvider.Value?.Trim();
+            var nextChoices = new List<ChoiceSetSetting.Choice>(providers.Count + 1);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Built-in providers first in stable canonical order
+            foreach (var builtIn in AiProviderMetadata.AllProviders)
+            {
+                var id = builtIn.ToProviderId();
+                var match = providers.FirstOrDefault(p => string.Equals(p.ProviderId, id, StringComparison.OrdinalIgnoreCase));
+                var label = !string.IsNullOrWhiteSpace(match?.DisplayName)
+                    ? match.DisplayName.Trim()
+                    : AiProviderMetadata.GetDefaultDisplayName(builtIn);
+                if (seen.Add(id))
+                {
+                    nextChoices.Add(new ChoiceSetSetting.Choice(label, id));
+                }
+            }
+
+            // 2. Enabled custom providers
+            foreach (var custom in providers
+                .Where(static p => p.IsCustom && p.Enabled && !string.IsNullOrWhiteSpace(p.ProviderId))
+                .OrderBy(static p => p.DisplayName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(static p => p.ProviderId, StringComparer.OrdinalIgnoreCase))
+            {
+                var id = custom.ProviderId.Trim();
+                if (!seen.Add(id))
+                {
+                    continue;
+                }
+
+                var label = string.IsNullOrWhiteSpace(custom.DisplayName)
+                    ? FormatFallbackProviderLabel(id)
+                    : $"{custom.DisplayName.Trim()}（自定义）";
+                nextChoices.Add(new ChoiceSetSetting.Choice(label, id));
+            }
+
+            // 3. Always retain the currently selected provider ID so user selection is never overwritten
+            if (!string.IsNullOrWhiteSpace(currentValue) && seen.Add(currentValue))
+            {
+                var disabledMatch = providers.FirstOrDefault(p => string.Equals(p.ProviderId, currentValue, StringComparison.OrdinalIgnoreCase));
+                var label = !string.IsNullOrWhiteSpace(disabledMatch?.DisplayName)
+                    ? $"{disabledMatch.DisplayName.Trim()}（当前已选）"
+                    : FormatFallbackProviderLabel(currentValue);
+                nextChoices.Add(new ChoiceSetSetting.Choice(label, currentValue));
+            }
+
+            if (!AreChoicesEqual(_defaultProvider.Choices, nextChoices))
+            {
+                _defaultProvider.Choices = nextChoices;
+            }
+
+            if (!string.IsNullOrWhiteSpace(currentValue) &&
+                !string.Equals(_defaultProvider.Value, currentValue, StringComparison.Ordinal))
+            {
+                _defaultProvider.Value = currentValue;
+            }
+        }
+    }
+
+    public void SetDefaultProvider(string providerId, string? displayName = null)
+    {
+        var normalized = NormalizeProviderId(providerId);
+        lock (_providerChoicesLock)
+        {
+            if (!_defaultProvider.Choices.Any(c => string.Equals(c.Value, normalized, StringComparison.OrdinalIgnoreCase)))
+            {
+                var updated = new List<ChoiceSetSetting.Choice>(_defaultProvider.Choices)
+                {
+                    new(
+                        string.IsNullOrWhiteSpace(displayName)
+                            ? FormatFallbackProviderLabel(normalized)
+                            : $"{displayName.Trim()}（自定义）",
+                        normalized),
+                };
+                _defaultProvider.Choices = updated;
+            }
+
+            _defaultProvider.Value = normalized;
+        }
+
         SaveSettings();
         Changed?.Invoke();
     }
@@ -335,11 +443,10 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
     public GlobalChatSettings GetSnapshot()
     {
-        var providerId = string.IsNullOrWhiteSpace(_defaultProvider.Value)
+        var rawProvider = _defaultProvider.Value;
+        var providerId = string.IsNullOrWhiteSpace(rawProvider)
             ? AiProviderMetadata.OpenAiId
-            : (AiProviderMetadata.IsBuiltInProviderId(_defaultProvider.Value)
-                ? _defaultProvider.Value.Trim().ToLowerInvariant()
-                : _defaultProvider.Value.Trim());
+            : NormalizeProviderId(rawProvider);
 
         var temperature = double.TryParse(_temperature.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedTemp)
             ? Math.Clamp(parsedTemp, 0.0, 2.0)
@@ -365,7 +472,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         {
             "errorsOnly" => DesktopNotificationMode.ErrorsOnly,
             "muted" => DesktopNotificationMode.Muted,
-            _ => _enableDesktopNotifications.Value ? DesktopNotificationMode.All : DesktopNotificationMode.Muted,
+            _ => DesktopNotificationMode.All,
         };
 
         var mermaidMode = _mermaidRenderMode.Value switch
@@ -400,13 +507,14 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             MaxContextTurns = maxContextTurns,
             MaxRenderedTurns = maxRenderedTurns,
             StreamThrottleMs = throttleMs,
-            EnableDesktopNotifications = _enableDesktopNotifications.Value && notifMode != DesktopNotificationMode.Muted,
+            EnableDesktopNotifications = notifMode != DesktopNotificationMode.Muted,
             NotificationMode = notifMode,
             SilentDesktopNotifications = _silentDesktopNotifications.Value,
             HideAfterCopy = _hideAfterCopy.Value,
             CollapseReasoningWhenDone = _collapseReasoningWhenDone.Value,
             AutoScrollDuringStreaming = _autoScrollDuringStreaming.Value,
             MermaidRenderMode = mermaidMode,
+            AllowRemoteImageLoading = _allowRemoteImageLoading.Value,
             EnableLongTermMemory = _enableLongTermMemory.Value,
             MemoryMaxInjectItems = memoryMaxItems,
             MemoryMaxInjectChars = memoryMaxChars,
@@ -417,6 +525,149 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             WebSearchMaxResults = webSearchMaxResults,
             ShowEstimatedCostInTokenStats = _showEstimatedCostInTokenStats.Value,
         };
+    }
+
+    private static List<ChoiceSetSetting.Choice> BuildBuiltInProviderChoices() =>
+    [
+        new ChoiceSetSetting.Choice("OpenAI / 兼容接口", AiProviderMetadata.OpenAiId),
+        new ChoiceSetSetting.Choice("Anthropic (Claude)", AiProviderMetadata.AnthropicId),
+        new ChoiceSetSetting.Choice("DeepSeek", AiProviderMetadata.DeepSeekId),
+        new ChoiceSetSetting.Choice("Google Gemini", AiProviderMetadata.GeminiId),
+        new ChoiceSetSetting.Choice("智谱 GLM (ZhipuAI)", AiProviderMetadata.ZhipuId),
+    ];
+
+    private static string NormalizeProviderId(string providerId)
+    {
+        var trimmed = providerId.Trim();
+        return AiProviderMetadata.IsBuiltInProviderId(trimmed)
+            ? trimmed.ToLowerInvariant()
+            : trimmed;
+    }
+
+    private static string FormatFallbackProviderLabel(string providerId)
+    {
+        const string customPrefix = "custom.";
+        if (providerId.StartsWith(customPrefix, StringComparison.OrdinalIgnoreCase) && providerId.Length > customPrefix.Length)
+        {
+            return $"{providerId[customPrefix.Length..]}（自定义）";
+        }
+
+        return $"{providerId}（自定义）";
+    }
+
+    private static bool AreChoicesEqual(
+        List<ChoiceSetSetting.Choice>? current,
+        List<ChoiceSetSetting.Choice> next)
+    {
+        if (current is null || current.Count != next.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < current.Count; i++)
+        {
+            if (!string.Equals(current[i].Title, next[i].Title, StringComparison.Ordinal) ||
+                !string.Equals(current[i].Value, next[i].Value, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static (string? DefaultProviderId, bool LegacyNotificationsDisabled) PeekPersistedSettings(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        {
+            return (null, false);
+        }
+
+        try
+        {
+            using var fs = File.OpenRead(filePath);
+            using var doc = JsonDocument.Parse(fs);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return (null, false);
+            }
+
+            var defaultProvider = TryExtractStringSetting(root, Namespaced("defaultProvider"));
+            var legacyBool = TryExtractBoolSetting(root, Namespaced("enableDesktopNotifications"));
+            var notifMode = TryExtractStringSetting(root, Namespaced("notificationMode"));
+            var legacyDisabled = legacyBool == false &&
+                                 (string.IsNullOrWhiteSpace(notifMode) ||
+                                  string.Equals(notifMode, "all", StringComparison.OrdinalIgnoreCase));
+
+            return (
+                string.IsNullOrWhiteSpace(defaultProvider) ? null : NormalizeProviderId(defaultProvider),
+                legacyDisabled);
+        }
+        catch
+        {
+            return (null, false);
+        }
+    }
+
+    private static string? TryExtractStringSetting(JsonElement root, string key)
+    {
+        if (TryLocateSettingElement(root, key, out var el) && el.ValueKind == JsonValueKind.String)
+        {
+            return el.GetString();
+        }
+
+        return null;
+    }
+
+    private static bool? TryExtractBoolSetting(JsonElement root, string key)
+    {
+        if (TryLocateSettingElement(root, key, out var el))
+        {
+            if (el.ValueKind == JsonValueKind.True)
+            {
+                return true;
+            }
+
+            if (el.ValueKind == JsonValueKind.False)
+            {
+                return false;
+            }
+        }
+
+        return null;
+    }
+
+    private static bool TryLocateSettingElement(JsonElement root, string key, out JsonElement value)
+    {
+        // Format 1: Toolkit JsonSettingsManager stores { "properties": { "<key>": { "value": ... } } }
+        if (root.TryGetProperty("properties", out var props) &&
+            props.ValueKind == JsonValueKind.Object &&
+            props.TryGetProperty(key, out var propEntry))
+        {
+            if (propEntry.ValueKind == JsonValueKind.Object && propEntry.TryGetProperty("value", out value))
+            {
+                return true;
+            }
+
+            value = propEntry;
+            return true;
+        }
+
+        // Format 2: Flat dictionary { "<key>": ... }
+        if (root.TryGetProperty(key, out var flat))
+        {
+            if (flat.ValueKind == JsonValueKind.Object && flat.TryGetProperty("value", out value))
+            {
+                return true;
+            }
+
+            value = flat;
+            return true;
+        }
+
+        value = default;
+        return false;
     }
 
     private static string Namespaced(string key) => $"{SettingsNamespace}.{key}";

@@ -65,5 +65,7 @@ public sealed record GlobalChatSettings
 
     public bool ShowEstimatedCostInTokenStats { get; init; } = true;
 
+    public bool AllowRemoteImageLoading { get; init; } = true;
+
     public static GlobalChatSettings Default { get; } = new();
 }

@@ -531,6 +531,118 @@ public sealed class TokenUsageTests : IDisposable
         Assert.Contains("Cache 命中率", dashMd, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void DashboardCardBuilder_RendersEstimatedCost_ViaModelPricingCatalog_WhenEnabled()
+    {
+        var today = DateTimeOffset.Now;
+        var todayDate = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var olderDate = today.AddDays(-20).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        // Recent record without pre-stored EstimatedCostUsd so ModelPricingCatalog computes cost dynamically
+        _repo.RecordTokenUsage(new TokenUsageRecord
+        {
+            CreatedAtUtc = today.ToUnixTimeMilliseconds(),
+            LocalDate = todayDate,
+            ProviderId = AiProviderMetadata.OpenAiId,
+            ProviderDisplayName = "OpenAI",
+            Model = "gpt-4.1-mini",
+            UsageSource = TokenUsageSources.Chat,
+            InputTokens = 1_000_000,
+            OutputTokens = 1_000_000,
+            CachedTokens = 500_000,
+            TotalTokens = 2_000_000,
+            ElapsedMs = 3000,
+            EstimatedCostUsd = null,
+        });
+
+        // Older record (outside 7d, inside 30d/all-time) for another model with stored EstimatedCostUsd
+        _repo.RecordTokenUsage(new TokenUsageRecord
+        {
+            CreatedAtUtc = today.AddDays(-20).ToUnixTimeMilliseconds(),
+            LocalDate = olderDate,
+            ProviderId = AiProviderMetadata.DeepSeekId,
+            ProviderDisplayName = "DeepSeek",
+            Model = "deepseek-chat",
+            UsageSource = TokenUsageSources.Chat,
+            InputTokens = 500_000,
+            OutputTokens = 500_000,
+            CachedTokens = 0,
+            TotalTokens = 1_000_000,
+            ElapsedMs = 2000,
+            EstimatedCostUsd = 1.0,
+        });
+
+        var allReport = _repo.QueryTokenUsageReport(TokenUsageTimeRange.AllTime, trendDays: 1);
+        var last7Report = _repo.QueryTokenUsageReport(TokenUsageTimeRange.Last7Days, trendDays: 7);
+        var last30Report = _repo.QueryTokenUsageReport(TokenUsageTimeRange.Last30Days, trendDays: 30);
+
+        var last7Cost = TokenUsageDashboardCardBuilder.EstimateReportCostUsd(last7Report);
+        Assert.NotNull(last7Cost);
+        // gpt-4.1-mini: 0.5M * 0.40 + 0.5M * 0.10 + 1M * 1.60 = $1.85
+        Assert.Equal(1.85, last7Cost!.Value, precision: 4);
+
+        var allCost = TokenUsageDashboardCardBuilder.EstimateReportCostUsd(allReport);
+        var last30Cost = TokenUsageDashboardCardBuilder.EstimateReportCostUsd(last30Report);
+        Assert.NotNull(allCost);
+        Assert.NotNull(last30Cost);
+        // $1.85 (dynamic via ModelPricingCatalog) + $1.00 (stored) = $2.85
+        Assert.Equal(2.85, allCost!.Value, precision: 4);
+        Assert.Equal(2.85, last30Cost!.Value, precision: 4);
+
+        var dash = _repo.QueryTokenUsageDashboard(TokenTrendWindow.Last7Days);
+
+        // When showEstimatedCost == true, both overview & trend KPI cards render USD figures
+        var actCardWithCost = TokenUsageDashboardCardBuilder.BuildActivityHeaderCardJson(
+            dash.ActivityOverview,
+            TokenActivityMode.Daily,
+            showEstimatedCost: true,
+            allTimeEstimatedCostUsd: allCost);
+        using (var doc = JsonDocument.Parse(actCardWithCost))
+        {
+            Assert.Equal("AdaptiveCard", doc.RootElement.GetProperty("type").GetString());
+        }
+
+        Assert.Contains("估算总费用", actCardWithCost, StringComparison.Ordinal);
+        Assert.Contains("$2.85", actCardWithCost, StringComparison.Ordinal);
+
+        var trend7WithCost = TokenUsageDashboardCardBuilder.BuildTrendKpiCardJson(
+            TokenTrendWindow.Last7Days,
+            dash.TrendKpi,
+            showEstimatedCost: true,
+            windowEstimatedCostUsd: last7Cost);
+        using (var doc = JsonDocument.Parse(trend7WithCost))
+        {
+            Assert.Equal("AdaptiveCard", doc.RootElement.GetProperty("type").GetString());
+        }
+
+        Assert.Contains("近 7 日估算", trend7WithCost, StringComparison.Ordinal);
+        Assert.Contains("$1.85", trend7WithCost, StringComparison.Ordinal);
+        Assert.Contains("USD 参考", trend7WithCost, StringComparison.Ordinal);
+
+        var trend30Unpriced = TokenUsageDashboardCardBuilder.BuildTrendKpiCardJson(
+            TokenTrendWindow.Last30Days,
+            dash.TrendKpi,
+            showEstimatedCost: true,
+            windowEstimatedCostUsd: null);
+        Assert.Contains("近 30 日估算", trend30Unpriced, StringComparison.Ordinal);
+        Assert.Contains("暂无单价", trend30Unpriced, StringComparison.Ordinal);
+
+        // When showEstimatedCost == false, no cost column/card is emitted
+        var actCardNoCost = TokenUsageDashboardCardBuilder.BuildActivityHeaderCardJson(
+            dash.ActivityOverview,
+            TokenActivityMode.Daily,
+            showEstimatedCost: false,
+            allTimeEstimatedCostUsd: allCost);
+        Assert.DoesNotContain("估算总费用", actCardNoCost, StringComparison.Ordinal);
+
+        var trendCardNoCost = TokenUsageDashboardCardBuilder.BuildTrendKpiCardJson(
+            TokenTrendWindow.Last7Days,
+            dash.TrendKpi,
+            showEstimatedCost: false,
+            windowEstimatedCostUsd: last7Cost);
+        Assert.DoesNotContain("近 7 日估算", trendCardNoCost, StringComparison.Ordinal);
+    }
+
     private static void AssertValidPng(byte[] bytes, int expectedMinWidth, int expectedMinHeight)
     {
         Assert.True(bytes.Length > 200, "Rendered PNG should not be empty.");

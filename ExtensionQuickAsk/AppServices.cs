@@ -155,14 +155,19 @@ internal sealed partial class AppServices : IDisposable
     private HttpClient CreateCatalogHttpClient()
     {
         var proxyUrl = SettingsManager.GetSnapshot().HttpProxy?.Trim();
+        var proxyInfo = NetworkProxyResolver.ResolveEffectiveProxy(null, proxyUrl);
         var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
             PooledConnectionLifetime = TimeSpan.FromMinutes(2),
         };
-        if (!string.IsNullOrWhiteSpace(proxyUrl) && Uri.TryCreate(proxyUrl, UriKind.Absolute, out var proxyUri))
+        if (proxyInfo.Mode == ProxyResolutionMode.ForceDirect)
         {
-            handler.Proxy = new LocalBypassWebProxy(proxyUri);
+            handler.UseProxy = false;
+        }
+        else if (proxyInfo.ProxyUri is not null)
+        {
+            handler.Proxy = new LocalBypassWebProxy(proxyInfo.ProxyUri);
             handler.UseProxy = true;
         }
 

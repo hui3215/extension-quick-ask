@@ -43,16 +43,19 @@ public sealed class AiProviderFactory
             return _providers[AiProviderType.OpenAI];
         }
 
-        if (!config.IsCustom && AiProviderMetadata.IsBuiltInProviderId(config.ProviderId))
-        {
-            return GetProvider(AiProviderMetadata.ParseProviderId(config.ProviderId));
-        }
-
-        return ProviderProtocols.Normalize(config.Protocol, config.ProviderId) switch
+        var protocol = ProviderProtocols.Normalize(config.Protocol, config.ProviderId);
+        return protocol switch
         {
             ProviderProtocols.Anthropic => GetProvider(AiProviderType.Anthropic),
-            ProviderProtocols.Gemini => GetProvider(AiProviderType.Gemini),
-            _ => GetProvider(AiProviderType.OpenAI),
+            ProviderProtocols.Gemini or ProviderProtocols.GeminiInteractions => GetProvider(AiProviderType.Gemini),
+            _ => !config.IsCustom && AiProviderMetadata.IsBuiltInProviderId(config.ProviderId)
+                ? AiProviderMetadata.ParseProviderId(config.ProviderId) switch
+                {
+                    AiProviderType.DeepSeek => GetProvider(AiProviderType.DeepSeek),
+                    AiProviderType.Zhipu => GetProvider(AiProviderType.Zhipu),
+                    _ => GetProvider(AiProviderType.OpenAI),
+                }
+                : GetProvider(AiProviderType.OpenAI),
         };
     }
 }

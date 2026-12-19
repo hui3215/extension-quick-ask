@@ -58,7 +58,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT ProviderId, DisplayName, Enabled, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc, ModelsJson,
-                   Protocol, Alias, CustomHeadersJson, IsCustom
+                   Protocol, Alias, CustomHeadersJson, IsCustom, ProxyUrl
             FROM ProviderConfigs
             ORDER BY IsCustom ASC, CASE ProviderId
                 WHEN 'openai' THEN 0
@@ -94,7 +94,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 SELECT ProviderId, DisplayName, Enabled, BaseUrl, DefaultModel, PresetModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc, ModelsJson,
-                       Protocol, Alias, CustomHeadersJson, IsCustom
+                       Protocol, Alias, CustomHeadersJson, IsCustom, ProxyUrl
                 FROM ProviderConfigs
                 WHERE ProviderId = $id;
                 """;
@@ -118,9 +118,9 @@ public sealed partial class SqliteChatRepository : IChatRepository
             using var cmd = conn.CreateCommand();
             cmd.CommandText = """
                 INSERT INTO ProviderConfigs
-                    (ProviderId, DisplayName, Enabled, Protocol, Alias, CustomHeadersJson, IsCustom, BaseUrl, DefaultModel, PresetModelsJson, ModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
+                    (ProviderId, DisplayName, Enabled, Protocol, Alias, CustomHeadersJson, IsCustom, BaseUrl, ProxyUrl, DefaultModel, PresetModelsJson, ModelsJson, EncryptedApiKey, ApiKeyHint, UpdatedAtUtc)
                 VALUES
-                    ($id, $displayName, $enabled, $protocol, $alias, $headersJson, $isCustom, $baseUrl, $defaultModel, $presets, $modelsJson, $encKey, $hint, $updated)
+                    ($id, $displayName, $enabled, $protocol, $alias, $headersJson, $isCustom, $baseUrl, $proxyUrl, $defaultModel, $presets, $modelsJson, $encKey, $hint, $updated)
                 ON CONFLICT(ProviderId) DO UPDATE SET
                     DisplayName = excluded.DisplayName,
                     Enabled = excluded.Enabled,
@@ -129,6 +129,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
                     CustomHeadersJson = excluded.CustomHeadersJson,
                     IsCustom = excluded.IsCustom,
                     BaseUrl = excluded.BaseUrl,
+                    ProxyUrl = excluded.ProxyUrl,
                     DefaultModel = excluded.DefaultModel,
                     PresetModelsJson = excluded.PresetModelsJson,
                     ModelsJson = excluded.ModelsJson,
@@ -166,6 +167,9 @@ public sealed partial class SqliteChatRepository : IChatRepository
             var alias = string.IsNullOrWhiteSpace(config.Alias)
                 ? null
                 : config.Alias.Trim().TrimStart('@').ToLowerInvariant();
+            var proxyUrl = string.IsNullOrWhiteSpace(config.ProxyUrl)
+                ? null
+                : config.ProxyUrl.Trim();
             cmd.Parameters.AddWithValue("$id", config.ProviderId);
             cmd.Parameters.AddWithValue("$displayName", config.DisplayName);
             cmd.Parameters.AddWithValue("$enabled", config.Enabled ? 1 : 0);
@@ -174,6 +178,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
             cmd.Parameters.AddWithValue("$headersJson", (object?)headersJson ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$isCustom", config.IsCustom ? 1 : 0);
             cmd.Parameters.AddWithValue("$baseUrl", config.BaseUrl.Trim());
+            cmd.Parameters.AddWithValue("$proxyUrl", (object?)proxyUrl ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$defaultModel", config.DefaultModel.Trim());
             cmd.Parameters.AddWithValue("$presets", JsonSerializer.Serialize(effectivePresets, CoreJsonContext.Default.ListString));
             cmd.Parameters.AddWithValue("$modelsJson", JsonSerializer.Serialize(effectiveModels, CoreJsonContext.Default.ListAiModelInfo));
@@ -1467,6 +1472,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
         }
 
         var isCustom = r.FieldCount > 13 && !r.IsDBNull(13) && r.GetInt32(13) != 0;
+        var proxyUrl = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetString(14) : null;
 
         var cfg = new ProviderConfig
         {
@@ -1478,6 +1484,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
             CustomHeaders = customHeaders,
             IsCustom = isCustom,
             BaseUrl = r.GetString(3),
+            ProxyUrl = proxyUrl,
             DefaultModel = r.GetString(4),
             PresetModels = presets,
             Models = models,

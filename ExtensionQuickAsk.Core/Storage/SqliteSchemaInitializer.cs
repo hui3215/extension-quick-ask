@@ -87,6 +87,7 @@ internal static class SqliteSchemaInitializer
         EnsureColumnExists(connection, "ProviderConfigs", "Alias", "TEXT NULL");
         EnsureColumnExists(connection, "ProviderConfigs", "CustomHeadersJson", "TEXT NULL");
         EnsureColumnExists(connection, "ProviderConfigs", "IsCustom", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumnExists(connection, "ProviderConfigs", "ProxyUrl", "TEXT NULL");
 
         EnsureColumnExists(connection, "Messages", "InputTokens", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(connection, "Messages", "OutputTokens", "INTEGER NOT NULL DEFAULT 0");

@@ -176,12 +176,12 @@ public static partial class ModelBrandResolver
 
         // 5. Protocol fallback
         var proto = protocol?.Trim().ToLowerInvariant();
-        if (proto == ProviderProtocols.Anthropic)
+        if (proto is not null && ProviderProtocols.IsAnthropicFamily(proto))
         {
             return BrandIconKey.Anthropic;
         }
 
-        if (proto == ProviderProtocols.Gemini)
+        if (proto is not null && ProviderProtocols.IsGeminiFamily(proto))
         {
             return BrandIconKey.Gemini;
         }

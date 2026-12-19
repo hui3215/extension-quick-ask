@@ -1067,7 +1067,7 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
         return ProviderProtocols.Normalize(protocol, providerId) switch
         {
             ProviderProtocols.Anthropic => (["off", "low", "medium", "high"], ReasoningMappingStrategy.AnthropicBudget),
-            ProviderProtocols.Gemini => (["low", "medium", "high"], ReasoningMappingStrategy.GeminiThinkingLevel),
+            ProviderProtocols.Gemini or ProviderProtocols.GeminiInteractions => (["low", "medium", "high"], ReasoningMappingStrategy.GeminiThinkingLevel),
             _ => (["off", "low", "medium", "high"], ReasoningMappingStrategy.OpenAiEffort),
         };
     }

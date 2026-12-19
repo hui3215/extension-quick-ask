@@ -34,6 +34,17 @@ public class OpenAiCompatibleProvider : AiProviderBase
         return resolved.SupportsTemperature.Value;
     }
 
+    protected virtual string ResolveEndpoint(ProviderConfig config, out bool isResponsesApi)
+    {
+        if (ProviderProtocols.Normalize(config.Protocol, config.ProviderId) == ProviderProtocols.OpenAiResponses)
+        {
+            isResponsesApi = true;
+            return ProviderProtocols.ResolveOpenAiResponsesEndpoint(config.BaseUrl);
+        }
+
+        return ResolveEndpoint(config.BaseUrl, out isResponsesApi);
+    }
+
     protected virtual string ResolveEndpoint(string baseUrl, out bool isResponsesApi)
     {
         var trimmed = baseUrl.Trim().TrimEnd('/');
@@ -44,12 +55,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
         }
 
         isResponsesApi = false;
-        if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
-        {
-            return trimmed;
-        }
-
-        return $"{trimmed}/chat/completions";
+        return ProviderProtocols.ResolveOpenAiChatEndpoint(trimmed);
     }
 
     protected static bool IsAnthropicCompatibleEndpoint(string? baseUrl)
@@ -74,8 +80,10 @@ public class OpenAiCompatibleProvider : AiProviderBase
     {
         ValidateConfigBeforeRequest(config, apiKey);
 
+        var normalizedProtocol = ProviderProtocols.Normalize(config.Protocol, config.ProviderId);
+
         // Seamlessly support Anthropic-compatible gateways (e.g. Z.AI https://api.z.ai/api/anthropic, DeepSeek /anthropic)
-        if (IsAnthropicCompatibleEndpoint(config.BaseUrl))
+        if (normalizedProtocol == ProviderProtocols.OpenAi && IsAnthropicCompatibleEndpoint(config.BaseUrl))
         {
             var anthropicDelegate = new AnthropicProvider(HttpClientFactory)
             {
@@ -90,7 +98,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
             yield break;
         }
 
-        var endpoint = ResolveEndpoint(config.BaseUrl, out var isResponsesApi);
+        var endpoint = ResolveEndpoint(config, out var isResponsesApi);
         var allowUsageOpt = true;
         var allowTools = request.Tools is { Count: > 0 };
         var jsonPayload = isResponsesApi
@@ -102,7 +110,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
         var connectDisplaySeconds = ResolveDisplayTimeoutSeconds(connectTimeout, globalSettings.TimeoutSeconds);
         var connectStopwatch = Stopwatch.StartNew();
 
-        var client = CreateHttpClient(globalSettings, out var shouldDispose);
+        var client = CreateHttpClient(globalSettings, config, out var shouldDispose);
         try
         {
             HttpResponseMessage? response = null;
@@ -277,7 +285,8 @@ public class OpenAiCompatibleProvider : AiProviderBase
         {
             ValidateConfigBeforeRequest(config, apiKey);
 
-            if (IsAnthropicCompatibleEndpoint(config.BaseUrl))
+            if (ProviderProtocols.Normalize(config.Protocol, config.ProviderId) == ProviderProtocols.OpenAi &&
+                IsAnthropicCompatibleEndpoint(config.BaseUrl))
             {
                 var anthropic = new AnthropicProvider(HttpClientFactory);
                 var anthropicResult = await anthropic.FetchModelsAsync(config, apiKey, globalSettings, cancellationToken).ConfigureAwait(false);
@@ -351,7 +360,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
         GlobalChatSettings globalSettings,
         CancellationToken cancellationToken)
     {
-        var client = CreateHttpClient(globalSettings, out var shouldDispose);
+        var client = CreateHttpClient(globalSettings, config, out var shouldDispose);
         try
         {
             using var timeoutCts = CreateTimeoutTokenSource(globalSettings with { TimeoutSeconds = Math.Clamp(globalSettings.TimeoutSeconds, 10, 30) }, cancellationToken);

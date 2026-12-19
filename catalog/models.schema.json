@@ -53,7 +53,7 @@
   "$defs": {
     "protocol": {
       "type": "string",
-      "enum": ["openai", "anthropic", "gemini"]
+      "enum": ["openai", "openai_responses", "anthropic", "gemini", "gemini_interactions"]
     },
     "reasoningLevel": {
       "type": "string",

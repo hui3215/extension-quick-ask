@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
+using Microsoft.Win32;
 
 namespace ExtensionQuickAsk.Core.Utilities;
 
@@ -416,9 +417,23 @@ public static class NetworkSafetyHelper
         };
 
         var trimmedProxy = proxyUrl?.Trim();
-        if (!string.IsNullOrWhiteSpace(trimmedProxy) && Uri.TryCreate(trimmedProxy, UriKind.Absolute, out var proxyUri))
+        if (!string.IsNullOrWhiteSpace(trimmedProxy) &&
+            NetworkProxyResolver.TryNormalizeProxyInput(trimmedProxy, out var isForceDirect, out var proxyUri))
         {
-            handler.Proxy = new LocalBypassWebProxy(proxyUri);
+            if (isForceDirect)
+            {
+                handler.UseProxy = false;
+            }
+            else if (proxyUri is not null)
+            {
+                handler.Proxy = new LocalBypassWebProxy(proxyUri);
+                handler.UseProxy = true;
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(trimmedProxy) &&
+                 NetworkProxyResolver.TryResolveSystemProxy(null) is { } systemProxyUri)
+        {
+            handler.Proxy = new LocalBypassWebProxy(systemProxyUri);
             handler.UseProxy = true;
         }
 
@@ -623,6 +638,394 @@ public sealed class LocalBypassWebProxy : IWebProxy
         }
 
         return uri;
+    }
+}
+
+public enum ProxyResolutionMode
+{
+    Direct = 0,
+    ForceDirect = 1,
+    ProviderProxy = 2,
+    GlobalProxy = 3,
+    SystemProxy = 4,
+}
+
+public sealed record EffectiveProxyInfo(
+    ProxyResolutionMode Mode,
+    Uri? ProxyUri,
+    string DisplayLabel,
+    string PoolKey);
+
+/// <summary>
+/// Resolves effective HTTP/SOCKS proxy settings across per-provider overrides, global settings,
+/// environment variables, and live Windows Internet Settings (WinINet) without requiring process restart.
+/// </summary>
+public static class NetworkProxyResolver
+{
+    public static bool TryNormalizeProxyInput(string? raw, out bool isForceDirect, out Uri? normalizedUri)
+    {
+        isForceDirect = false;
+        normalizedUri = null;
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return true;
+        }
+
+        var trimmed = raw.Trim();
+        if (string.Equals(trimmed, "direct", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "none", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "off", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(trimmed, "no-proxy", StringComparison.OrdinalIgnoreCase))
+        {
+            isForceDirect = true;
+            return true;
+        }
+
+        var candidate = trimmed.Contains("://", StringComparison.Ordinal)
+            ? trimmed
+            : $"http://{trimmed}";
+
+        if (!Uri.TryCreate(candidate, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        var scheme = uri.Scheme.ToLowerInvariant();
+        if (scheme is not ("http" or "https" or "socks4" or "socks4a" or "socks5" or "socks5h"))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(uri.Host) || uri.Port <= 0)
+        {
+            return false;
+        }
+
+        normalizedUri = uri;
+        return true;
+    }
+
+    public static EffectiveProxyInfo ResolveEffectiveProxy(
+        string? providerProxyUrl,
+        string? globalProxyUrl,
+        Uri? targetUri = null,
+        bool throwOnInvalid = false)
+    {
+        if (targetUri is not null && LocalBypassWebProxy.IsLocalBypassDestination(targetUri))
+        {
+            return new EffectiveProxyInfo(
+                ProxyResolutionMode.Direct,
+                null,
+                "本地地址直连",
+                "force-direct");
+        }
+
+        if (!string.IsNullOrWhiteSpace(providerProxyUrl))
+        {
+            if (!TryNormalizeProxyInput(providerProxyUrl, out var forceDirect, out var provUri))
+            {
+                if (throwOnInvalid)
+                {
+                    throw new ArgumentException($"服务商代理地址格式无效：{providerProxyUrl}（示例：http://127.0.0.1:7890 或 127.0.0.1:7897 或 direct）。");
+                }
+            }
+            else if (forceDirect)
+            {
+                return new EffectiveProxyInfo(
+                    ProxyResolutionMode.ForceDirect,
+                    null,
+                    "服务商独立设置：强制直连",
+                    "force-direct");
+            }
+            else if (provUri is not null)
+            {
+                return new EffectiveProxyInfo(
+                    ProxyResolutionMode.ProviderProxy,
+                    provUri,
+                    $"独立代理：{FormatSafeProxyDisplay(provUri)}",
+                    $"explicit:{provUri.AbsoluteUri}");
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(globalProxyUrl))
+        {
+            if (!TryNormalizeProxyInput(globalProxyUrl, out var forceDirect, out var globalUri))
+            {
+                if (throwOnInvalid)
+                {
+                    throw new ArgumentException($"HTTP 代理地址格式无效：{globalProxyUrl}（示例：http://127.0.0.1:7890 或 127.0.0.1:7897）。");
+                }
+            }
+            else if (forceDirect)
+            {
+                return new EffectiveProxyInfo(
+                    ProxyResolutionMode.ForceDirect,
+                    null,
+                    "全局设置：强制直连",
+                    "force-direct");
+            }
+            else if (globalUri is not null)
+            {
+                return new EffectiveProxyInfo(
+                    ProxyResolutionMode.GlobalProxy,
+                    globalUri,
+                    $"全局代理：{FormatSafeProxyDisplay(globalUri)}",
+                    $"explicit:{globalUri.AbsoluteUri}");
+            }
+        }
+
+        var systemProxy = TryResolveSystemProxy(targetUri);
+        if (systemProxy is not null)
+        {
+            return new EffectiveProxyInfo(
+                ProxyResolutionMode.SystemProxy,
+                systemProxy,
+                $"系统代理：{FormatSafeProxyDisplay(systemProxy)}",
+                $"system:{systemProxy.AbsoluteUri}");
+        }
+
+        return new EffectiveProxyInfo(
+            ProxyResolutionMode.Direct,
+            null,
+            "直连（未配置代理且未检测到系统代理）",
+            "system-direct");
+    }
+
+    public static Uri? TryResolveSystemProxy(Uri? targetUri)
+    {
+        if (targetUri is not null && LocalBypassWebProxy.IsLocalBypassDestination(targetUri))
+        {
+            return null;
+        }
+
+        var effectiveTarget = targetUri ?? new Uri("https://generativelanguage.googleapis.com/");
+        var isHttps = string.Equals(effectiveTarget.Scheme, "https", StringComparison.OrdinalIgnoreCase);
+
+        // 1. Environment variables (respecting NO_PROXY)
+        var noProxy = Environment.GetEnvironmentVariable("NO_PROXY") ?? Environment.GetEnvironmentVariable("no_proxy");
+        if (!MatchesBypassList(effectiveTarget.Host, noProxy, ','))
+        {
+            var envCandidates = isHttps
+                ? new[] { "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "HTTP_PROXY", "http_proxy" }
+                : new[] { "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy" };
+            foreach (var envName in envCandidates)
+            {
+                var raw = Environment.GetEnvironmentVariable(envName);
+                if (!string.IsNullOrWhiteSpace(raw) &&
+                    TryNormalizeProxyInput(raw, out var forceDirect, out var envUri) &&
+                    !forceDirect &&
+                    envUri is not null)
+                {
+                    return envUri;
+                }
+            }
+        }
+
+        // 2. Live Windows Internet Settings (WinINet registry) — picks up Clash/v2rayN toggled after process start
+        if (OperatingSystem.IsWindows())
+        {
+            var regProxy = TryReadWindowsRegistryProxy(effectiveTarget, isHttps);
+            if (regProxy is not null)
+            {
+                return regProxy;
+            }
+        }
+
+        // 3. .NET HttpClient.DefaultProxy fallback (e.g. PAC script or WinHTTP)
+        try
+        {
+            var defaultProxy = HttpClient.DefaultProxy;
+            if (defaultProxy is not null && !defaultProxy.IsBypassed(effectiveTarget))
+            {
+                var resolved = defaultProxy.GetProxy(effectiveTarget);
+                if (resolved is not null && !resolved.Equals(effectiveTarget))
+                {
+                    return resolved;
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        return null;
+    }
+
+    public static string FormatSafeProxyDisplay(Uri proxyUri)
+    {
+        var host = proxyUri.Host.Contains(':', StringComparison.Ordinal) && !proxyUri.Host.StartsWith('[')
+            ? $"[{proxyUri.Host}]"
+            : proxyUri.Host;
+        return $"{proxyUri.Scheme}://{host}:{proxyUri.Port}";
+    }
+
+    public static Uri? ParseWindowsProxyServerString(string? proxyServer, bool preferHttps)
+    {
+        if (string.IsNullOrWhiteSpace(proxyServer))
+        {
+            return null;
+        }
+
+        var trimmed = proxyServer.Trim();
+        if (!trimmed.Contains('=', StringComparison.Ordinal))
+        {
+            return TryNormalizeProxyInput(trimmed, out var forceDirect, out var uri) && !forceDirect
+                ? uri
+                : null;
+        }
+
+        string? httpsEntry = null;
+        string? httpEntry = null;
+        string? socksEntry = null;
+
+        foreach (var part in trimmed.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var eqIdx = part.IndexOf('=');
+            if (eqIdx <= 0 || eqIdx + 1 >= part.Length)
+            {
+                continue;
+            }
+
+            var key = part[..eqIdx].Trim().ToLowerInvariant();
+            var val = part[(eqIdx + 1)..].Trim();
+            if (string.IsNullOrWhiteSpace(val))
+            {
+                continue;
+            }
+
+            switch (key)
+            {
+                case "https":
+                    httpsEntry = val;
+                    break;
+                case "http":
+                    httpEntry = val;
+                    break;
+                case "socks":
+                case "socks5":
+                    socksEntry = val.Contains("://", StringComparison.Ordinal) ? val : $"socks5://{val}";
+                    break;
+            }
+        }
+
+        var ordered = preferHttps
+            ? new[] { httpsEntry, httpEntry, socksEntry }
+            : new[] { httpEntry, httpsEntry, socksEntry };
+        foreach (var candidate in ordered)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate) &&
+                TryNormalizeProxyInput(candidate, out var forceDirect, out var uri) &&
+                !forceDirect &&
+                uri is not null)
+            {
+                return uri;
+            }
+        }
+
+        return null;
+    }
+
+    private static Uri? TryReadWindowsRegistryProxy(Uri targetUri, bool isHttps)
+    {
+        try
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Internet Settings", writable: false);
+            if (key is null)
+            {
+                return null;
+            }
+
+            var enabledObj = key.GetValue("ProxyEnable");
+            var enabled = enabledObj switch
+            {
+                int i => i != 0,
+                long l => l != 0,
+                string s => string.Equals(s.Trim(), "1", StringComparison.Ordinal),
+                _ => false,
+            };
+            if (!enabled)
+            {
+                return null;
+            }
+
+            var proxyOverride = key.GetValue("ProxyOverride") as string;
+            if (MatchesBypassList(targetUri.Host, proxyOverride, ';'))
+            {
+                return null;
+            }
+
+            var proxyServer = key.GetValue("ProxyServer") as string;
+            return ParseWindowsProxyServerString(proxyServer, isHttps);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool MatchesBypassList(string host, string? bypassList, char separator)
+    {
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(bypassList))
+        {
+            return false;
+        }
+
+        var normalizedHost = host.Trim().Trim('[', ']').ToLowerInvariant();
+        foreach (var rawRule in bypassList.Split([separator, ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var rule = rawRule.ToLowerInvariant();
+            if (rule == "*")
+            {
+                return true;
+            }
+
+            if (rule == "<local>")
+            {
+                if (!normalizedHost.Contains('.', StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (rule.StartsWith("*.", StringComparison.Ordinal))
+            {
+                var suffix = rule[1..]; // ".example.com"
+                if (normalizedHost.EndsWith(suffix, StringComparison.Ordinal) ||
+                    string.Equals(normalizedHost, rule[2..], StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            else if (rule.EndsWith(".*", StringComparison.Ordinal))
+            {
+                var prefix = rule[..^1]; // "127."
+                if (normalizedHost.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            else if (rule.StartsWith('.'))
+            {
+                if (normalizedHost.EndsWith(rule, StringComparison.Ordinal) ||
+                    string.Equals(normalizedHost, rule[1..], StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+            else if (string.Equals(normalizedHost, rule, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
 

@@ -38,7 +38,7 @@ public sealed class AnthropicProvider : AiProviderBase
         var connectDisplaySeconds = ResolveDisplayTimeoutSeconds(connectTimeout, globalSettings.TimeoutSeconds);
         var connectStopwatch = Stopwatch.StartNew();
 
-        var client = CreateHttpClient(globalSettings, out var shouldDispose);
+        var client = CreateHttpClient(globalSettings, config, out var shouldDispose);
         try
         {
             HttpResponseMessage? response = null;
@@ -193,7 +193,7 @@ public sealed class AnthropicProvider : AiProviderBase
         {
             ValidateConfigBeforeRequest(config, apiKey);
             var endpoint = ResolveModelsEndpoint(config.BaseUrl);
-            var client = CreateHttpClient(globalSettings, out var shouldDispose);
+            var client = CreateHttpClient(globalSettings, config, out var shouldDispose);
             try
             {
                 using var timeoutCts = CreateTimeoutTokenSource(globalSettings with { TimeoutSeconds = Math.Clamp(globalSettings.TimeoutSeconds, 10, 30) }, cancellationToken);
@@ -539,21 +539,8 @@ public sealed class AnthropicProvider : AiProviderBase
         return normalized;
     }
 
-    private static string ResolveMessagesEndpoint(string baseUrl)
-    {
-        var trimmed = baseUrl.Trim().TrimEnd('/');
-        if (trimmed.EndsWith("/v1/messages", StringComparison.OrdinalIgnoreCase))
-        {
-            return trimmed;
-        }
-
-        if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
-        {
-            return $"{trimmed}/messages";
-        }
-
-        return $"{trimmed}/v1/messages";
-    }
+    private static string ResolveMessagesEndpoint(string baseUrl) =>
+        ProviderProtocols.ResolveAnthropicMessagesEndpoint(baseUrl);
 
     private static IEnumerable<AiStreamChunk> ParseAnthropicEvent(
         string? eventType,

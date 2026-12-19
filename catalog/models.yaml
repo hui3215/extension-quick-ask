@@ -585,17 +585,38 @@ providers:
     defaultModel: "gemini-4-hydrogen"
     defaultMaxOutputTokensCap: 65536
     recommendedModels:
+      - gemini-helium
       - gemini-4-carbon
       - gemini-4-neon
       - gemini-4-hydrogen
       - gemini-3.8-flash
       - gemini-3.5-flash-lite
     models:
+      - id: gemini-helium
+        displayName: "Gemini Helium"
+        contextWindow: 1048576
+        maxOutputTokens: 65536
+        supportsTemperature: false
+        capabilities:
+          vision: true
+          reasoning: true
+          toolCalling: true
+        reasoning:
+          levels: [minimal, low, medium, high, xhigh]
+          defaultLevel: high
+          strategy: gemini_thinking_level
+        pricing:
+          input: 1.5
+          output: 7.5
+          cachedInput: 0.075
+        deprecated: false
+        releasedAt: "2026-12-18"
+
       - id: gemini-4-carbon
         displayName: "Gemini 4 Carbon"
         contextWindow: 1048576
         maxOutputTokens: 65536
-        supportsTemperature: true
+        supportsTemperature: false
         capabilities:
           vision: true
           reasoning: true
@@ -615,7 +636,7 @@ providers:
         displayName: "Gemini 4 Neon"
         contextWindow: 1048576
         maxOutputTokens: 65536
-        supportsTemperature: true
+        supportsTemperature: false
         capabilities:
           vision: true
           reasoning: true
@@ -635,7 +656,7 @@ providers:
         displayName: "Gemini 4 Hydrogen"
         contextWindow: 1048576
         maxOutputTokens: 65536
-        supportsTemperature: true
+        supportsTemperature: false
         capabilities:
           vision: true
           reasoning: true
@@ -1211,18 +1232,18 @@ inferenceRules:
       reasoning: false
       toolCalling: true
 
-  - name: "Google Gemini 4 family"
-    matchType: prefix
-    pattern: "gemini-4"
+  - name: "Google Gemini Helium & 4 family"
+    matchType: regex
+    pattern: "^gemini-(4|helium)"
     contextWindow: 1048576
     maxOutputTokens: 65536
-    supportsTemperature: true
+    supportsTemperature: false
     capabilities:
       vision: true
       reasoning: true
       toolCalling: true
     reasoning:
-      levels: [low, medium, high, xhigh]
+      levels: [minimal, low, medium, high, xhigh]
       defaultLevel: high
       strategy: gemini_thinking_level
 

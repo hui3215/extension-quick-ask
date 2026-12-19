@@ -39,7 +39,9 @@ internal sealed partial class AddCustomProviderPage : ListPage
             var slug = GenerateUniqueSlug(preset.PresetId, existingIds);
             var draft = ProviderConfig.CreateFromCustomPreset(preset, slug);
 
-            var protocolTag = new Tag(preset.Protocol.ToUpperInvariant())
+            var protocolShort = ProviderProtocols.GetShortLabel(preset.Protocol);
+            var protocolDisplay = ProviderProtocols.GetDisplayName(preset.Protocol);
+            var protocolTag = new Tag(protocolShort)
             {
                 Foreground = IconCatalog.StreamingColor,
                 Background = IconCatalog.StreamingBackground,
@@ -63,13 +65,13 @@ internal sealed partial class AddCustomProviderPage : ListPage
                 {
                     Title = preset.DisplayName,
                     HeroImage = presetIcon,
-                    Body = $"**默认地址**：`{preset.BaseUrl}`\n\n**默认模型**：`{preset.DefaultModel}`\n\n**快捷路由**：输入 `@{preset.Alias} 你的问题` 即可在极速提问台与主页直接调用该平台。",
+                    Body = $"**默认 API 格式**：{protocolDisplay}（进入配置页后可自由切换）\n\n**默认地址**：`{preset.BaseUrl}`\n\n**默认模型**：`{preset.DefaultModel}`\n\n**快捷路由**：输入 `@{preset.Alias} 你的问题` 即可在极速提问台与主页直接调用该平台。",
                     Size = ContentSize.Small,
                     Metadata =
                     [
                         new DetailsElement
                         {
-                            Key = "协议与别名",
+                            Key = "API 格式与别名",
                             Data = new DetailsTags { Tags = [protocolTag, aliasTag] },
                         },
                         new DetailsElement

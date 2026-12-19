@@ -71,11 +71,12 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
                 Result = CommandResult.KeepOpen(),
             };
 
+            var protocolShort = ProviderProtocols.GetShortLabel(cfg.Protocol, cfg.ProviderId);
             items.Add(new ListItem(fetchCmd)
             {
                 Section = "操作",
                 Title = "从远程接口拉取模型",
-                Subtitle = $"{cfg.BaseUrl} · 已启用 {enabledCount}/{resolvedModels.Count}",
+                Subtitle = $"{protocolShort} · {cfg.BaseUrl} · 已启用 {enabledCount}/{resolvedModels.Count}",
                 Icon = IconCatalog.SyncModels,
                 MoreCommands =
                 [
@@ -538,7 +539,7 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
             {
                 var apiKey = _services.SecretProtector.Unprotect(cfg.EncryptedApiKey ?? string.Empty);
                 var provider = _services.ProviderFactory.GetProvider(cfg);
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
                 var result = await provider.TestConnectionAsync(
                     cfg,
                     apiKey,

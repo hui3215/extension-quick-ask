@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Utilities;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -182,7 +183,21 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
             ? $"已通过 Windows DPAPI 安全加密保存（`{cfg.ApiKeyHint ?? "••••"}`）"
             : "尚未保存 API Key（本地 Ollama 等免密钥接口可留空）";
         var aliasInfo = string.IsNullOrWhiteSpace(cfg.Alias) ? string.Empty : $" · 快捷别名：`@{cfg.Alias}`";
-        var resolvedModels = services.ModelCatalog.ResolveProviderModels(cfg, services.SettingsManager.GetSnapshot());
+        var normalizedProtocol = ProviderProtocols.Normalize(cfg.Protocol, cfg.ProviderId);
+        var effectiveProtocol = ProviderProtocols.ResolveEffectiveProtocol(cfg.Protocol, cfg.BaseUrl, cfg.ProviderId);
+        var formatTitle = ProviderProtocols.GetDisplayName(normalizedProtocol, cfg.ProviderId);
+        var autoDetectedHint = !string.Equals(effectiveProtocol, normalizedProtocol, StringComparison.Ordinal)
+            ? $"（当前 Base URL 将自动路由为 **{ProviderProtocols.GetShortLabel(effectiveProtocol, cfg.ProviderId)}**）"
+            : string.Empty;
+        var endpointPreview = ProviderProtocols.ResolveEndpointPreview(cfg.Protocol, cfg.BaseUrl, cfg.DefaultModel, cfg.ProviderId);
+        var revisionNote = effectiveProtocol == ProviderProtocols.GeminiInteractions
+            ? "（自动附带 `Api-Revision: 2026-05-20`）"
+            : string.Empty;
+        var globalSnapshot = services.SettingsManager.GetSnapshot();
+        Uri.TryCreate(cfg.BaseUrl?.Trim(), UriKind.Absolute, out var targetUri);
+        var proxyInfo = NetworkProxyResolver.ResolveEffectiveProxy(cfg.ProxyUrl, globalSnapshot.HttpProxy, targetUri);
+
+        var resolvedModels = services.ModelCatalog.ResolveProviderModels(cfg, globalSnapshot);
         var enabledCount = resolvedModels.Count(m => m.IsEnabled);
         var defaultResolved = resolvedModels.FirstOrDefault(m => m.IsDefault);
         var deprecatedHint = defaultResolved?.IsDeprecated == true
@@ -193,7 +208,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
             ? "保存后即可在极速提问台、模型列表与 `@别名` 中直接使用"
             : $"按 `Ctrl+M` 管理模型列表（已启用 {enabledCount}/{resolvedModels.Count}） · 按 `Ctrl+R` 刷新模型目录（v{catalogVer}）";
 
-        var baseText = $"### {cfg.DisplayName}\n\n- **密钥状态**：{keyInfo}\n- **默认模型**：`{cfg.DefaultModel}` · 协议：`{cfg.Protocol}`{aliasInfo}{deprecatedHint}\n- {hint}";
+        var baseText = $"### {cfg.DisplayName}\n\n- **密钥状态**：{keyInfo}\n- **API 格式**：{formatTitle}{autoDetectedHint}\n- **请求端点**：`POST {endpointPreview}`{revisionNote}\n- **网络代理**：{proxyInfo.DisplayLabel}\n- **默认模型**：`{cfg.DefaultModel}`{aliasInfo}{deprecatedHint}\n- {hint}";
         if (!string.IsNullOrWhiteSpace(feedback))
         {
             baseText += $"\n\n{feedback}";
@@ -229,8 +244,14 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 : "请输入 API Key（DPAPI 加密存储；本地 Ollama 可留空）";
 
             var headersText = FormatHeadersText(cfg.CustomHeaders);
+            var normalizedProtocol = ProviderProtocols.Normalize(cfg.Protocol, cfg.ProviderId);
+            var baseUrlPlaceholder = $"例如：{ProviderProtocols.GetBaseUrlPlaceholder(normalizedProtocol, cfg.ProviderId)}";
+            var protocolChoicesJson = string.Join(
+                ",\n",
+                ProviderProtocols.AllFormats.Select(opt =>
+                    $$"""                                { "title": "{{AdaptiveCardHelpers.EscapeJsonString(opt.Title)}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString(opt.Value)}}" }"""));
 
-            var customMetaFields = cfg.IsCustom
+            var customDisplayNameField = cfg.IsCustom
                 ? $$"""
                         {
                             "type": "Input.Text",
@@ -239,18 +260,6 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.DisplayName)}}",
                             "isRequired": true,
                             "errorMessage": "显示名称不能为空"
-                        },
-                        {
-                            "type": "Input.ChoiceSet",
-                            "id": "protocol",
-                            "label": "兼容协议类型",
-                            "style": "compact",
-                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(ProviderProtocols.Normalize(cfg.Protocol, cfg.ProviderId))}}",
-                            "choices": [
-                                { "title": "OpenAI 兼容 (/chat/completions · /responses)", "value": "openai" },
-                                { "title": "Anthropic 兼容 (/v1/messages)", "value": "anthropic" },
-                                { "title": "Gemini 兼容 (:streamGenerateContent)", "value": "gemini" }
-                            ]
                         },
                   """
                 : string.Empty;
@@ -281,7 +290,17 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                             "valueOff": "false",
                             "value": "{{(cfg.Enabled ? "true" : "false")}}"
                         },
-                        {{customMetaFields}}
+                        {{customDisplayNameField}}
+                        {
+                            "type": "Input.ChoiceSet",
+                            "id": "protocol",
+                            "label": "API 格式（决定请求端点、请求头与消息协议）",
+                            "style": "compact",
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(normalizedProtocol)}}",
+                            "choices": [
+                {{protocolChoicesJson}}
+                            ]
+                        },
                         {
                             "type": "Input.Text",
                             "id": "apiKey",
@@ -292,10 +311,18 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                         {
                             "type": "Input.Text",
                             "id": "baseUrl",
-                            "label": "Base URL",
+                            "label": "Base URL（填基础地址即可，将按所选 API 格式自动拼接路径）",
+                            "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(baseUrlPlaceholder)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.BaseUrl)}}",
                             "isRequired": true,
                             "errorMessage": "Base URL 不能为空"
+                        },
+                        {
+                            "type": "Input.Text",
+                            "id": "proxyUrl",
+                            "label": "网络代理（可选，留空自动使用全局/系统代理；填 direct 强制直连）",
+                            "placeholder": "例如：http://127.0.0.1:7890 或 127.0.0.1:7897 或 socks5://127.0.0.1:7891",
+                            "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.ProxyUrl)}}"
                         },
                         {
                             "type": "Input.Text",
@@ -370,6 +397,15 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
             }
 
             var updated = BuildUpdatedConfig(existing, formObj, out var enteredPlaintextKey);
+            if (!string.IsNullOrWhiteSpace(updated.ProxyUrl) &&
+                !NetworkProxyResolver.TryNormalizeProxyInput(updated.ProxyUrl, out _, out _))
+            {
+                return CommandResult.ShowToast(new ToastArgs
+                {
+                    Message = $"代理地址格式无效：{updated.ProxyUrl}（示例：http://127.0.0.1:7890 或 127.0.0.1:7897 或 direct）",
+                    Result = CommandResult.KeepOpen(),
+                });
+            }
 
             if (string.Equals(action, "save", StringComparison.OrdinalIgnoreCase))
             {
@@ -395,13 +431,16 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                     ? enteredPlaintextKey!
                     : _services.SecretProtector.Unprotect(existing.EncryptedApiKey ?? string.Empty);
 
-                _onStatusUpdated($"> 正在测试 **{updated.DisplayName}** (`{updated.DefaultModel}`) 连通性，请稍候…", true);
+                var formatLabel = ProviderProtocols.GetShortLabel(updated.Protocol, updated.ProviderId);
+                _onStatusUpdated(
+                    BuildStatusMarkdown(_services, updated, $"> 正在使用 **{formatLabel}** 格式测试 `{updated.DefaultModel}` 连通性，请稍候…", _isNewCustom),
+                    true);
                 _ = Task.Run(async () =>
                 {
                     try
                     {
                         var provider = _services.ProviderFactory.GetProvider(updated);
-                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
                         var result = await provider.TestConnectionAsync(
                             updated,
                             keyToTest,
@@ -411,11 +450,23 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                         var feedback = result.Success
                             ? $"> **[连通性测试通过]** {result.Message}"
                             : $"> **[连通性测试失败]** {result.Message}";
-                        _onStatusUpdated($"### {updated.DisplayName}\n\n{feedback}", false);
+                        _onStatusUpdated(BuildStatusMarkdown(_services, updated, feedback, _isNewCustom), false);
+                        new ToastStatusMessage(new StatusMessage
+                        {
+                            Message = result.Message,
+                            State = result.Success ? MessageState.Success : MessageState.Error,
+                        }).Show();
                     }
                     catch (Exception ex)
                     {
-                        _onStatusUpdated($"### {updated.DisplayName}\n\n> **[连通性测试异常]** {ex.Message}", false);
+                        _onStatusUpdated(
+                            BuildStatusMarkdown(_services, updated, $"> **[连通性测试异常]** {ex.Message}", _isNewCustom),
+                            false);
+                        new ToastStatusMessage(new StatusMessage
+                        {
+                            Message = $"连通性测试异常：{ex.Message}",
+                            State = MessageState.Error,
+                        }).Show();
                     }
                 });
 
@@ -433,6 +484,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
             var protocol = formObj?["protocol"]?.ToString()?.Trim();
             var alias = formObj?["alias"]?.ToString()?.Trim().TrimStart('@');
             var baseUrl = formObj?["baseUrl"]?.ToString()?.Trim();
+            var proxyUrl = formObj?["proxyUrl"]?.ToString()?.Trim();
             var defaultModel = formObj?["defaultModel"]?.ToString()?.Trim();
             var rawHeaders = formObj?["customHeaders"]?.ToString() ?? string.Empty;
 
@@ -459,11 +511,14 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 ProviderId = existing.ProviderId,
                 DisplayName = string.IsNullOrWhiteSpace(displayName) ? existing.DisplayName : displayName,
                 Enabled = enabled,
-                Protocol = ProviderProtocols.Normalize(protocol ?? existing.Protocol, existing.ProviderId),
+                Protocol = ProviderProtocols.Normalize(
+                    string.IsNullOrWhiteSpace(protocol) ? existing.Protocol : protocol,
+                    existing.ProviderId),
                 Alias = string.IsNullOrWhiteSpace(alias) ? null : alias.ToLowerInvariant(),
                 CustomHeaders = ParseHeadersText(rawHeaders),
                 IsCustom = existing.IsCustom,
                 BaseUrl = string.IsNullOrWhiteSpace(baseUrl) ? existing.BaseUrl : baseUrl,
+                ProxyUrl = string.IsNullOrWhiteSpace(proxyUrl) ? null : proxyUrl,
                 DefaultModel = finalDefaultModel,
                 PresetModels = [.. updatedModels.Select(m => m.Id)],
                 Models = updatedModels,

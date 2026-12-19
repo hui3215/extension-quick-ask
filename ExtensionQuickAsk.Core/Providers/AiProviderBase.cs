@@ -50,27 +50,40 @@ public abstract class AiProviderBase : IAiChatProvider
         string? overrideModel = null)
     {
         var sw = Stopwatch.StartNew();
+        var targetModel = string.IsNullOrWhiteSpace(overrideModel) ? config.DefaultModel : overrideModel.Trim();
+        Uri.TryCreate(config.BaseUrl?.Trim(), UriKind.Absolute, out var targetUri);
+        var proxyInfo = NetworkProxyResolver.ResolveEffectiveProxy(config.ProxyUrl, globalSettings.HttpProxy, targetUri, throwOnInvalid: false);
+        var endpointPreview = ProviderProtocols.ResolveEndpointPreview(config.Protocol, config.BaseUrl, targetModel, config.ProviderId);
+
+        DiagnosticLogger.Log(
+            "ConnectivityTest",
+            $"START provider={config.ProviderId} protocol={config.Protocol} model={targetModel} endpoint={endpointPreview} proxy={proxyInfo.DisplayLabel}");
+
         try
         {
-            var targetModel = string.IsNullOrWhiteSpace(overrideModel) ? config.DefaultModel : overrideModel.Trim();
             ValidateConfigBeforeRequest(config, apiKey);
 
             var resolved = ModelCatalogService.Default.ResolveModel(config, targetModel, globalSettings);
-            var testMaxOut = Math.Min(resolved.MaxOutputTokens.Value, 1024);
+            var testMaxOut = Math.Min(resolved.MaxOutputTokens.Value, 2048);
+            var testReasoningLevel = SelectLightestTestReasoningLevel(resolved);
+            var testReasoningStrategy = resolved.SupportsReasoning.Value && testReasoningLevel is not null
+                ? resolved.ReasoningStrategy
+                : ReasoningMappingStrategy.None;
             var testRequest = new AiChatRequest(
                 Model: targetModel,
                 SystemPrompt: null,
                 Messages: [new AiChatMessage(ChatMessageRole.User, "Hi. Reply with OK.")],
                 Temperature: resolved.SupportsTemperature.Value ? 0.1 : null,
                 MaxOutputTokens: testMaxOut,
-                ReasoningEffort: null,
-                IsReasoningEffortExplicit: false,
-                ReasoningStrategy: ReasoningMappingStrategy.None,
+                ReasoningEffort: testReasoningLevel,
+                IsReasoningEffortExplicit: testReasoningLevel is not null,
+                ReasoningStrategy: testReasoningStrategy,
                 SupportsTemperature: resolved.SupportsTemperature.Value);
 
+            var testTimeoutSeconds = Math.Clamp(globalSettings.TimeoutSeconds, 10, 20);
             var testSettings = globalSettings with
             {
-                TimeoutSeconds = Math.Clamp(globalSettings.TimeoutSeconds, 10, 30),
+                TimeoutSeconds = testTimeoutSeconds,
             };
 
             var receivedAny = false;
@@ -86,34 +99,87 @@ public abstract class AiProviderBase : IAiChatProvider
             sw.Stop();
             if (!receivedAny)
             {
+                var emptyMsg = $"接口返回了 HTTP 200，但未解析到任何有效回复内容。请检查 Base URL（{config.BaseUrl}）与所选 API 格式/模型（{targetModel}）是否匹配。（代理：{proxyInfo.DisplayLabel}）";
+                DiagnosticLogger.Log("ConnectivityTest", $"EMPTY_200 elapsed={sw.ElapsedMilliseconds}ms {emptyMsg}");
                 return new ConnectionTestResult(
                     Success: false,
-                    Message: $"接口返回了 HTTP 200，但未解析到任何有效回复内容。请检查 Base URL（{config.BaseUrl}）与所选平台协议/模型（{targetModel}）是否匹配。",
+                    Message: emptyMsg,
                     ElapsedMs: sw.ElapsedMilliseconds,
                     HttpStatusCode: 200);
             }
 
+            var okMsg = $"连接成功（模型：{targetModel}，首字延迟 {sw.ElapsedMilliseconds} ms，{proxyInfo.DisplayLabel}）";
+            DiagnosticLogger.Log("ConnectivityTest", $"OK elapsed={sw.ElapsedMilliseconds}ms provider={config.ProviderId} model={targetModel}");
             return new ConnectionTestResult(
                 Success: true,
-                Message: $"连接成功（模型：{targetModel}，首字延迟 {sw.ElapsedMilliseconds} ms）",
+                Message: okMsg,
                 ElapsedMs: sw.ElapsedMilliseconds,
                 HttpStatusCode: 200);
         }
         catch (AiProviderException ex)
         {
             sw.Stop();
-            return new ConnectionTestResult(false, ex.Message, sw.ElapsedMilliseconds, ex.StatusCode);
+            var diagMsg = AppendNetworkDiagnosticHint(ex.Message, ex.StatusCode, proxyInfo, endpointPreview, sw.ElapsedMilliseconds);
+            DiagnosticLogger.Log("ConnectivityTest", $"FAIL status={ex.StatusCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "none"} elapsed={sw.ElapsedMilliseconds}ms msg={diagMsg} inner={ex.InnerException?.GetType().Name}:{ex.InnerException?.Message}");
+            return new ConnectionTestResult(false, diagMsg, sw.ElapsedMilliseconds, ex.StatusCode);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             sw.Stop();
-            return new ConnectionTestResult(false, "连通性测试已取消。", sw.ElapsedMilliseconds);
+            var msg = sw.Elapsed >= TimeSpan.FromSeconds(10)
+                ? $"连接超时未响应（耗时 {sw.Elapsed.TotalSeconds:0.1}s · {proxyInfo.DisplayLabel} · 端点：{endpointPreview}）。如访问海外接口，请在配置页填写本地代理地址（如 http://127.0.0.1:7890）。"
+                : "连通性测试已取消。";
+            DiagnosticLogger.Log("ConnectivityTest", $"CANCELED elapsed={sw.ElapsedMilliseconds}ms msg={msg}");
+            return new ConnectionTestResult(false, msg, sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {
             sw.Stop();
-            return new ConnectionTestResult(false, FormatNetworkError(ex, globalSettings.TimeoutSeconds), sw.ElapsedMilliseconds);
+            var formatted = AppendNetworkDiagnosticHint(
+                FormatNetworkError(ex, Math.Clamp(globalSettings.TimeoutSeconds, 10, 20)),
+                statusCode: null,
+                proxyInfo,
+                endpointPreview,
+                sw.ElapsedMilliseconds);
+            DiagnosticLogger.Log("ConnectivityTest", $"EXCEPTION elapsed={sw.ElapsedMilliseconds}ms type={ex.GetType().Name} msg={formatted} raw={ex.Message}");
+            return new ConnectionTestResult(false, formatted, sw.ElapsedMilliseconds);
         }
+    }
+
+    private static string AppendNetworkDiagnosticHint(
+        string message,
+        int? statusCode,
+        EffectiveProxyInfo proxyInfo,
+        string endpointPreview,
+        long elapsedMs)
+    {
+        if (statusCode.HasValue)
+        {
+            return message;
+        }
+
+        var extra = $"（耗时 {elapsedMs / 1000.0:0.1}s · {proxyInfo.DisplayLabel} · 端点：{endpointPreview}）";
+        return message.Contains(proxyInfo.DisplayLabel, StringComparison.Ordinal)
+            ? message
+            : $"{message} {extra}";
+    }
+
+    private static string? SelectLightestTestReasoningLevel(ResolvedModelConfig resolved)
+    {
+        if (!resolved.SupportsReasoning.Value || resolved.SupportedReasoningLevels.Count == 0)
+        {
+            return null;
+        }
+
+        foreach (var candidate in new[] { "off", "minimal", "low" })
+        {
+            if (resolved.SupportedReasoningLevels.Any(l => string.Equals(l, candidate, StringComparison.OrdinalIgnoreCase)))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
     }
 
     public abstract Task<ModelFetchResult> FetchModelsAsync(
@@ -122,15 +188,29 @@ public abstract class AiProviderBase : IAiChatProvider
         GlobalChatSettings globalSettings,
         CancellationToken cancellationToken);
 
-    public static HttpClient GetPooledHttpClient(GlobalChatSettings settings)
+    public static HttpClient GetPooledHttpClient(GlobalChatSettings settings, ProviderConfig? config = null)
     {
-        var proxyKey = settings.HttpProxy?.Trim() ?? string.Empty;
-        if (!string.IsNullOrEmpty(proxyKey) && !Uri.TryCreate(proxyKey, UriKind.Absolute, out _))
+        Uri? targetUri = null;
+        if (!string.IsNullOrWhiteSpace(config?.BaseUrl))
         {
-            throw new AiProviderException($"HTTP 代理地址格式无效：{settings.HttpProxy}（示例：http://127.0.0.1:7890）。");
+            Uri.TryCreate(config.BaseUrl.Trim(), UriKind.Absolute, out targetUri);
         }
 
-        return PooledClients.GetOrAdd(proxyKey, static key =>
+        EffectiveProxyInfo proxyInfo;
+        try
+        {
+            proxyInfo = NetworkProxyResolver.ResolveEffectiveProxy(
+                config?.ProxyUrl,
+                settings.HttpProxy,
+                targetUri,
+                throwOnInvalid: true);
+        }
+        catch (ArgumentException ex)
+        {
+            throw new AiProviderException(ex.Message, innerException: ex);
+        }
+
+        return PooledClients.GetOrAdd(proxyInfo.PoolKey, _ =>
         {
             var handler = new SocketsHttpHandler
             {
@@ -138,12 +218,16 @@ public abstract class AiProviderBase : IAiChatProvider
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5),
                 PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
                 EnableMultipleHttp2Connections = true,
-                ConnectTimeout = TimeSpan.FromSeconds(25),
+                ConnectTimeout = TimeSpan.FromSeconds(15),
             };
 
-            if (!string.IsNullOrEmpty(key) && Uri.TryCreate(key, UriKind.Absolute, out var proxyUri))
+            if (proxyInfo.Mode == ProxyResolutionMode.ForceDirect)
             {
-                handler.Proxy = CreateLoopbackBypassProxy(proxyUri);
+                handler.UseProxy = false;
+            }
+            else if (proxyInfo.ProxyUri is not null)
+            {
+                handler.Proxy = CreateLoopbackBypassProxy(proxyInfo.ProxyUri);
                 handler.UseProxy = true;
             }
 
@@ -156,7 +240,10 @@ public abstract class AiProviderBase : IAiChatProvider
 
     internal static int GetPooledClientCountForTesting() => PooledClients.Count;
 
-    protected HttpClient CreateHttpClient(GlobalChatSettings settings, out bool shouldDispose)
+    protected HttpClient CreateHttpClient(GlobalChatSettings settings, out bool shouldDispose) =>
+        CreateHttpClient(settings, config: null, out shouldDispose);
+
+    protected HttpClient CreateHttpClient(GlobalChatSettings settings, ProviderConfig? config, out bool shouldDispose)
     {
         if (_httpClientFactory is not null)
         {
@@ -165,7 +252,7 @@ public abstract class AiProviderBase : IAiChatProvider
         }
 
         shouldDispose = false;
-        return GetPooledHttpClient(settings);
+        return GetPooledHttpClient(settings, config);
     }
 
     protected static async Task<HttpResponseMessage> SendWithRetryAsync(
@@ -497,6 +584,11 @@ public abstract class AiProviderBase : IAiChatProvider
         {
             using var doc = JsonDocument.Parse(rawBody);
             var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Array && root.GetArrayLength() > 0)
+            {
+                root = root[0];
+            }
+
             if (root.ValueKind == JsonValueKind.Object)
             {
                 if (root.TryGetProperty("error", out var err))

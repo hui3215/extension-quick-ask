@@ -2,18 +2,82 @@ using ExtensionQuickAsk.Core.Catalog;
 
 namespace ExtensionQuickAsk.Core.Models;
 
+public sealed record ApiFormatOption(
+    string Value,
+    string Title,
+    string ShortLabel,
+    string BaseUrlPlaceholder,
+    string EndpointHint);
+
 public static class ProviderProtocols
 {
     public const string OpenAi = "openai";
+    public const string OpenAiResponses = "openai_responses";
     public const string Anthropic = "anthropic";
     public const string Gemini = "gemini";
+    public const string GeminiInteractions = "gemini_interactions";
+
+    public static readonly IReadOnlyList<ApiFormatOption> AllFormats =
+    [
+        new(
+            Value: OpenAi,
+            Title: "OpenAI Chat Completions (/chat/completions)",
+            ShortLabel: "OpenAI Chat",
+            BaseUrlPlaceholder: "https://api.openai.com/v1",
+            EndpointHint: "POST {BaseUrl}/chat/completions"),
+        new(
+            Value: OpenAiResponses,
+            Title: "OpenAI Responses API (/responses)",
+            ShortLabel: "OpenAI Responses",
+            BaseUrlPlaceholder: "https://api.openai.com/v1",
+            EndpointHint: "POST {BaseUrl}/responses"),
+        new(
+            Value: Anthropic,
+            Title: "Anthropic Messages (/v1/messages)",
+            ShortLabel: "Anthropic",
+            BaseUrlPlaceholder: "https://api.anthropic.com",
+            EndpointHint: "POST {BaseUrl}/v1/messages"),
+        new(
+            Value: Gemini,
+            Title: "Gemini GenerateContent (:streamGenerateContent)",
+            ShortLabel: "Gemini GenerateContent",
+            BaseUrlPlaceholder: "https://generativelanguage.googleapis.com",
+            EndpointHint: "POST {BaseUrl}/v1beta/models/{model}:streamGenerateContent?alt=sse"),
+        new(
+            Value: GeminiInteractions,
+            Title: "Gemini Interactions API (/v1beta/interactions)",
+            ShortLabel: "Gemini Interactions",
+            BaseUrlPlaceholder: "https://generativelanguage.googleapis.com",
+            EndpointHint: "POST {BaseUrl}/v1beta/interactions?alt=sse (Api-Revision: 2026-05-20)"),
+    ];
 
     public static string Normalize(string? protocol, string? providerId = null)
     {
         var p = protocol?.Trim().ToLowerInvariant();
-        if (p is OpenAi or Anthropic or Gemini)
+        switch (p)
         {
-            return p;
+            case OpenAi:
+            case "openai-chat":
+            case "chat_completions":
+            case "chat-completions":
+                return OpenAi;
+            case OpenAiResponses:
+            case "openai-responses":
+            case "responses":
+                return OpenAiResponses;
+            case Anthropic:
+            case "anthropic-messages":
+            case "messages":
+                return Anthropic;
+            case Gemini:
+            case "gemini-generate-content":
+            case "generate_content":
+            case "generatecontent":
+                return Gemini;
+            case GeminiInteractions:
+            case "gemini-interactions":
+            case "interactions":
+                return GeminiInteractions;
         }
 
         return providerId?.Trim().ToLowerInvariant() switch
@@ -22,6 +86,235 @@ public static class ProviderProtocols
             AiProviderMetadata.GeminiId => Gemini,
             _ => OpenAi,
         };
+    }
+
+    public static bool IsOpenAiFamily(string? protocol, string? providerId = null) =>
+        Normalize(protocol, providerId) is OpenAi or OpenAiResponses;
+
+    public static bool IsAnthropicFamily(string? protocol, string? providerId = null) =>
+        Normalize(protocol, providerId) == Anthropic;
+
+    public static bool IsGeminiFamily(string? protocol, string? providerId = null) =>
+        Normalize(protocol, providerId) is Gemini or GeminiInteractions;
+
+    public static ApiFormatOption GetFormatOption(string? protocol, string? providerId = null)
+    {
+        var normalized = Normalize(protocol, providerId);
+        foreach (var opt in AllFormats)
+        {
+            if (string.Equals(opt.Value, normalized, StringComparison.Ordinal))
+            {
+                return opt;
+            }
+        }
+
+        return AllFormats[0];
+    }
+
+    public static string GetDisplayName(string? protocol, string? providerId = null) =>
+        GetFormatOption(protocol, providerId).Title;
+
+    public static string GetShortLabel(string? protocol, string? providerId = null) =>
+        GetFormatOption(protocol, providerId).ShortLabel;
+
+    public static string GetBaseUrlPlaceholder(string? protocol, string? providerId = null) =>
+        GetFormatOption(protocol, providerId).BaseUrlPlaceholder;
+
+    public static string ResolveEffectiveProtocol(string? protocol, string? baseUrl, string? providerId = null)
+    {
+        var normalized = Normalize(protocol, providerId);
+        if (string.IsNullOrWhiteSpace(baseUrl))
+        {
+            return normalized;
+        }
+
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (normalized == OpenAi)
+        {
+            if (IsAnthropicLikeBaseUrl(trimmed))
+            {
+                return Anthropic;
+            }
+
+            if (trimmed.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
+            {
+                return OpenAiResponses;
+            }
+        }
+        else if (normalized == Gemini && IsInteractionsLikeBaseUrl(trimmed))
+        {
+            return GeminiInteractions;
+        }
+
+        return normalized;
+    }
+
+    public static string ResolveEndpointPreview(
+        string? protocol,
+        string? baseUrl,
+        string? model = null,
+        string? providerId = null)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl))
+        {
+            return GetFormatOption(protocol, providerId).EndpointHint;
+        }
+
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        var effectiveProtocol = ResolveEffectiveProtocol(protocol, trimmed, providerId);
+        var effectiveModel = string.IsNullOrWhiteSpace(model) ? "{model}" : model.Trim();
+
+        return effectiveProtocol switch
+        {
+            OpenAiResponses => ResolveOpenAiResponsesEndpoint(trimmed),
+            Anthropic => ResolveAnthropicMessagesEndpoint(trimmed),
+            GeminiInteractions => ResolveGeminiInteractionsEndpoint(trimmed),
+            Gemini => ResolveGeminiGenerateContentEndpoint(trimmed, effectiveModel),
+            _ => ResolveOpenAiChatEndpoint(trimmed),
+        };
+    }
+
+    public static string ResolveOpenAiChatEndpoint(string baseUrl)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        return $"{trimmed}/chat/completions";
+    }
+
+    public static string ResolveOpenAiResponsesEndpoint(string baseUrl)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (trimmed.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        if (trimmed.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^"/chat/completions".Length].TrimEnd('/');
+        }
+
+        return $"{trimmed}/responses";
+    }
+
+    public static string ResolveAnthropicMessagesEndpoint(string baseUrl)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (trimmed.EndsWith("/v1/messages", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"{trimmed}/messages";
+        }
+
+        return $"{trimmed}/v1/messages";
+    }
+
+    public static string ResolveGeminiGenerateContentEndpoint(string baseUrl, string model)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        if (trimmed.Contains(":streamGenerateContent", StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed.Contains("alt=sse", StringComparison.OrdinalIgnoreCase)
+                ? trimmed
+                : $"{trimmed}{(trimmed.Contains('?') ? '&' : '?')}alt=sse";
+        }
+
+        if (trimmed.EndsWith("/interactions", StringComparison.OrdinalIgnoreCase))
+        {
+            trimmed = trimmed[..^"/interactions".Length].TrimEnd('/');
+        }
+
+        var normalizedModel = model.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+            ? model["models/".Length..]
+            : model;
+        var escapedModel = string.Equals(normalizedModel, "{model}", StringComparison.Ordinal)
+            ? "{model}"
+            : Uri.EscapeDataString(normalizedModel);
+
+        if (trimmed.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"{trimmed}/models/{escapedModel}:streamGenerateContent?alt=sse";
+        }
+
+        return $"{trimmed}/v1beta/models/{escapedModel}:streamGenerateContent?alt=sse";
+    }
+
+    public static string ResolveGeminiInteractionsEndpoint(string baseUrl, bool forStreaming = true)
+    {
+        var trimmed = baseUrl.Trim().TrimEnd('/');
+        var query = string.Empty;
+        var queryIdx = trimmed.IndexOf('?');
+        if (queryIdx >= 0)
+        {
+            query = trimmed[queryIdx..];
+            trimmed = trimmed[..queryIdx].TrimEnd('/');
+        }
+
+        string resolvedPath;
+        if (trimmed.EndsWith("/interactions", StringComparison.OrdinalIgnoreCase))
+        {
+            resolvedPath = trimmed;
+        }
+        else
+        {
+            var modelsIdx = trimmed.IndexOf("/models/", StringComparison.OrdinalIgnoreCase);
+            if (modelsIdx > 0)
+            {
+                trimmed = trimmed[..modelsIdx].TrimEnd('/');
+            }
+
+            if (trimmed.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+            {
+                resolvedPath = $"{trimmed}/interactions";
+            }
+            else
+            {
+                resolvedPath = $"{trimmed}/v1beta/interactions";
+            }
+        }
+
+        var full = $"{resolvedPath}{query}";
+        if (!forStreaming || full.Contains("alt=sse", StringComparison.OrdinalIgnoreCase))
+        {
+            return full;
+        }
+
+        return $"{full}{(full.Contains('?') ? '&' : '?')}alt=sse";
+    }
+
+    private static bool IsInteractionsLikeBaseUrl(string trimmedBaseUrl)
+    {
+        var pathOnly = trimmedBaseUrl;
+        var queryIdx = pathOnly.IndexOf('?');
+        if (queryIdx >= 0)
+        {
+            pathOnly = pathOnly[..queryIdx].TrimEnd('/');
+        }
+
+        return pathOnly.EndsWith("/interactions", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsAnthropicLikeBaseUrl(string trimmedBaseUrl)
+    {
+        if (!Uri.TryCreate(trimmedBaseUrl, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+
+        var path = uri.AbsolutePath.TrimEnd('/');
+        return path.Contains("/anthropic", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith("/v1/messages", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith("/messages", StringComparison.OrdinalIgnoreCase);
     }
 }
 
@@ -57,6 +350,8 @@ public sealed class ProviderConfig
     public bool IsCustom { get; set; }
 
     public string BaseUrl { get; set; } = string.Empty;
+
+    public string? ProxyUrl { get; set; }
 
     public string DefaultModel { get; set; } = string.Empty;
 

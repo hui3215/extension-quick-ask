@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Utilities;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -84,9 +85,18 @@ internal sealed partial class ProviderConfigListPage : ListPage
             var enabledModelsCount = resolvedModels.Count(m => m.IsEnabled);
             var defaultModelInfo = resolvedModels.FirstOrDefault(m => m.IsDefault);
 
+            var protocolDisplay = ProviderProtocols.GetDisplayName(cfg.Protocol, cfg.ProviderId);
+            var protocolShort = ProviderProtocols.GetShortLabel(cfg.Protocol, cfg.ProviderId);
+            var endpointPreview = ProviderProtocols.ResolveEndpointPreview(cfg.Protocol, cfg.BaseUrl, cfg.DefaultModel, cfg.ProviderId);
+            Uri.TryCreate(cfg.BaseUrl?.Trim(), UriKind.Absolute, out var detailTargetUri);
+            var proxyInfo = NetworkProxyResolver.ResolveEffectiveProxy(cfg.ProxyUrl, global.HttpProxy, detailTargetUri);
+
             var detailsBody = new StringBuilder();
+            detailsBody.Append("**API 格式**：").Append(protocolDisplay).Append("\n\n");
             detailsBody.Append("**Base URL**：`").Append(cfg.BaseUrl).Append("`\n\n");
-            detailsBody.Append("**默认模型**：`").Append(cfg.DefaultModel).Append("` · 协议：`").Append(cfg.Protocol).Append("`\n\n");
+            detailsBody.Append("**请求端点**：`POST ").Append(endpointPreview).Append("`\n\n");
+            detailsBody.Append("**网络代理**：").Append(proxyInfo.DisplayLabel).Append("\n\n");
+            detailsBody.Append("**默认模型**：`").Append(cfg.DefaultModel).Append("`\n\n");
             if (defaultModelInfo?.IsDeprecated == true)
             {
                 detailsBody.Append("> **弃用提醒**：当前默认模型已被标为弃用");
@@ -237,7 +247,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
             {
                 Section = cfg.IsCustom ? "自定义服务商" : "内置 AI 服务商",
                 Title = cfg.DisplayName,
-                Subtitle = $"{cfg.DefaultModel} · {cfg.BaseUrl}",
+                Subtitle = $"{cfg.DefaultModel} · {protocolShort} · {cfg.BaseUrl}",
                 Icon = IconCatalog.GetProviderIcon(cfg),
                 Tags = [.. tags],
                 Details = new Details
@@ -252,6 +262,21 @@ internal sealed partial class ProviderConfigListPage : ListPage
                         {
                             Key = "平台状态",
                             Data = new DetailsTags { Tags = [.. tags] },
+                        },
+                        new DetailsElement
+                        {
+                            Key = "API 格式",
+                            Data = new DetailsTags
+                            {
+                                Tags =
+                                [
+                                    new Tag(protocolShort)
+                                    {
+                                        Foreground = IconCatalog.StreamingColor,
+                                        Background = IconCatalog.StreamingBackground,
+                                    },
+                                ],
+                            },
                         },
                     ],
                 },
@@ -394,7 +419,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
             {
                 var apiKey = _services.SecretProtector.Unprotect(cfg.EncryptedApiKey ?? string.Empty);
                 var provider = _services.ProviderFactory.GetProvider(cfg);
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(35));
                 var result = await provider.TestConnectionAsync(cfg, apiKey, _services.SettingsManager.GetSnapshot(), cts.Token).ConfigureAwait(false);
                 ExtensionHost.HideStatus(statusMsg);
 

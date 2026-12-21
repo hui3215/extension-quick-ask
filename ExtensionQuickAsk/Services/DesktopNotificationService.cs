@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
 
@@ -31,11 +32,11 @@ internal static class DesktopNotificationService
         try
         {
             var heading = info.Status == SessionRunStatus.Error
-                ? $"AI 对话异常：{info.SessionTitle}"
-                : $"AI 新回复：{info.SessionTitle}";
+                ? UiStrings.NotifChatErrorHeading(info.SessionTitle)
+                : UiStrings.NotifChatReplyHeading(info.SessionTitle);
 
             var body = string.IsNullOrWhiteSpace(info.Summary)
-                ? (info.Status == SessionRunStatus.Error ? "请求失败，点击 Dock 栏或命令面板查看详情并重试。" : "后台回复已完成，可在 Dock 栏一键查看。")
+                ? (info.Status == SessionRunStatus.Error ? UiStrings.NotifChatErrorFallbackBody : UiStrings.NotifChatReplyFallbackBody)
                 : info.Summary;
 
             var escapedHeading = SecurityElement.Escape(heading) ?? heading;
@@ -90,7 +91,7 @@ internal static class DesktopNotificationService
         try
         {
             var priorityLabel = TodoMetadata.GetPriorityDisplayName(todo.Priority);
-            var heading = $"待办提醒（{priorityLabel}）：{todo.Title}";
+            var heading = UiStrings.NotifTodoHeading(priorityLabel, todo.Title);
             var bodyParts = new System.Collections.Generic.List<string>(3);
             if (!string.IsNullOrWhiteSpace(todo.Category))
             {
@@ -99,7 +100,7 @@ internal static class DesktopNotificationService
 
             if (todo.DueAtUtc.HasValue)
             {
-                bodyParts.Add($"截止：{TodoQuickInputParser.FormatDueBadge(todo.DueAtUtc)}");
+                bodyParts.Add(UiStrings.NotifTodoDue(TodoQuickInputParser.FormatDueBadge(todo.DueAtUtc)));
             }
 
             if (!string.IsNullOrWhiteSpace(todo.Notes))
@@ -108,7 +109,7 @@ internal static class DesktopNotificationService
                 bodyParts.Add(snippet.Length <= 80 ? snippet : snippet[..79] + "…");
             }
 
-            var body = bodyParts.Count > 0 ? string.Join(" · ", bodyParts) : "打开 Command Palette「AI 待办清单」查看或让 AI 协助拆解。";
+            var body = bodyParts.Count > 0 ? string.Join(" · ", bodyParts) : UiStrings.NotifTodoFallbackBody;
             var escapedHeading = SecurityElement.Escape(heading) ?? heading;
             var escapedBody = SecurityElement.Escape(body) ?? body;
             var audioXml = settings.SilentDesktopNotifications ? "<audio silent=\"true\" />" : string.Empty;

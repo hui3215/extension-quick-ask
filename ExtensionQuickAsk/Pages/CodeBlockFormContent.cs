@@ -1,4 +1,5 @@
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 
@@ -28,5 +29,5 @@ internal sealed partial class CodeBlockFormContent : FormContent
         SessionCommandBuilder.CopyTextWithSettingsFeedback(
             _services,
             _rawCode,
-            $"已复制 {_languageLabel} 代码块（{_lineCount} 行）");
+            UiStrings.CodeBlockCopiedToast(_languageLabel, _lineCount));
 }

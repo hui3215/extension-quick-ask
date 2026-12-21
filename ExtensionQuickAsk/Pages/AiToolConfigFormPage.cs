@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -26,8 +27,8 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
         _onSaved = onSaved;
 
         Id = $"quickask.tool.config.{_descriptor.ToolId}";
-        Name = $"配置 {_descriptor.ShortName}";
-        Title = $"工具配置 · {_descriptor.DisplayName}";
+        Name = UiStrings.ToolFormName(_descriptor.ShortName);
+        Title = UiStrings.ToolFormTitle(_descriptor.DisplayName);
         Icon = IconCatalog.Tools;
         AccentColor = IconCatalog.WebSearchAccent;
 
@@ -47,8 +48,8 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
         {
             list.Add(new CommandContextItem(new WebSearchConfigListPage(_services))
             {
-                Title = "管理 8 种搜索引擎、API Key 与连通性测试",
-                Subtitle = "配置 Bing / DuckDuckGo / Tavily / Brave / Serper / 博查 / SearXNG 密钥与自定义端点",
+                Title = UiStrings.ToolFormManage8EnginesTitle,
+                Subtitle = UiStrings.ToolFormManage8EnginesSub,
                 Icon = IconCatalog.WebSearch,
                 RequestedShortcut = KeyboardShortcuts.TestConnection,
             });
@@ -57,16 +58,16 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
         {
             list.Add(new CommandContextItem(new TodoListPage(_services))
             {
-                Title = "打开 AI 待办清单 · Todo",
-                Subtitle = "查看与管理本地待办事项",
+                Title = UiStrings.ToolsOpenTodoTitle,
+                Subtitle = UiStrings.ToolsOpenTodoSub,
                 Icon = IconCatalog.TodoList,
             });
         }
 
         list.Add(new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
         {
-            Title = "打开全局扩展设置",
-            Subtitle = "查看全局工具开关、HTTP 代理与通知策略",
+            Title = UiStrings.ProvOpenGlobalSettingsTitle,
+            Subtitle = UiStrings.ToolFormGlobalSettingsSub,
             Icon = IconCatalog.Settings,
         });
         return [.. list];
@@ -91,15 +92,15 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
         var groupEnabled = AiToolRegistry.IsGroupGloballyEnabled(desc.GroupId, global);
         var effectiveEnabled = groupEnabled && cfg.Enabled;
         var stateLabel = effectiveEnabled
-            ? "**已启用**"
-            : (!groupEnabled ? "**已停用（所属分组全局总开关关闭）**" : "**已停用**");
-        var permLabel = desc.IsReadOnly ? "只读工具" : "写入工具";
+            ? UiStrings.ToolFormStateEnabled
+            : (!groupEnabled ? UiStrings.ToolFormStateGroupDisabled : UiStrings.ToolFormStateDisabled);
+        var permLabel = desc.IsReadOnly ? UiStrings.ToolsTagReadOnlyTool : UiStrings.ToolsTagWriteTool;
         var summary = AiToolRegistry.FormatConfigSummary(desc, cfg, global);
         var extraHint = string.Equals(desc.ToolId, WebSearchAiToolExecutor.WebSearchToolName, StringComparison.Ordinal)
-            ? "\n- 按 `Ctrl+T` 或右上角命令可进入**搜索引擎管理页**配置 Tavily / Brave / Serper / 博查 / SearXNG 密钥并测试连通性"
+            ? UiStrings.ToolFormWebExtraHint
             : string.Empty;
 
-        var text = $"### {desc.DisplayName}\n\n{desc.Description}\n\n- **当前状态**：{stateLabel} · `{permLabel}` · 所属分组：{desc.GroupDisplayName}\n- **当前配置**：{summary}{extraHint}";
+        var text = UiStrings.ToolFormStatusMarkdown(desc.DisplayName, desc.Description, stateLabel, permLabel, desc.GroupDisplayName, summary, extraHint);
         if (!string.IsNullOrWhiteSpace(feedback))
         {
             text += $"\n\n{feedback}";
@@ -132,7 +133,7 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                         {
                             "type": "Input.Toggle",
                             "id": "enabled",
-                            "title": "{{AdaptiveCardHelpers.EscapeJsonString($"启用 {descriptor.ShortName}（{descriptor.ToolId}）")}}",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormEnableToggle(descriptor.ShortName, descriptor.ToolId))}}",
                             "valueOn": "true",
                             "valueOff": "false",
                             "value": "{{(effectiveEnabled ? "true" : "false")}}"
@@ -153,13 +154,13 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                     "actions": [
                         {
                             "type": "Action.Submit",
-                            "title": "保存配置",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormSaveButton)}}",
                             "style": "positive",
                             "data": { "action": "save" }
                         },
                         {
                             "type": "Action.Submit",
-                            "title": "恢复此工具默认设置",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormResetButton)}}",
                             "data": { "action": "reset" }
                         }
                     ]
@@ -193,10 +194,10 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                     _services.SettingsManager.SetWebSearchMaxResults(GlobalChatSettings.Default.WebSearchMaxResults);
                 }
 
-                _onRebuildForm($"> [已恢复默认] **{_descriptor.ShortName}** 已恢复默认配置。");
+                _onRebuildForm(UiStrings.ToolFormResetBanner(_descriptor.ShortName));
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已恢复 {_descriptor.ShortName} 默认设置",
+                    Message = UiStrings.ToolFormResetToast(_descriptor.ShortName),
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -226,10 +227,10 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                 EnsureGroupGloballyEnabled(_descriptor.GroupId);
             }
 
-            _onRebuildForm($"> [已保存] **{_descriptor.ShortName}** 配置已生效。");
+            _onRebuildForm(UiStrings.ToolFormSavedBanner(_descriptor.ShortName));
             return CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"{_descriptor.ShortName} 配置已保存",
+                Message = UiStrings.ToolFormSavedToast(_descriptor.ShortName),
                 Result = CommandResult.KeepOpen(),
             });
         }
@@ -350,7 +351,7 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                             {
                                 "type": "Input.ChoiceSet",
                                 "id": "webSearchEngine",
-                                "label": "默认联网搜索引擎（如需填写 API Key 或测试连通性请按 Ctrl+T）",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormWebEngineLabel)}}",
                                 "style": "compact",
                                 "value": "{{AdaptiveCardHelpers.EscapeJsonString(WebSearchEngineMetadata.NormalizeEngineId(global.WebSearchEngine))}}",
                                 "choices": [
@@ -360,22 +361,22 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                             {
                                 "type": "Input.Text",
                                 "id": "maxResults",
-                                "label": "默认返回结果条数（1 ~ 10）",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormWebMaxResultsLabel)}}",
                                 "placeholder": "5",
                                 "value": "{{global.WebSearchMaxResults.ToString(CultureInfo.InvariantCulture)}}"
                             },
                             {
                                 "type": "Input.ChoiceSet",
                                 "id": "defaultTimeRange",
-                                "label": "默认时效范围（模型未指定 time_range 时生效）",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormWebTimeRangeLabel)}}",
                                 "style": "compact",
                                 "value": "{{AdaptiveCardHelpers.EscapeJsonString(opt.DefaultTimeRange)}}",
                                 "choices": [
-                                    { "title": "不限时间（默认）", "value": "any" },
-                                    { "title": "最近一天 (day)", "value": "day" },
-                                    { "title": "最近一周 (week)", "value": "week" },
-                                    { "title": "最近一月 (month)", "value": "month" },
-                                    { "title": "最近一年 (year)", "value": "year" }
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTimeAny)}}", "value": "any" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTimeDay)}}", "value": "day" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTimeWeek)}}", "value": "week" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTimeMonth)}}", "value": "month" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTimeYear)}}", "value": "year" }
                                 ]
                             }
                         """);
@@ -389,21 +390,21 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                             {
                                 "type": "Input.Text",
                                 "id": "defaultMaxChars",
-                                "label": "单次最大提取正文字符数（1000 ~ 15000，默认 8000）",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFetchMaxCharsLabel)}}",
                                 "placeholder": "8000",
                                 "value": "{{opt.DefaultMaxChars.ToString(CultureInfo.InvariantCulture)}}"
                             },
                             {
                                 "type": "Input.Text",
                                 "id": "timeoutSeconds",
-                                "label": "单网页抓取超时时间（5 ~ 30 秒，默认 12）",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFetchTimeoutLabel)}}",
                                 "placeholder": "12",
                                 "value": "{{opt.TimeoutSeconds.ToString(CultureInfo.InvariantCulture)}}"
                             },
                             {
                                 "type": "Input.Toggle",
                                 "id": "blockPrivateNetwork",
-                                "title": "启用本机与内网地址 SSRF 安全拦截（强烈建议开启，防止提示词注入访问局域网）",
+                                "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFetchBlockPrivateTitle)}}",
                                 "valueOn": "true",
                                 "valueOff": "false",
                                 "value": "{{(opt.BlockPrivateNetwork ? "true" : "false")}}"
@@ -419,27 +420,27 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                             {
                                 "type": "Input.ChoiceSet",
                                 "id": "defaultPriority",
-                                "label": "未指定优先级时的默认优先级",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTodoPriorityLabel)}}",
                                 "style": "compact",
                                 "value": "{{AdaptiveCardHelpers.EscapeJsonString(opt.DefaultPriority)}}",
                                 "choices": [
-                                    { "title": "低 (low)", "value": "low" },
-                                    { "title": "中 (medium · 默认)", "value": "medium" },
-                                    { "title": "高 (high)", "value": "high" },
-                                    { "title": "紧急 (urgent)", "value": "urgent" }
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormPriorityLow)}}", "value": "low" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormPriorityMedium)}}", "value": "medium" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormPriorityHigh)}}", "value": "high" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormPriorityUrgent)}}", "value": "urgent" }
                                 ]
                             },
                             {
                                 "type": "Input.Text",
                                 "id": "defaultCategory",
-                                "label": "默认分类标签（可选，不含 #，例如 工作、学习；留空不自动加标签）",
-                                "placeholder": "留空",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTodoCategoryLabel)}}",
+                                "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormLeaveBlank)}}",
                                 "value": "{{AdaptiveCardHelpers.EscapeJsonString(opt.DefaultCategory)}}"
                             },
                             {
                                 "type": "Input.Toggle",
                                 "id": "autoRemindOnExplicitTime",
-                                "title": "当截止时间包含具体时刻（如 14:00）时自动开启本地桌面提醒",
+                                "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTodoAutoRemindTitle)}}",
                                 "valueOn": "true",
                                 "valueOff": "false",
                                 "value": "{{(opt.AutoRemindOnExplicitTime ? "true" : "false")}}"
@@ -455,22 +456,22 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                             {
                                 "type": "Input.ChoiceSet",
                                 "id": "defaultFilter",
-                                "label": "未指定筛选条件时的默认视图",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormSearchTodoFilterLabel)}}",
                                 "style": "compact",
                                 "value": "{{AdaptiveCardHelpers.EscapeJsonString(opt.DefaultFilter)}}",
                                 "choices": [
-                                    { "title": "未完成 (open · 默认)", "value": "open" },
-                                    { "title": "今日与逾期 (today_overdue)", "value": "today_overdue" },
-                                    { "title": "高优先级 (high)", "value": "high" },
-                                    { "title": "进行中 (in_progress)", "value": "in_progress" },
-                                    { "title": "已完成 (completed)", "value": "completed" },
-                                    { "title": "全部待办 (all)", "value": "all" }
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFilterOpen)}}", "value": "open" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFilterTodayOverdue)}}", "value": "today_overdue" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFilterHigh)}}", "value": "high" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFilterInProgress)}}", "value": "in_progress" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFilterCompleted)}}", "value": "completed" },
+                                    { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormFilterAll)}}", "value": "all" }
                                 ]
                             },
                             {
                                 "type": "Input.Text",
                                 "id": "defaultLimit",
-                                "label": "默认最多返回待办条数（1 ~ 50，默认 20）",
+                                "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormSearchTodoLimitLabel)}}",
                                 "placeholder": "20",
                                 "value": "{{opt.DefaultLimit.ToString(CultureInfo.InvariantCulture)}}"
                             }
@@ -486,7 +487,7 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
                             {
                                 "type": "Input.Toggle",
                                 "id": "allowFuzzyQueryMatch",
-                                "title": "允许 AI 按标题关键词模糊匹配待办（关闭后仅允许使用精确 todo_id 操作，防止误改）",
+                                "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ToolFormTodoFuzzyMatchTitle)}}",
                                 "valueOn": "true",
                                 "valueOff": "false",
                                 "value": "{{(opt.AllowFuzzyQueryMatch ? "true" : "false")}}"

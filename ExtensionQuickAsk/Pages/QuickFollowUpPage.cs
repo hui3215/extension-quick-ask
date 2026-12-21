@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -10,14 +11,6 @@ namespace ExtensionQuickAsk.Pages;
 
 internal sealed partial class QuickFollowUpPage : DynamicListPage
 {
-    private static readonly (string Title, string Subtitle, string Prompt)[] QuickFollowUpPresets =
-    [
-        ("精简为关键要点", "结论先行，压缩为高密度要点列表", "请将上述回答精简为最核心的关键要点，结论先行。"),
-        ("给出完整可运行代码", "补充完整实现与边界处理，便于直接复制使用", "请基于上述内容给出完整、可直接运行的代码实现，并注明关键注意事项。"),
-        ("举一个具体示例", "用直观的真实场景或输入输出示例加以说明", "请结合一个具体、贴近实战的示例进一步说明上述内容。"),
-        ("翻译为更自然的中文 / 英文", "自动检测语言并输出地道专业的双语对照或译文", "请将上述内容翻译为更自然地道的中文（若当前为中文则译为专业英文），保留专业术语与格式。"),
-    ];
-
     private readonly AppServices _services;
     private readonly string _sessionId;
     private readonly Action? _onSubmitted;
@@ -37,14 +30,14 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
         var session = services.Repository.GetSession(sessionId);
         Id = editLastTurnMode ? $"quickask.editlast.{sessionId}" : $"quickask.quickfollowup.{sessionId}";
-        Name = editLastTurnMode ? "编辑上一条提问" : "继续追问";
+        Name = editLastTurnMode ? UiStrings.QuickFollowUpEditName : UiStrings.QuickFollowUpName;
         Title = editLastTurnMode
-            ? $"编辑上轮提问 · {IconCatalog.FormatShortTitle(session?.Title, 16)}"
-            : $"追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
+            ? UiStrings.QuickFollowUpEditTitle(IconCatalog.FormatShortTitle(session?.Title, 16))
+            : UiStrings.QuickFollowUpTitle(IconCatalog.FormatShortTitle(session?.Title, 18));
         Icon = editLastTurnMode ? IconCatalog.Edit : IconCatalog.FollowUp;
         PlaceholderText = editLastTurnMode
-            ? "修改上一条提问并按 Enter 替换重发 · Ctrl+L 切多行编辑…"
-            : "输入追问回车即发 · Ctrl+Enter 附带剪贴板 · Ctrl+L 多行/附件…";
+            ? UiStrings.QuickFollowUpEditPlaceholder
+            : UiStrings.QuickFollowUpPlaceholder;
         ShowDetails = true;
         AccentColor = session is not null
             ? IconCatalog.GetProviderAccentColor(session.ProviderId)
@@ -67,12 +60,12 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             [
                 new ListItem(new AnonymousCommand(null)
                 {
-                    Name = "返回",
+                    Name = UiStrings.CommonBack,
                     Result = CommandResult.GoBack(),
                 })
                 {
-                    Title = "该会话已不存在",
-                    Subtitle = "按 Enter 返回上一页",
+                    Title = UiStrings.QuickFollowUpSessionMissingTitle,
+                    Subtitle = UiStrings.QuickFollowUpSessionMissingSub,
                     Icon = IconCatalog.StatusError,
                 },
             ];
@@ -100,14 +93,14 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             var effectivePrompt = string.IsNullOrWhiteSpace(cleanFollowUp) ? query : cleanFollowUp;
             var sendDirectCmd = CreateSendCommand(effectivePrompt, attachClipboard: false, forceWebSearch: forceWeb);
             var sendWithClipCmd = CreateSendCommand(effectivePrompt, attachClipboard: true, forceWebSearch: forceWeb);
-            var actionVerb = _editLastTurnMode ? "保存修改并重新生成" : (forceWeb ? "联网搜索并追问" : "发送追问");
+            var actionVerb = _editLastTurnMode ? UiStrings.QuickFollowUpVerbEdit : (forceWeb ? UiStrings.QuickFollowUpVerbWeb : UiStrings.QuickFollowUpVerbSend);
 
             var primaryMore = new List<IContextItem>();
             if (clip.HasAny)
             {
                 primaryMore.Add(new CommandContextItem(sendWithClipCmd)
                 {
-                    Title = $"附带剪贴板{actionVerb}（{clip.FormatSummary()}）",
+                    Title = UiStrings.QuickFollowUpSendWithClipAction(actionVerb, clip.FormatSummary()),
                     Icon = IconCatalog.Clipboard,
                     RequestedShortcut = KeyboardShortcuts.SecondaryAction,
                 });
@@ -117,8 +110,8 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             {
                 primaryMore.Add(new CommandContextItem(CreateSendCommand(effectivePrompt, attachClipboard: false, forceWebSearch: true))
                 {
-                    Title = "联网搜索并发送追问",
-                    Subtitle = "显式引导 AI 本轮调用 web_search 核实最新资料",
+                    Title = UiStrings.QuickFollowUpWebActionTitle,
+                    Subtitle = UiStrings.QuickFollowUpWebActionSub,
                     Icon = IconCatalog.WebSearch,
                     RequestedShortcut = KeyboardShortcuts.ToggleWebSearch,
                 });
@@ -126,8 +119,8 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
             primaryMore.Add(new CommandContextItem(multilineFormPage)
             {
-                Title = _editLastTurnMode ? "转入多行表单编辑上轮提问" : "转入多行 / 附件追问表单",
-                Subtitle = "保留当前已输入内容并补充换行、文件或图片",
+                Title = _editLastTurnMode ? UiStrings.QuickFollowUpToFormEdit : UiStrings.QuickFollowUpToForm,
+                Subtitle = UiStrings.QuickFollowUpToFormSub,
                 Icon = IconCatalog.AttachFile,
                 RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
             });
@@ -135,13 +128,13 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             var primaryTags = new List<ITag> { IconCatalog.CreateModelTag(session.ProviderId, session.Model) };
             if (forceWeb)
             {
-                primaryTags.Insert(0, IconCatalog.CreateSemanticTag("联网搜索", IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground, IconCatalog.WebSearch));
+                primaryTags.Insert(0, IconCatalog.CreateSemanticTag(UiStrings.CommonWebSearchTag, IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground, IconCatalog.WebSearch));
             }
 
             items.Add(new ListItem(sendDirectCmd)
             {
-                Section = _editLastTurnMode ? "编辑并重新生成" : "发送追问",
-                Title = $"{actionVerb}：{IconCatalog.FormatShortTitle(effectivePrompt, 32)}",
+                Section = _editLastTurnMode ? UiStrings.QuickFollowUpSectionEdit : UiStrings.QuickFollowUpSectionSend,
+                Title = $"{actionVerb}: {IconCatalog.FormatShortTitle(effectivePrompt, 32)}",
                 Subtitle = $"{AiProviderMetadata.GetShortTagName(session.ProviderId)} · {session.Model}",
                 Icon = _editLastTurnMode ? IconCatalog.Edit : (forceWeb ? IconCatalog.WebSearch : IconCatalog.FollowUp),
                 Tags = [.. primaryTags],
@@ -153,16 +146,16 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             {
                 items.Add(new ListItem(sendWithClipCmd)
                 {
-                    Section = "发送追问",
-                    Title = $"附带剪贴板发送：{IconCatalog.FormatShortTitle(query, 28)}",
-                    Subtitle = $"将附带 {clip.FormatSummary()}",
+                    Section = UiStrings.QuickFollowUpSectionSend,
+                    Title = UiStrings.QuickFollowUpSendWithClipItemTitle(IconCatalog.FormatShortTitle(query, 28)),
+                    Subtitle = UiStrings.QuickFollowUpWillAttach(clip.FormatSummary()),
                     Icon = IconCatalog.Clipboard,
                     Details = BuildContextDetails(session, latestTurn, live, extraClipboardPreview: clip.FormatPreviewMarkdown(220)),
                     MoreCommands =
                     [
                         new CommandContextItem(multilineFormPage)
                         {
-                            Title = "转入多行 / 附件追问表单",
+                            Title = UiStrings.QuickFollowUpToForm,
                             Icon = IconCatalog.AttachFile,
                             RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
                         },
@@ -172,9 +165,9 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
             items.Add(new ListItem(multilineFormPage)
             {
-                Section = "更多输入方式",
-                Title = "在多行 / 附件表单中继续编辑",
-                Subtitle = "带入当前草稿并支持换行、上传文件或图片",
+                Section = UiStrings.QuickFollowUpSectionMore,
+                Title = UiStrings.QuickFollowUpContinueInFormTitle,
+                Subtitle = UiStrings.QuickFollowUpContinueInFormSub,
                 Icon = IconCatalog.AttachFile,
                 Details = contextDetails,
             });
@@ -187,16 +180,16 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
         {
             items.Add(new ListItem(CreateSendCommand(string.Empty, attachClipboard: true))
             {
-                Section = "剪贴板",
-                Title = $"结合剪贴板继续追问（{clip.FormatSummary()}）",
-                Subtitle = "直接将当前剪贴板文本或截图发给本会话继续分析",
+                Section = UiStrings.QuickFollowUpSectionClipboard,
+                Title = UiStrings.QuickFollowUpAskClipTitle(clip.FormatSummary()),
+                Subtitle = UiStrings.QuickFollowUpAskClipSub,
                 Icon = IconCatalog.Clipboard,
                 Details = BuildContextDetails(session, latestTurn, live, extraClipboardPreview: clip.FormatPreviewMarkdown(280)),
                 MoreCommands =
                 [
                     new CommandContextItem(multilineFormPage)
                     {
-                        Title = "转入多行 / 附件追问表单",
+                        Title = UiStrings.QuickFollowUpToForm,
                         Icon = IconCatalog.AttachFile,
                         RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
                     },
@@ -204,12 +197,12 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             });
         }
 
-        foreach (var preset in QuickFollowUpPresets)
+        foreach (var preset in UiStrings.GetQuickFollowUpPresets())
         {
             var presetCmd = CreateSendCommand(preset.Prompt, attachClipboard: false);
             items.Add(new ListItem(presetCmd)
             {
-                Section = "快捷追问",
+                Section = UiStrings.QuickFollowUpSectionPresets,
                 Title = preset.Title,
                 Subtitle = preset.Subtitle,
                 Icon = IconCatalog.FollowUp,
@@ -219,7 +212,7 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
                 [
                     new CommandContextItem(multilineFormPage)
                     {
-                        Title = "打开多行 / 附件追问表单",
+                        Title = UiStrings.QuickFollowUpOpenFormTitle,
                         Icon = IconCatalog.AttachFile,
                         RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
                     },
@@ -229,9 +222,9 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
         items.Add(new ListItem(multilineFormPage)
         {
-            Section = "更多输入方式",
-            Title = "多行输入与文件 / 图片附件追问",
-            Subtitle = "适合粘贴多段代码或上传本地文档与截图",
+            Section = UiStrings.QuickFollowUpSectionMore,
+            Title = UiStrings.QuickFollowUpFormEntryTitle,
+            Subtitle = UiStrings.QuickFollowUpFormEntrySub,
             Icon = IconCatalog.AttachFile,
             Details = contextDetails,
         });
@@ -242,7 +235,7 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
     private AnonymousCommand CreateSendCommand(string prompt, bool attachClipboard, bool forceWebSearch = false) =>
         new(() => SendAndReturn(prompt, attachClipboard, forceWebSearch))
         {
-            Name = attachClipboard ? "附带剪贴板发送追问" : (forceWebSearch ? "联网搜索并追问" : "发送追问"),
+            Name = attachClipboard ? UiStrings.QuickFollowUpSendClipCmdName : (forceWebSearch ? UiStrings.QuickFollowUpVerbWeb : UiStrings.QuickFollowUpVerbSend),
             Icon = attachClipboard ? IconCatalog.Clipboard : (forceWebSearch ? IconCatalog.WebSearch : IconCatalog.FollowUp),
             Result = CommandResult.GoBack(),
         };
@@ -264,8 +257,8 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             if (!string.IsNullOrWhiteSpace(clip.Text))
             {
                 finalPrompt = string.IsNullOrWhiteSpace(finalPrompt)
-                    ? $"请结合当前上下文分析以下剪贴板内容：\n\n```\n{clip.Text}\n```"
-                    : $"{finalPrompt}\n\n---\n剪贴板文本：\n```\n{clip.Text}\n```";
+                    ? UiStrings.PromptAnalyzeClipboardWithContext(clip.Text)
+                    : UiStrings.PromptAppendClipboard(finalPrompt, clip.Text);
             }
         }
 
@@ -319,7 +312,7 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
         var tags = new List<ITag>
         {
             IconCatalog.CreateModelTag(session.ProviderId, session.Model),
-            new Tag($"第 {session.TurnCount + 1} 轮"),
+            new Tag(UiStrings.CommonTurnNumber(session.TurnCount + 1)),
         };
 
         var effStatus = live?.Status ?? session.Status;
@@ -339,7 +332,7 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             [
                 new DetailsElement
                 {
-                    Key = "当前会话",
+                    Key = UiStrings.QuickFollowUpCurrentSessionKey,
                     Data = new DetailsTags { Tags = [.. tags] },
                 },
             ],

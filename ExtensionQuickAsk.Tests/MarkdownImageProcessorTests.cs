@@ -409,6 +409,7 @@ public sealed class MarkdownImageProcessorTests
     [Fact]
     public void SystemPrompt_ContainsImageOutputFormatGuidance()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         Assert.Contains("Markdown 图片语法", GlobalChatSettings.Default.DefaultSystemPrompt, StringComparison.Ordinal);
         Assert.Contains("![简短描述](图片直链URL)", MarkdownImageProcessor.ImageOutputSystemHint, StringComparison.Ordinal);
         Assert.Contains("<img", MarkdownImageProcessor.ImageOutputSystemHint, StringComparison.Ordinal);

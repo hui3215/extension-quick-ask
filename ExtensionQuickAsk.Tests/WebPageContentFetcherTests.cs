@@ -128,6 +128,7 @@ public sealed class WebPageContentFetcherTests
     [Fact]
     public async Task FetchReadableTextAsync_BlocksPrivateNetworkAndRespectsMaxChars()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var called = false;
         using var stub = new HttpClient(new StubHandler(_ =>
         {
@@ -164,6 +165,7 @@ public sealed class WebPageContentFetcherTests
     [Fact]
     public async Task FetchReadableTextAsync_ExtractsOgImageAndRelativeImgUrls()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         const string html = """
             <html>
               <head>
@@ -203,6 +205,7 @@ public sealed class WebPageContentFetcherTests
     [Fact]
     public async Task FetchReadableTextAsync_BlocksRedirectToLoopbackBeforeDispatchingSecondRequest()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var requestedUris = new List<string>();
         using var client = new HttpClient(new StubHandler(req =>
         {
@@ -231,6 +234,7 @@ public sealed class WebPageContentFetcherTests
     [Fact]
     public async Task FetchReadableTextAsync_BlocksDnsResolvingToPrivateIpBeforeRequest_AndFollowsValidPublicRedirectWithUpdatedUserAgent()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var dnsBlockedSent = false;
         using var blockedClient = new HttpClient(new StubHandler(_ =>
         {

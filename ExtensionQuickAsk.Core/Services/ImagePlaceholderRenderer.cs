@@ -1,5 +1,6 @@
 using System.Globalization;
 using ExtensionQuickAsk.Core.Charts;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -133,9 +134,7 @@ public static class ImagePlaceholderRenderer
         var showSubtitle = h >= 115;
         var showProgressBar = !isError && h >= 120;
 
-        var primaryText = isError
-            ? (isCompact ? "加载失败" : "图片加载失败")
-            : (isCompact ? "图片加载中…" : "正在加载图片…");
+        var primaryText = CoreStrings.ImagePlaceholderPrimary(isError, isCompact);
         var secondaryText = BuildSecondaryCaption(isError, altText, host, errorMessage, isCompact);
 
         var totalBlockHeight = iconSize + 10f + titleFontSize + (showSubtitle ? (6f + subFontSize) : 0f) + (showProgressBar ? 14f : 0f);
@@ -253,11 +252,11 @@ public static class ImagePlaceholderRenderer
                 return reason;
             }
 
-            return isCompact ? "点击浏览器打开" : "请点击下方重试或在浏览器中打开";
+            return CoreStrings.ImagePlaceholderErrorFallback(isCompact);
         }
 
         var cleanAlt = altText?.Trim();
-        if (string.Equals(cleanAlt, "图片", StringComparison.Ordinal))
+        if (CoreStrings.IsGenericImageAlt(cleanAlt))
         {
             cleanAlt = null;
         }
@@ -282,10 +281,10 @@ public static class ImagePlaceholderRenderer
 
         if (!string.IsNullOrWhiteSpace(cleanHost))
         {
-            return $"{cleanHost} · 加载完成后将自动显示";
+            return CoreStrings.ImagePlaceholderHostLoading(cleanHost);
         }
 
-        return "加载完成后将自动显示";
+        return CoreStrings.ImagePlaceholderLoadingAutoShow;
     }
 
     private static string EllipsizeText(NativeGdiPlusChartCanvas canvas, string text, ChartFont font, float maxWidth)

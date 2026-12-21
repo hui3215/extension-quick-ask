@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Localization;
 using Windows.Win32;
 
 namespace ExtensionQuickAsk.Services;
@@ -119,8 +120,12 @@ internal static class NativeFilePicker
         return new AttachmentPickResult(attachments, errors, oversizedImageCount, binaryRejectedCount);
     }
 
-    public static string? PickJsonFile(string dialogTitle = "选择要导入的 JSON 备份文件")
+    public static string? PickJsonFile(string? dialogTitle = null)
     {
+        var effectiveTitle = string.IsNullOrWhiteSpace(dialogTitle)
+            ? UiStrings.FilePickerDefaultJsonTitle
+            : dialogTitle;
+        var filter = UiStrings.FilePickerJsonFilter;
         var ownerHwnd = GetCurrentOwnerHwnd();
         string? selectedPath = null;
         var thread = new Thread(() =>
@@ -130,7 +135,6 @@ internal static class NativeFilePicker
             try
             {
                 Marshal.WriteInt16(fileBuffer, 0);
-                const string filter = "JSON 备份文件 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0";
                 var ofn = new OpenFileName
                 {
                     lStructSize = Marshal.SizeOf<OpenFileName>(),
@@ -139,7 +143,7 @@ internal static class NativeFilePicker
                     nFilterIndex = 1,
                     lpstrFile = fileBuffer,
                     nMaxFile = bufferChars,
-                    lpstrTitle = dialogTitle,
+                    lpstrTitle = effectiveTitle,
                     Flags = OfnExplorer | OfnFileMustExist | OfnNoChangeDir,
                 };
 
@@ -175,7 +179,7 @@ internal static class NativeFilePicker
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
-            return new AttachmentLoadResult(null, "所选文件不存在或无法访问");
+            return new AttachmentLoadResult(null, UiStrings.FileNotFoundOrInaccessible);
         }
 
         try
@@ -187,7 +191,7 @@ internal static class NativeFilePicker
             {
                 if (info.Length <= 0)
                 {
-                    return new AttachmentLoadResult(null, $"图片「{info.Name}」内容为空");
+                    return new AttachmentLoadResult(null, UiStrings.FileImageEmpty(info.Name));
                 }
 
                 if (info.Length > MaxImageBytes)
@@ -195,9 +199,7 @@ internal static class NativeFilePicker
                     var sizeMb = info.Length / (1024.0 * 1024.0);
                     return new AttachmentLoadResult(
                         Attachment: null,
-                        ErrorMessage: string.Create(
-                            CultureInfo.InvariantCulture,
-                            $"图片「{info.Name}」大小 {sizeMb:F1} MB，超过 8 MB 限制"),
+                        ErrorMessage: UiStrings.FileImageTooLargeMb(info.Name, sizeMb),
                         IsOversizedImage: true);
                 }
 
@@ -206,13 +208,13 @@ internal static class NativeFilePicker
                 {
                     return new AttachmentLoadResult(
                         Attachment: null,
-                        ErrorMessage: $"图片「{info.Name}」超过 8 MB 限制",
+                        ErrorMessage: UiStrings.FileImageExceeds8Mb(info.Name),
                         IsOversizedImage: true);
                 }
 
                 if (imageBytes.Length == 0)
                 {
-                    return new AttachmentLoadResult(null, $"图片「{info.Name}」内容为空");
+                    return new AttachmentLoadResult(null, UiStrings.FileImageEmpty(info.Name));
                 }
 
                 var mime = ext.ToLowerInvariant() switch
@@ -236,7 +238,7 @@ internal static class NativeFilePicker
             {
                 return new AttachmentLoadResult(
                     Attachment: null,
-                    ErrorMessage: $"文件「{info.Name}」为二进制格式（{ext}），暂不支持作为文本附件",
+                    ErrorMessage: UiStrings.FileBinaryFormatRejected(info.Name, ext),
                     IsBinaryRejected: true);
             }
 
@@ -250,7 +252,7 @@ internal static class NativeFilePicker
             {
                 return new AttachmentLoadResult(
                     Attachment: null,
-                    ErrorMessage: $"文件「{info.Name}」包含二进制内容，已拦截（仅支持纯文本与代码文件）",
+                    ErrorMessage: UiStrings.FileBinaryContentRejected(info.Name),
                     IsBinaryRejected: true);
             }
 
@@ -266,7 +268,7 @@ internal static class NativeFilePicker
 
             if (truncated)
             {
-                text += "\n\n...（文件较大，已自动截断至前 120 KB）";
+                text += "\n\n" + UiStrings.FileTextTruncatedNotice;
             }
 
             var reportedSize = totalFileLength > int.MaxValue ? int.MaxValue : (int)Math.Max(0, totalFileLength);
@@ -280,7 +282,7 @@ internal static class NativeFilePicker
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             var name = Path.GetFileName(filePath);
-            return new AttachmentLoadResult(null, $"无法读取「{name}」：{ex.Message}");
+            return new AttachmentLoadResult(null, UiStrings.FileReadFailed(name, ex.Message));
         }
     }
 
@@ -454,6 +456,10 @@ internal static class NativeFilePicker
 
     private static List<string> ShowOpenDialog(bool imagesOnly)
     {
+        var filter = imagesOnly
+            ? UiStrings.FilePickerImagesFilter
+            : UiStrings.FilePickerAllAttachmentsFilter;
+        var title = imagesOnly ? UiStrings.FilePickerImagesTitle : UiStrings.FilePickerFilesTitle;
         var ownerHwnd = GetCurrentOwnerHwnd();
         var results = new List<string>();
         var thread = new Thread(() =>
@@ -465,10 +471,6 @@ internal static class NativeFilePicker
                 // Zero first two bytes so GetOpenFileNameW starts with empty file name
                 Marshal.WriteInt16(fileBuffer, 0);
 
-                var filter = imagesOnly
-                    ? "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp\0所有文件 (*.*)\0*.*\0\0"
-                    : "支持的文件与图片\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.txt;*.md;*.csv;*.json;*.xml;*.yaml;*.yml;*.cs;*.py;*.js;*.ts;*.java;*.go;*.rs;*.sql;*.log;*.html;*.css\0图片文件\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp\0所有文件 (*.*)\0*.*\0\0";
-
                 var ofn = new OpenFileName
                 {
                     lStructSize = Marshal.SizeOf<OpenFileName>(),
@@ -477,7 +479,7 @@ internal static class NativeFilePicker
                     nFilterIndex = 1,
                     lpstrFile = fileBuffer,
                     nMaxFile = bufferChars,
-                    lpstrTitle = imagesOnly ? "选择要发送给 AI 的图片" : "选择要附加给 AI 的文件或图片",
+                    lpstrTitle = title,
                     Flags = OfnExplorer | OfnFileMustExist | OfnNoChangeDir | OfnAllowMultiSelect,
                 };
 

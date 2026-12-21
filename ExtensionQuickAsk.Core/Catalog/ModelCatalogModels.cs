@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
 
@@ -353,50 +354,17 @@ public sealed record ResolvedModelConfig(
 
 public static class ModelCatalogDisplayHelpers
 {
-    public static string GetSourceLabel(ModelValueSource source) => source switch
-    {
-        ModelValueSource.UserOverride => "用户自定义",
-        ModelValueSource.RemoteApi => "远程接口",
-        ModelValueSource.Catalog => "目录默认",
-        ModelValueSource.InferenceRule => "推断",
-        ModelValueSource.GlobalFallback => "全局兜底",
-        _ => "默认",
-    };
+    public static string GetSourceLabel(ModelValueSource source) =>
+        CoreStrings.ModelValueSourceLabel(source);
 
-    public static string GetLoadSourceLabel(CatalogLoadSource source) => source switch
-    {
-        CatalogLoadSource.LocalCache => "本地缓存",
-        CatalogLoadSource.RemotePrimary => "GitHub 远程目录",
-        CatalogLoadSource.RemoteMirror => "jsDelivr 镜像目录",
-        CatalogLoadSource.EmbeddedSnapshot => "内嵌快照",
-        _ => "内嵌快照",
-    };
+    public static string GetLoadSourceLabel(CatalogLoadSource source) =>
+        CoreStrings.CatalogLoadSourceLabel(source);
 
-    public static string GetReasoningLevelLabel(string? level) => level?.Trim().ToLowerInvariant() switch
-    {
-        null or "" or "auto" => "自动",
-        "off" or "none" => "关闭",
-        "minimal" => "极低",
-        "low" => "低",
-        "medium" => "中",
-        "high" => "高",
-        "xhigh" => "极高",
-        "max" => "最大",
-        _ => level!,
-    };
+    public static string GetReasoningLevelLabel(string? level) =>
+        CoreStrings.ReasoningLevelLabel(level);
 
-    public static string GetStrategyLabel(ReasoningMappingStrategy strategy) => strategy switch
-    {
-        ReasoningMappingStrategy.OpenAiEffort => "OpenAI Effort",
-        ReasoningMappingStrategy.AnthropicAdaptive => "Anthropic Adaptive Effort",
-        ReasoningMappingStrategy.AnthropicBudget => "Anthropic Thinking Budget",
-        ReasoningMappingStrategy.GeminiThinkingLevel => "Gemini Thinking Level",
-        ReasoningMappingStrategy.GeminiThinkingBudget => "Gemini Thinking Budget",
-        ReasoningMappingStrategy.DeepSeekThinking => "DeepSeek Thinking",
-        ReasoningMappingStrategy.ZhipuThinking => "GLM Thinking",
-        ReasoningMappingStrategy.AlwaysOn => "模型原生推理",
-        _ => "无",
-    };
+    public static string GetStrategyLabel(ReasoningMappingStrategy strategy) =>
+        CoreStrings.ReasoningStrategyLabel(strategy);
 
     public static string? NormalizeReasoningLevel(string? raw)
     {

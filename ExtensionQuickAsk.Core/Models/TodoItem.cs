@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Models;
 
@@ -20,23 +21,11 @@ public enum TodoPriority
 
 public static class TodoMetadata
 {
-    public static string GetPriorityDisplayName(TodoPriority priority) => priority switch
-    {
-        TodoPriority.Urgent => "紧急",
-        TodoPriority.High => "高优",
-        TodoPriority.Medium => "中优",
-        TodoPriority.Low => "低优",
-        _ => "中优",
-    };
+    public static string GetPriorityDisplayName(TodoPriority priority) =>
+        CoreStrings.TodoPriorityDisplayName(priority);
 
-    public static string GetStatusDisplayName(TodoStatus status) => status switch
-    {
-        TodoStatus.Pending => "待办",
-        TodoStatus.InProgress => "进行中",
-        TodoStatus.Completed => "已完成",
-        TodoStatus.Archived => "已归档",
-        _ => "待办",
-    };
+    public static string GetStatusDisplayName(TodoStatus status) =>
+        CoreStrings.TodoStatusDisplayName(status);
 
     public static TodoPriority NextPriority(TodoPriority current) => current switch
     {

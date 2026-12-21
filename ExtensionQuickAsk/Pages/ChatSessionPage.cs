@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -26,7 +27,7 @@ internal sealed record DeferredPromptRequest(
 internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 {
     private readonly AppServices _services;
-    private readonly MarkdownContent _markdownContent = new("正在加载对话…");
+    private readonly MarkdownContent _markdownContent = new(UiStrings.ChatLoadingMarkdown);
     private readonly Lock _refreshLock = new();
     private readonly StatusMessage _streamingStatusMessage = new()
     {
@@ -73,7 +74,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _services = services;
         _sessionId = sessionId;
         Id = $"quickask.session.{sessionId}";
-        Name = "打开会话";
+        Name = UiStrings.ChatOpenSessionName;
 
         _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
         _contentItems = [_markdownContent, _followUpForm];
@@ -86,9 +87,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _services = services;
         _deferredRequest = deferredRequest;
         Id = $"quickask.deferred.{Guid.NewGuid():N}";
-        Name = "立即提问";
+        Name = UiStrings.ChatAskNowName;
         Title = IconCatalog.FormatShortTitle(
-            string.IsNullOrWhiteSpace(deferredRequest.Prompt) ? "剪贴板提问" : deferredRequest.Prompt,
+            string.IsNullOrWhiteSpace(deferredRequest.Prompt) ? UiStrings.ChatClipboardAskTitle : deferredRequest.Prompt,
             18);
         Icon = deferredRequest.ProviderId is not null || !string.IsNullOrWhiteSpace(deferredRequest.Model)
             ? IconCatalog.GetModelIcon(deferredRequest.ProviderId, deferredRequest.Model)
@@ -103,6 +104,34 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         new(services, request);
 
     public string? SessionId => _sessionId;
+
+    internal void RefreshForLanguageChange()
+    {
+        string? activeId;
+        lock (_refreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            Name = _sessionId is not null ? UiStrings.ChatOpenSessionName : UiStrings.ChatAskNowName;
+            _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
+            _cachedPrefixKey = string.Empty;
+            _cachedPrefixMarkdown = string.Empty;
+            _cachedPrefixItems = [];
+            _isStreamingLayoutActive = false;
+            _lastStaticMarkdown = string.Empty;
+            _lastBuiltCommandsStatus = (SessionRunStatus)(-1);
+            _lastBuiltImagesSignature = string.Empty;
+            activeId = _sessionId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(activeId))
+        {
+            RefreshView(rebuildCommands: true);
+        }
+    }
 
     public override IContent[] GetContent()
     {
@@ -146,12 +175,12 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             if (session is null)
             {
                 HideStreamingStatusLocked();
-                Title = "会话已删除";
+                Title = UiStrings.ChatSessionDeletedTitle;
                 IsLoading = false;
                 updateDetailsAndCommands = true;
                 nextDetails = null;
                 nextCommands = [];
-                _markdownContent.Body = "该会话已被删除。";
+                _markdownContent.Body = UiStrings.ChatSessionDeletedBody;
                 _contentItems = [_markdownContent];
                 _isStreamingLayoutActive = false;
                 _lastStaticMarkdown = string.Empty;
@@ -393,8 +422,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 if (!string.IsNullOrWhiteSpace(clip.Text))
                 {
                     finalPrompt = string.IsNullOrWhiteSpace(finalPrompt)
-                        ? $"请分析以下剪贴板内容：\n\n```\n{clip.Text}\n```"
-                        : $"{finalPrompt}\n\n---\n剪贴板文本：\n```\n{clip.Text}\n```";
+                        ? UiStrings.PromptAnalyzeClipboard(clip.Text)
+                        : UiStrings.PromptAppendClipboard(finalPrompt, clip.Text);
                 }
             }
 
@@ -404,7 +433,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     providerId: req.ProviderId,
                     model: req.Model,
                     title: MarkdownConversationFormatter.GenerateAutoTitle(
-                        string.IsNullOrWhiteSpace(finalPrompt) ? $"网页总结：{fetchUri.Host}" : finalPrompt),
+                        string.IsNullOrWhiteSpace(finalPrompt) ? UiStrings.ChatWebSummaryTitle(fetchUri.Host) : finalPrompt),
                     systemPrompt: req.SystemPrompt,
                     isTemporary: true);
 
@@ -415,7 +444,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
                 IsLoading = true;
                 _isWebFetching = true;
-                _markdownContent.Body = $"*正在抓取网页正文：`{fetchUri.AbsoluteUri}` …*";
+                _markdownContent.Body = UiStrings.ChatFetchingWebpageMd(fetchUri.AbsoluteUri);
                 _contentItems = [_markdownContent, _followUpForm];
                 var capturedSessionId = webSession.Id;
                 var capturedQuestion = finalPrompt;
@@ -428,7 +457,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         lock (_refreshLock)
                         {
                             _isWebFetching = false;
-                            _markdownContent.Body = $"> **[网页抓取失败]** {fetched.ErrorMessage}\n\nURL：`{fetchUri.AbsoluteUri}`";
+                            _markdownContent.Body = UiStrings.ChatWebFetchFailedMd(fetched.ErrorMessage, fetchUri.AbsoluteUri);
                             IsLoading = false;
                         }
 
@@ -442,8 +471,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
                     var titleLine = string.IsNullOrWhiteSpace(fetched.Title) ? fetchUri.Host : fetched.Title;
                     var combinedPrompt = string.IsNullOrWhiteSpace(capturedQuestion)
-                        ? $"请结构化总结以下网页的核心要点、关键结论与行动建议：\n\n**标题**：{titleLine}\n**链接**：{fetched.Url}\n\n---\n\n{fetched.Content}"
-                        : $"{capturedQuestion}\n\n---\n**参考网页**：{titleLine} ({fetched.Url})\n\n{fetched.Content}";
+                        ? UiStrings.PromptSummarizeWebpage(titleLine, fetched.Url, fetched.Content)
+                        : UiStrings.PromptAskAboutWebpage(capturedQuestion, titleLine, fetched.Url, fetched.Content);
 
                     _services.TaskManager.MarkSessionViewing(capturedSessionId);
                     _services.TaskManager.StartPrompt(capturedSessionId, combinedPrompt, forceWebSearch: req.ForceWebSearch);
@@ -454,7 +483,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
             if (string.IsNullOrWhiteSpace(finalPrompt) && attachments.Count == 0)
             {
-                finalPrompt = "你好，请问有什么我可以协助的？";
+                finalPrompt = UiStrings.PromptDefaultGreeting;
             }
 
             var session = _services.TaskManager.CreateQuickSessionAndSend(
@@ -498,8 +527,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     var prefixBuilder = new StringBuilder(1024);
                     if (session.TurnCount > global.MaxRenderedTurns)
                     {
-                        prefixBuilder.Append("> *已显示最近 ").Append(global.MaxRenderedTurns).Append(" / ").Append(session.TurnCount)
-                            .Append(" 轮对话 · 按 `Ctrl+H` 检索完整历史*\n\n");
+                        prefixBuilder.Append(UiStrings.ChatHistoryTruncatedNotice(global.MaxRenderedTurns, session.TurnCount));
                     }
 
                     var stableSlice = new ChatMessage[stableCount];
@@ -636,15 +664,15 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             string text;
             if (effectiveStatus == SessionRunStatus.Pending || live is null)
             {
-                text = "正在连接模型并等待首字返回…";
+                text = UiStrings.ChatConnectingStatus;
             }
             else if (!string.IsNullOrWhiteSpace(live.ActiveToolStatus))
             {
-                text = $"{live.ActiveToolStatus} · {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)} · 按 Esc 转后台 / Enter 停止";
+                text = UiStrings.ChatToolActiveStatus(live.ActiveToolStatus, IconCatalog.FormatElapsedSeconds(live.ElapsedMs));
             }
             else
             {
-                text = $"生成中 · 已输出 {live.TotalGeneratedChars} 字 · {IconCatalog.FormatElapsedSeconds(live.ElapsedMs)} · 按 Esc 转后台 / Enter 停止";
+                text = UiStrings.ChatStreamingStatus(live.TotalGeneratedChars, IconCatalog.FormatElapsedSeconds(live.ElapsedMs));
             }
 
             _streamingStatusMessage.Message = text;
@@ -711,12 +739,12 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         var bodySb = new StringBuilder();
         if (status == SessionRunStatus.Error && !string.IsNullOrWhiteSpace(session.LastError))
         {
-            bodySb.Append("> **[最近错误]** ").Append(session.LastError);
+            bodySb.Append(UiStrings.ChatRecentErrorPrefix).Append(session.LastError);
         }
         else if (stats.IsNearCapacity)
         {
             var pct = (int)Math.Round(stats.UsageRatio * 100);
-            bodySb.Append(CultureInfo.InvariantCulture, $"> **[上下文占用达 {pct}%]** 建议按 `Ctrl+Shift+U` 将历史压缩为摘要并开启新上下文，避免截断或超额消耗。");
+            bodySb.Append(UiStrings.ChatNearCapacityNotice(pct));
         }
         else if (!string.IsNullOrWhiteSpace(session.SystemPrompt))
         {
@@ -727,59 +755,59 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         }
         else
         {
-            bodySb.Append("按 `Enter` 极速追问，`Ctrl+E` 编辑上轮提问，`Ctrl+Shift+C` 复制完整回复，`Ctrl+Shift+B` 选择代码块。");
+            bodySb.Append(UiStrings.ChatDefaultShortcutsHint);
         }
 
         var pctText = stats.ModelContextWindowTokens > 0
             ? $" · {(int)Math.Round(stats.UsageRatio * 100)}%"
             : string.Empty;
         var ctxLabel = stats.RealLastInputTokens > 0
-            ? $"{stats.ActiveTurns}/{stats.MaxTurns} 轮 · {stats.RealLastInputTokens:N0} in / {stats.RealLastOutputTokens:N0} out{pctText}"
-            : $"{stats.ActiveTurns}/{stats.MaxTurns} 轮 · ~{stats.EstimatedTokens:N0} tokens{pctText}";
+            ? UiStrings.ChatContextRealLabel(stats.ActiveTurns, stats.MaxTurns, stats.RealLastInputTokens, stats.RealLastOutputTokens, pctText)
+            : UiStrings.ChatContextEstLabel(stats.ActiveTurns, stats.MaxTurns, stats.EstimatedTokens, pctText);
 
         var metadata = new List<IDetailsElement>
         {
             new DetailsElement
             {
-                Key = "状态与模型",
+                Key = UiStrings.CommonStatusAndModel,
                 Data = new DetailsTags { Tags = [.. tags] },
             },
             new DetailsElement
             {
-                Key = "上下文与用量",
+                Key = UiStrings.ChatDetailContextKey,
                 Data = new DetailsLink { Text = ctxLabel },
             },
             new DetailsElement
             {
-                Key = "历史轮次",
-                Data = new DetailsLink { Text = $"共 {session.TurnCount} 轮（{session.MessageCount} 条消息）" },
+                Key = UiStrings.ChatDetailHistoryKey,
+                Data = new DetailsLink { Text = UiStrings.ChatDetailHistoryValue(session.TurnCount, session.MessageCount) },
             },
         };
 
         var memoryStatusText = !global.EnableLongTermMemory
-            ? "全局已关闭"
+            ? UiStrings.ChatDetailMemoryGlobalOff
             : !session.UseMemory
-                ? "本会话已关闭"
+                ? UiStrings.ChatDetailMemorySessionOff
                 : stats.InjectedMemoryCount > 0
-                    ? $"已启用 · 已命中 {stats.InjectedMemoryCount} 条（{stats.InjectedMemoryChars} 字）"
-                    : $"已启用 · 待召回（共 {memoryCounts.Enabled} 条可用）";
+                    ? UiStrings.ChatDetailMemoryHit(stats.InjectedMemoryCount, stats.InjectedMemoryChars)
+                    : UiStrings.ChatDetailMemoryReady(memoryCounts.Enabled);
 
         metadata.Add(new DetailsElement
         {
-            Key = "长期记忆",
+            Key = UiStrings.ChatDetailMemoryKey,
             Data = new DetailsLink { Text = memoryStatusText },
         });
 
         var engineShort = WebSearchEngineMetadata.GetShortName(global.WebSearchEngine);
         var webSearchStatusText = !global.EnableWebSearchToolsInChat
-            ? "全局已关闭（/web 可单次触发）"
+            ? UiStrings.ChatDetailWebSearchGlobalOff
             : !session.UseWebSearch
-                ? "本会话已关闭（Ctrl+Shift+W 开启）"
-                : $"已启用 · {engineShort}";
+                ? UiStrings.ChatDetailWebSearchSessionOff
+                : UiStrings.ChatDetailWebSearchEnabled(engineShort);
 
         metadata.Add(new DetailsElement
         {
-            Key = "联网搜索",
+            Key = UiStrings.ChatDetailWebSearchKey,
             Data = new DetailsLink { Text = webSearchStatusText },
         });
 
@@ -787,8 +815,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         {
             metadata.Add(new DetailsElement
             {
-                Key = "提示词缓存命中",
-                Data = new DetailsLink { Text = $"{stats.CachedTokens:N0} tokens" },
+                Key = UiStrings.ChatDetailCacheHitKey,
+                Data = new DetailsLink { Text = string.Create(CultureInfo.InvariantCulture, $"{stats.CachedTokens:N0} tokens") },
             });
         }
 
@@ -796,15 +824,15 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         {
             metadata.Add(new DetailsElement
             {
-                Key = "思考链显示",
-                Data = new DetailsLink { Text = collapseReasoning ? "已折叠（Ctrl+Shift+T 展开）" : "已展开（Ctrl+Shift+T 收起）" },
+                Key = UiStrings.ChatDetailReasoningKey,
+                Data = new DetailsLink { Text = collapseReasoning ? UiStrings.ChatDetailReasoningCollapsed : UiStrings.ChatDetailReasoningExpanded },
             });
         }
 
         metadata.Add(new DetailsElement { Data = new DetailsSeparator() });
         metadata.Add(new DetailsElement
         {
-            Key = "最近更新",
+            Key = UiStrings.CommonLastUpdated,
             Data = new DetailsLink { Text = MarkdownConversationFormatter.FormatAbsoluteTime(session.UpdatedAtUtc) },
         });
 

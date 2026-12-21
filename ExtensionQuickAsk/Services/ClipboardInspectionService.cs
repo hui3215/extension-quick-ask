@@ -3,7 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Threading;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Localization;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics.Imaging;
@@ -55,62 +57,64 @@ internal sealed record ClipboardSnapshot(
         {
             var fileLabel = StorageFileNames.Count == 1
                 ? StorageFileNames[0]
-                : $"{StorageFileNames.Count} 个文件";
+                : UiStrings.ClipboardFilesCount(StorageFileNames.Count);
             if (HasImage && TextCharCount > 0)
             {
-                return $"{imageCount} 张图片 + {TextCharCount} 字文本（{fileLabel}）";
+                return UiStrings.ClipboardImagesAndTextWithFile(imageCount, TextCharCount, fileLabel);
             }
 
             if (HasImage)
             {
-                return imageCount > 1 ? $"{imageCount} 张剪贴板图片" : $"1 张剪贴板图片（{fileLabel}）";
+                return UiStrings.ClipboardImagesWithFile(imageCount, fileLabel);
             }
 
             if (TextCharCount > 0)
             {
-                return $"{TextCharCount} 字文件文本（{fileLabel}）";
+                return UiStrings.ClipboardFileText(TextCharCount, fileLabel);
             }
         }
 
         if (HasImage && TextCharCount > 0)
         {
-            return $"{imageCount} 张图片 + {TextCharCount} 字文本";
+            return UiStrings.ClipboardImagesAndText(imageCount, TextCharCount);
         }
 
         if (HasImage)
         {
-            return imageCount > 1 ? $"{imageCount} 张剪贴板图片" : "1 张剪贴板图片";
+            return UiStrings.ClipboardImagesOnly(imageCount);
         }
 
         if (TextCharCount > 0)
         {
-            return $"{TextCharCount} 字文本";
+            return UiStrings.ClipboardTextOnly(TextCharCount);
         }
 
-        return "当前剪贴板为空";
+        return UiStrings.ClipboardEmpty;
     }
 
     public string FormatPreviewMarkdown(int maxTextChars = 260)
     {
         if (!HasAny)
         {
-            return "*当前剪贴板为空。*";
+            return UiStrings.ClipboardEmptyMd;
         }
 
         var parts = string.Empty;
         if (HasImage)
         {
             var fileHint = StorageFileNames is { Count: > 0 }
-                ? $"（{string.Join("、", StorageFileNames)}）"
+                ? (AppLocalization.IsZh
+                    ? $"（{string.Join("、", StorageFileNames)}）"
+                    : $" ({string.Join(", ", StorageFileNames)})")
                 : string.Empty;
-            parts += $"> **剪贴板图片**{fileHint}：已就绪，提交时自动压缩并附带给视觉模型。\n\n";
+            parts += UiStrings.ClipboardImageReadyMd(fileHint);
         }
 
         if (!string.IsNullOrWhiteSpace(Text))
         {
             var trimmed = Text.Trim();
             var snippet = trimmed.Length <= maxTextChars ? trimmed : trimmed[..maxTextChars] + "…";
-            parts += $"**剪贴板文本**（{TextCharCount} 字符）：\n\n```\n{snippet}\n```";
+            parts += UiStrings.ClipboardTextPreviewMd(TextCharCount, snippet);
         }
 
         return parts.Trim();
@@ -391,7 +395,7 @@ internal static class ClipboardInspectionService
                 var content = textAtt.TextContent;
                 if (content.Length > remainingTextChars)
                 {
-                    content = content[..remainingTextChars] + "\n\n...（多个剪贴板文件总长度超限，已自动截断）";
+                    content = content[..remainingTextChars] + "\n\n" + UiStrings.ClipboardFilesTruncated;
                 }
 
                 textFilesBuilder ??= new StringBuilder(Math.Min(content.Length + 64, NativeFilePicker.MaxTextBytes));
@@ -400,7 +404,7 @@ internal static class ClipboardInspectionService
                     textFilesBuilder.AppendLine().AppendLine();
                 }
 
-                textFilesBuilder.Append("// 剪贴板文件：").AppendLine(fileName);
+                textFilesBuilder.AppendLine(UiStrings.ClipboardFileHeader(fileName));
                 textFilesBuilder.Append(content);
                 remainingTextChars = Math.Max(0, remainingTextChars - content.Length);
                 loadedTextFiles++;

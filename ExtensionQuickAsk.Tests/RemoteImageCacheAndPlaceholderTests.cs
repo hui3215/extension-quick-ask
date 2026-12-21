@@ -154,6 +154,7 @@ public sealed class RemoteImageCacheAndPlaceholderTests
     [Fact]
     public async Task RemoteImageCacheService_HandlesFailuresTiffHtmlAndSupportsRetryRecovery()
     {
+        using var langScope = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var tempDir = Path.Combine(Path.GetTempPath(), $"quickask_rem_err_{Guid.NewGuid():N}");
         var flakyAttempt = 0;
 
@@ -273,6 +274,7 @@ public sealed class RemoteImageCacheAndPlaceholderTests
     [Fact]
     public async Task MarkdownPipeline_ReservesPlaceholdersForBlockAndTableImages_UpgradesActionCardsAndKeepsExportClean()
     {
+        using var langScope = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var tempDir = Path.Combine(Path.GetTempPath(), $"quickask_md_ph_{Guid.NewGuid():N}");
         var releaseGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var downloadedCount = 0;
@@ -402,6 +404,7 @@ public sealed class RemoteImageCacheAndPlaceholderTests
     [Fact]
     public async Task RemoteImageCacheService_BlocksDirectPrivateUrlsDnsPrivateIpsAnd302LoopbackRedirects()
     {
+        using var langScope = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var tempDir = Path.Combine(Path.GetTempPath(), $"quickask_rem_ssrf_{Guid.NewGuid():N}");
         var requestedUris = new List<string>();
 
@@ -534,6 +537,7 @@ public sealed class RemoteImageCacheAndPlaceholderTests
     [Fact]
     public async Task RemoteImageCacheService_WhenRemoteLoadingDisabled_SkipsDownloadReturnsPlaceholderAndCanReEnable()
     {
+        using var langScope = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var tempDir = Path.Combine(Path.GetTempPath(), $"quickask_rem_priv_{Guid.NewGuid():N}");
         var requestCount = 0;
         var enabledBySetting = false;
@@ -613,6 +617,7 @@ public sealed class RemoteImageCacheAndPlaceholderTests
     [Fact]
     public void MarkdownImageProcessor_EnforcesPrivacyAndSsrfOnTinyImagesAndBadges_AndNeverLeaksRawUrlWhenPlaceholderMissing()
     {
+        using var langScope = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var tempDir = Path.Combine(Path.GetTempPath(), $"quickask_rem_tiny_{Guid.NewGuid():N}");
         var requestCount = 0;
         var enabledBySetting = false;

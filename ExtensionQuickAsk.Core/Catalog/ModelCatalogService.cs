@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Serialization;
 using ExtensionQuickAsk.Core.Services;
@@ -135,7 +136,7 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
         if (_disposed)
         {
             var snap = _state;
-            return new CatalogRefreshResult(false, false, false, snap.Document.CatalogVersion, snap.Source, "目录服务已释放");
+            return new CatalogRefreshResult(false, false, false, snap.Document.CatalogVersion, snap.Source, CoreStrings.CatalogServiceDisposed);
         }
 
         if (!force && !IsCacheExpired())
@@ -147,7 +148,7 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
                 NotModified: true,
                 CatalogVersion: snap.Document.CatalogVersion,
                 Source: snap.Source,
-                Message: $"模型目录已命中缓存（v{snap.Document.CatalogVersion}）");
+                Message: CoreStrings.CatalogCacheHit(snap.Document.CatalogVersion));
         }
 
         await _refreshLock.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -162,7 +163,7 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
                     NotModified: true,
                     CatalogVersion: snap.Document.CatalogVersion,
                     Source: snap.Source,
-                    Message: $"模型目录已命中缓存（v{snap.Document.CatalogVersion}）");
+                    Message: CoreStrings.CatalogCacheHit(snap.Document.CatalogVersion));
             }
 
             var currentMeta = _state.CacheMeta;
@@ -201,7 +202,7 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
                         NotModified: true,
                         CatalogVersion: _state.Document.CatalogVersion,
                         Source: _state.Source,
-                        Message: $"模型目录已是最新（v{_state.Document.CatalogVersion}）");
+                        Message: CoreStrings.CatalogUpToDate(_state.Document.CatalogVersion));
                 }
 
                 if (attempt.Outcome == FetchOutcome.Updated && attempt.Document is not null && attempt.RawYaml is not null)
@@ -233,7 +234,7 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
                         NotModified: false,
                         CatalogVersion: attempt.Document.CatalogVersion,
                         Source: source,
-                        Message: $"模型目录已更新至 v{attempt.Document.CatalogVersion}");
+                        Message: CoreStrings.CatalogUpdatedTo(attempt.Document.CatalogVersion));
                 }
 
                 lastError = attempt.Error;
@@ -248,7 +249,7 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
                 NotModified: false,
                 CatalogVersion: fallback.Document.CatalogVersion,
                 Source: fallback.Source,
-                Message: $"刷新失败，继续使用{ModelCatalogDisplayHelpers.GetLoadSourceLabel(fallback.Source)}（v{fallback.Document.CatalogVersion}）");
+                Message: CoreStrings.CatalogRefreshFailedFallback(fallback.Source, fallback.Document.CatalogVersion));
         }
         finally
         {
@@ -267,8 +268,8 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
         {
             list.Add(new CustomProviderPreset(
                 PresetId: e.PresetId,
-                DisplayName: e.DisplayName,
-                Subtitle: e.Subtitle,
+                DisplayName: CoreStrings.LocalizeCustomPresetDisplayName(e.PresetId, e.DisplayName),
+                Subtitle: CoreStrings.LocalizeCustomPresetSubtitle(e.PresetId, e.Subtitle),
                 Protocol: e.Protocol,
                 BaseUrl: e.DefaultBaseUrl,
                 DefaultModel: e.DefaultModel,
@@ -517,7 +518,7 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
             IsFromRemoteApi: isFromRemoteApi,
             IsRecommended: isRecommended,
             IsDeprecated: catalogEntry?.Deprecated == true,
-            DeprecatedNote: catalogEntry?.DeprecatedNote,
+            DeprecatedNote: CoreStrings.LocalizeDeprecatedNote(catalogEntry?.DeprecatedNote),
             ReleasedAt: catalogEntry?.ReleasedAt,
             HasAnyUserOverride: hasAnyOverride,
             CatalogVersion: catalog.CatalogVersion,

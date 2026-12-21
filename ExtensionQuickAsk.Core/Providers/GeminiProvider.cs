@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
@@ -154,10 +155,9 @@ public sealed class GeminiProvider : AiProviderBase
                         }
 
                         var detail = ExtractServerErrorMessage(errBody);
-                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
                         response.Dispose();
                         response = null;
-                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                        throw new AiProviderException(CoreStrings.ProviderHttpStatusError(400, config.DisplayName, request.Model, detail), 400);
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -310,8 +310,8 @@ public sealed class GeminiProvider : AiProviderBase
                 var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
                 var models = ParseGeminiModelList(body);
                 return models.Count > 0
-                    ? new ModelFetchResult(true, models, $"已自动获取 {models.Count} 个 Gemini 模型")
-                    : new ModelFetchResult(false, [], $"[{config.DisplayName}] 未返回可用模型列表。");
+                    ? new ModelFetchResult(true, models, CoreStrings.ProviderFetchedGeminiModels(models.Count))
+                    : new ModelFetchResult(false, [], CoreStrings.ProviderNoModelsReturned(config.DisplayName));
             }
             finally
             {
@@ -1051,7 +1051,7 @@ public sealed class GeminiProvider : AiProviderBase
             if (root.TryGetProperty("error", out var errObj) && errObj.ValueKind == JsonValueKind.Object)
             {
                 var detail = ExtractServerErrorMessage(json);
-                throw new AiProviderException($"[Gemini] 接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+                throw new AiProviderException(CoreStrings.GeminiApiError(detail));
             }
 
             if (root.TryGetProperty("usageMetadata", out var usageMeta) && usageMeta.ValueKind == JsonValueKind.Object)
@@ -1193,7 +1193,7 @@ public sealed class GeminiProvider : AiProviderBase
                 (root.TryGetProperty("error", out var errProp) && errProp.ValueKind != JsonValueKind.Null))
             {
                 var detail = ExtractServerErrorMessage(json);
-                throw new AiProviderException($"[Gemini] 接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+                throw new AiProviderException(CoreStrings.GeminiApiError(detail));
             }
 
             if (string.Equals(eventType, "step.start", StringComparison.OrdinalIgnoreCase) ||
@@ -1440,7 +1440,7 @@ public sealed class GeminiProvider : AiProviderBase
         if (root.TryGetProperty("error", out var errObj) && errObj.ValueKind != JsonValueKind.Null)
         {
             var detail = ExtractServerErrorMessage(root.GetRawText());
-            throw new AiProviderException($"[Gemini] 接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+            throw new AiProviderException(CoreStrings.GeminiApiError(detail));
         }
 
         if (includeUsage &&

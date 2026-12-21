@@ -211,6 +211,7 @@ public sealed class TokenUsageTests : IDisposable
     [Fact]
     public void MultiDimensionalAggregation_AndExportFormatting_WorkCorrectly()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var today = DateTimeOffset.Now;
         var todayDate = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var oldDate = today.AddDays(-15).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -391,6 +392,7 @@ public sealed class TokenUsageTests : IDisposable
     [Fact]
     public void DashboardQuery_ComputesPeriodOverPeriodDeltas_AndModelDailySeries()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var refToday = new DateOnly(2026, 12, 13);
 
         // Previous 7-day window (11-30 .. 12-06): total 200,000, input 160,000, cached 80,000 (50% cache hit)
@@ -438,6 +440,7 @@ public sealed class TokenUsageTests : IDisposable
     [Fact]
     public void DashboardSvgBuilder_CardBuilder_AndChineseFormatters_WorkAcrossAllModesAndThemes()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         Assert.Equal("148.4 亿", TokenUsageReportFormatter.FormatChineseTokens(14_840_000_000, spaceBeforeUnit: true));
         Assert.Equal("12.7万", TokenUsageReportFormatter.FormatChineseTokens(127_000));
         Assert.Equal("3,888", TokenUsageReportFormatter.FormatChineseTokens(3888));
@@ -534,6 +537,7 @@ public sealed class TokenUsageTests : IDisposable
     [Fact]
     public void DashboardCardBuilder_RendersEstimatedCost_ViaModelPricingCatalog_WhenEnabled()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var today = DateTimeOffset.Now;
         var todayDate = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var olderDate = today.AddDays(-20).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);

@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -188,15 +189,15 @@ public static partial class TodoQuickInputParser
         if (dueLocal < now && (dayDiff < 0 || hasExplicitTime))
         {
             return dayDiff < 0
-                ? $"逾期 {-dayDiff} 天"
-                : $"已逾期 {dueLocal.ToString("HH:mm", CultureInfo.InvariantCulture)}";
+                ? CoreStrings.TodoOverdueDays(-dayDiff)
+                : CoreStrings.TodoOverdueTime(dueLocal.ToString("HH:mm", CultureInfo.InvariantCulture));
         }
 
         return dayDiff switch
         {
-            0 => hasExplicitTime ? $"今天{timeSuffix}" : "今日到期",
-            1 => $"明天{timeSuffix}",
-            2 => $"后天{timeSuffix}",
+            0 => hasExplicitTime ? $"{CoreStrings.TodoDayToday}{timeSuffix}" : CoreStrings.TodoDueToday,
+            1 => $"{CoreStrings.TodoDayTomorrow}{timeSuffix}",
+            2 => $"{CoreStrings.TodoDayAfterTomorrow}{timeSuffix}",
             _ when dueLocal.Year == now.Year => $"{dueLocal.ToString("MM-dd", CultureInfo.InvariantCulture)}{timeSuffix}",
             _ => $"{dueLocal.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}{timeSuffix}",
         };
@@ -236,17 +237,17 @@ public static partial class TodoQuickInputParser
         if (lower is "今天" or "today")
         {
             targetDate = referenceNow.Date;
-            friendlyDay = "今天";
+            friendlyDay = CoreStrings.TodoDayToday;
         }
         else if (lower is "明天" or "tomorrow")
         {
             targetDate = referenceNow.Date.AddDays(1);
-            friendlyDay = "明天";
+            friendlyDay = CoreStrings.TodoDayTomorrow;
         }
         else if (lower == "后天")
         {
             targetDate = referenceNow.Date.AddDays(2);
-            friendlyDay = "后天";
+            friendlyDay = CoreStrings.TodoDayAfterTomorrow;
         }
         else if (DateTime.TryParseExact(lower, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var fullDate))
         {

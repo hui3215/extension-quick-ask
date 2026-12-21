@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -36,10 +37,10 @@ internal sealed partial class FollowUpFormPage : ContentPage
 
         var session = services.Repository.GetSession(sessionId);
         Id = editLastTurnMode ? $"quickask.editlast.form.{sessionId}" : $"quickask.followup.{sessionId}";
-        Name = editLastTurnMode ? "编辑上一条提问（多行）" : "多行 / 附件追问";
+        Name = editLastTurnMode ? UiStrings.FollowUpFormEditName : UiStrings.FollowUpFormName;
         Title = editLastTurnMode
-            ? $"编辑上轮提问 · {IconCatalog.FormatShortTitle(session?.Title, 16)}"
-            : $"多行追问 · {IconCatalog.FormatShortTitle(session?.Title, 18)}";
+            ? UiStrings.QuickFollowUpEditTitle(IconCatalog.FormatShortTitle(session?.Title, 16))
+            : UiStrings.FollowUpFormTitle(IconCatalog.FormatShortTitle(session?.Title, 18));
         Icon = editLastTurnMode ? IconCatalog.Edit : IconCatalog.AttachFile;
         AccentColor = session is not null
             ? IconCatalog.GetProviderAccentColor(session.ProviderId)
@@ -63,27 +64,27 @@ internal sealed partial class FollowUpFormPage : ContentPage
     {
         var list = new List<IContextItem>
         {
-            new CommandContextItem(new DynamicResultCommand("上传文件", IconCatalog.AttachFile, () => PickFiles(imagesOnly: false)))
+            new CommandContextItem(new DynamicResultCommand(UiStrings.CommonUploadFile, IconCatalog.AttachFile, () => PickFiles(imagesOnly: false)))
             {
-                Title = "上传文件",
-                Subtitle = "附加本地代码、文档、CSV 或图片（建议点卡片内按钮以自动保留未提交草稿）",
+                Title = UiStrings.CommonUploadFile,
+                Subtitle = UiStrings.CommonUploadFileSub,
                 RequestedShortcut = KeyboardShortcuts.AttachFile,
             },
-            new CommandContextItem(new DynamicResultCommand("选择图片", IconCatalog.AttachImage, () => PickFiles(imagesOnly: true)))
+            new CommandContextItem(new DynamicResultCommand(UiStrings.CommonPickImage, IconCatalog.AttachImage, () => PickFiles(imagesOnly: true)))
             {
-                Title = "选择图片",
-                Subtitle = "附加多模态图片输入（建议点卡片内按钮以自动保留未提交草稿）",
+                Title = UiStrings.CommonPickImage,
+                Subtitle = UiStrings.CommonPickImageSub,
                 RequestedShortcut = KeyboardShortcuts.AttachImage,
             },
             new CommandContextItem(new AnonymousCommand(ToggleMultiLine)
             {
-                Name = _multiLineMode ? "切换为单行输入" : "切换为多行输入",
+                Name = _multiLineMode ? UiStrings.CommonSwitchToSingleLine : UiStrings.CommonSwitchToMultiLine,
                 Icon = IconCatalog.Edit,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = _multiLineMode ? "切换为单行输入" : "切换为多行输入",
-                Subtitle = "点击卡片内「切换模式」按钮可同时保留未提交草稿",
+                Title = _multiLineMode ? UiStrings.CommonSwitchToSingleLine : UiStrings.CommonSwitchToMultiLine,
+                Subtitle = UiStrings.CommonSwitchModeCardHint,
                 RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
             },
         };
@@ -92,13 +93,13 @@ internal sealed partial class FollowUpFormPage : ContentPage
         {
             list.Add(new CommandContextItem(new AnonymousCommand(ClearAttachments)
             {
-                Name = "清空附件",
+                Name = UiStrings.CommonClearAttachments,
                 Icon = IconCatalog.Delete,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = $"清空已选附件 ({_attachments.Count})",
-                Subtitle = "点击卡片内「清空附件」按钮可同时保留未提交草稿",
+                Title = UiStrings.CommonClearAttachmentsCount(_attachments.Count),
+                Subtitle = UiStrings.CommonClearAttachmentsCardHint,
                 IsCritical = true,
             });
         }
@@ -138,8 +139,8 @@ internal sealed partial class FollowUpFormPage : ContentPage
             if (!string.IsNullOrWhiteSpace(clip.Text))
             {
                 finalPrompt = string.IsNullOrWhiteSpace(finalPrompt)
-                    ? $"请分析以下剪贴板内容：\n\n```\n{clip.Text}\n```"
-                    : $"{finalPrompt}\n\n---\n剪贴板文本：\n```\n{clip.Text}\n```";
+                    ? UiStrings.PromptAnalyzeClipboard(clip.Text)
+                    : UiStrings.PromptAppendClipboard(finalPrompt, clip.Text);
             }
         }
 
@@ -147,7 +148,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
         {
             return CommandResult.ShowToast(new ToastArgs
             {
-                Message = "请输入追问内容、添加附件或勾选剪贴板后再发送",
+                Message = UiStrings.FollowUpFormEmptyToast,
                 Result = CommandResult.KeepOpen(),
             });
         }
@@ -195,17 +196,20 @@ internal sealed partial class FollowUpFormPage : ContentPage
     {
         if (result.Attachments.Count > 0 && result.Errors.Count == 0)
         {
-            return $"已添加 {result.Attachments.Count} 个{(imagesOnly ? "图片" : "附件")}：{string.Join("、", result.Attachments.Select(p => p.FileName))}";
+            return UiStrings.CommonAttachmentsAdded(
+                result.Attachments.Count,
+                imagesOnly,
+                string.Join(UiStrings.CommonListSeparator, result.Attachments.Select(p => p.FileName)));
         }
 
         if (result.Attachments.Count > 0)
         {
-            return $"已添加 {result.Attachments.Count} 个附件，跳过 {result.Errors.Count} 个：{result.Errors[0]}";
+            return UiStrings.CommonAttachmentsAddedPartial(result.Attachments.Count, result.Errors.Count, result.Errors[0]);
         }
 
         return result.Errors.Count == 1
             ? result.Errors[0]
-            : $"已跳过 {result.Errors.Count} 个受限文件：{result.Errors[0]}";
+            : UiStrings.CommonAttachmentsSkippedMany(result.Errors.Count, result.Errors[0]);
     }
 
     private void ClearAttachments()
@@ -221,7 +225,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
         ClearAttachments();
         return CommandResult.ShowToast(new ToastArgs
         {
-            Message = "已清空已选附件（追问草稿已保留）",
+            Message = UiStrings.FollowUpFormClearedToast,
             Result = CommandResult.KeepOpen(),
         });
     }
@@ -269,10 +273,10 @@ internal sealed partial class FollowUpFormPage : ContentPage
             _onAction = onAction;
             var clip = ClipboardInspectionService.InspectCachedMetadata();
             var placeholder = multiLineMode
-                ? "输入多行追问或粘贴代码片段…"
-                : "输入追问内容…";
-            var primaryTitle = editLastTurnMode ? "保存并重新生成" : "发送追问";
-            var toggleModeTitle = multiLineMode ? "切换单行模式" : "切换多行模式";
+                ? UiStrings.FollowUpFormPlaceholderMulti
+                : UiStrings.FollowUpFormPlaceholderSingle;
+            var primaryTitle = editLastTurnMode ? UiStrings.FollowUpFormSubmitEdit : UiStrings.QuickFollowUpVerbSend;
+            var toggleModeTitle = multiLineMode ? UiStrings.CommonCardSwitchSingle : UiStrings.CommonCardSwitchMulti;
 
             var attachFacts = string.Empty;
             if (attachments.Count > 0)
@@ -280,7 +284,8 @@ internal sealed partial class FollowUpFormPage : ContentPage
                 var lines = attachments.Select(a =>
                 {
                     var kb = Math.Max(1, (int)Math.Ceiling(a.SizeBytes / 1024.0));
-                    return $$"""{ "title": "{{(a.IsImage ? "图片" : "文件")}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString($"{a.FileName} ({kb} KB)")}}" }""";
+                    var kind = a.IsImage ? UiStrings.CommonImage : UiStrings.CommonFile;
+                    return $$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(kind)}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString($"{a.FileName} ({kb} KB)")}}" }""";
                 });
                 attachFacts = $$"""
                     ,
@@ -302,17 +307,17 @@ internal sealed partial class FollowUpFormPage : ContentPage
                     "data": { "action": "submit" }
                 }
                 """,
-                """
+                $$"""
                 {
                     "type": "Action.Submit",
-                    "title": "添加图片",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.CommonCardAddImage)}}",
                     "data": { "action": "pickImages" }
                 }
                 """,
-                """
+                $$"""
                 {
                     "type": "Action.Submit",
-                    "title": "添加文件",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.CommonCardAddFile)}}",
                     "data": { "action": "pickFiles" }
                 }
                 """,
@@ -327,10 +332,10 @@ internal sealed partial class FollowUpFormPage : ContentPage
 
             if (attachments.Count > 0)
             {
-                actions.Add("""
+                actions.Add($$"""
                     {
                         "type": "Action.Submit",
-                        "title": "清空附件",
+                        "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.CommonClearAttachments)}}",
                         "style": "destructive",
                         "data": { "action": "clearAttachments" }
                     }
@@ -346,7 +351,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
                         {
                             "type": "Input.Text",
                             "id": "prompt",
-                            "label": "追问内容",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.FollowUpFormLabel)}}",
                             "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(placeholder)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(draftPrompt)}}",
                             "isMultiline": {{(multiLineMode ? "true" : "false")}}
@@ -354,7 +359,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
                         {
                             "type": "Input.Toggle",
                             "id": "attachClipboard",
-                            "title": "{{AdaptiveCardHelpers.EscapeJsonString($"附带剪贴板（{clip.FormatSummary()}）")}}",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.CommonAttachClipboardToggle(clip.FormatSummary()))}}",
                             "valueOn": "true",
                             "valueOff": "false",
                             "value": "{{(attachClipboardDefault ? "true" : "false")}}",

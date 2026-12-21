@@ -20,5 +20,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\ExtensionQuickAsk.Core\ExtensionQuickAsk.Core.csproj" />
+    <Using Include="ExtensionQuickAsk.Core.Localization" />
   </ItemGroup>
 </Project>

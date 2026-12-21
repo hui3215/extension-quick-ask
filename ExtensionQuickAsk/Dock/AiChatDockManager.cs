@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Pages;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -24,7 +26,7 @@ internal sealed partial class AiChatDockManager : IDisposable
     private readonly TodoListPage _todoListPage;
     private readonly ListItem _primaryStatusItem;
     private readonly ListItem _quickAskIconButton;
-    private readonly WrappedDockItem _dockBand;
+    private readonly LocalizedDockBand _dockBand;
     private readonly Lock _updateLock = new();
     private bool _disposed;
 
@@ -51,27 +53,28 @@ internal sealed partial class AiChatDockManager : IDisposable
 
         _primaryStatusItem = new ListItem(_quickAskLauncherPage)
         {
-            Title = "AI 对话",
-            Subtitle = "快速提问",
+            Title = UiStrings.DockIdleTitle,
+            Subtitle = UiStrings.DockQuickAskInitialSub,
             Icon = IconCatalog.AppBrand,
         };
 
         _quickAskIconButton = new ListItem(_quickAskLauncherPage)
         {
             Title = string.Empty,
-            Subtitle = "发起新的快速提问",
+            Subtitle = UiStrings.DockQuickAskButtonTooltip,
             Icon = IconCatalog.QuickAsk,
         };
 
-        _dockBand = new WrappedDockItem(
+        _dockBand = new LocalizedDockBand(
             [_primaryStatusItem, _quickAskIconButton],
             DockBandId,
-            "AI 对话状态栏")
+            UiStrings.DockBandTitle)
         {
             Icon = IconCatalog.AppBrand,
         };
 
         _services.TaskManager.DockStateChanged += RefreshDockState;
+        AppLocalization.LanguageChanged += OnLanguageChanged;
         RefreshDockState();
     }
 
@@ -92,8 +95,8 @@ internal sealed partial class AiChatDockManager : IDisposable
             if (summary.IsAllIdle)
             {
                 _primaryStatusItem.Icon = IconCatalog.AppBrand;
-                _primaryStatusItem.Title = "AI 对话";
-                _primaryStatusItem.Subtitle = "空闲 · 快速提问";
+                _primaryStatusItem.Title = UiStrings.DockIdleTitle;
+                _primaryStatusItem.Subtitle = UiStrings.DockIdleSubtitle;
                 _primaryStatusItem.Command = _quickAskLauncherPage;
             }
             else if (multiTasks)
@@ -101,17 +104,17 @@ internal sealed partial class AiChatDockManager : IDisposable
                 var parts = new List<string>(3);
                 if (summary.StreamingCount > 0)
                 {
-                    parts.Add($"{summary.StreamingCount} 生成中");
+                    parts.Add(UiStrings.DockMultiStreaming(summary.StreamingCount));
                 }
 
                 if (summary.UnreadCount > 0)
                 {
-                    parts.Add($"{summary.UnreadCount} 未读");
+                    parts.Add(UiStrings.DockMultiUnread(summary.UnreadCount));
                 }
 
                 if (summary.ErrorCount > 0)
                 {
-                    parts.Add($"{summary.ErrorCount} 异常");
+                    parts.Add(UiStrings.DockMultiError(summary.ErrorCount));
                 }
 
                 _primaryStatusItem.Icon = summary.StreamingCount > 0
@@ -120,7 +123,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                         ? IconCatalog.StatusError
                         : IconCatalog.StatusUnread;
                 _primaryStatusItem.Title = string.Join(" · ", parts);
-                _primaryStatusItem.Subtitle = "查看后台活动会话";
+                _primaryStatusItem.Subtitle = UiStrings.TopViewActiveTasksTitle;
                 _primaryStatusItem.Command = _activeTasksPage;
             }
             else if (summary.StreamingCount == 1 && summary.PrimaryFocusSession is not null)
@@ -128,34 +131,34 @@ internal sealed partial class AiChatDockManager : IDisposable
                 var focus = summary.PrimaryFocusSession;
                 var snap = summary.PrimaryFocusSnapshot;
                 _primaryStatusItem.Icon = IconCatalog.StatusStreaming;
-                _primaryStatusItem.Title = $"生成中 · {IconCatalog.FormatShortTitle(focus.Title, 10)}";
+                _primaryStatusItem.Title = UiStrings.DockStreamingTitle(IconCatalog.FormatShortTitle(focus.Title, 10));
                 _primaryStatusItem.Subtitle = snap is not null
-                    ? $"已输出 {snap.TotalGeneratedChars} 字 · {IconCatalog.FormatElapsedSeconds(snap.ElapsedMs)}"
-                    : "正在连接模型…";
+                    ? UiStrings.DockStreamingProgress(snap.TotalGeneratedChars, IconCatalog.FormatElapsedSeconds(snap.ElapsedMs))
+                    : UiStrings.DockConnecting;
                 _primaryStatusItem.Command = _services.PageRegistry.GetOrCreate(focus.Id);
             }
             else if (summary.UnreadCount == 1 && summary.PrimaryFocusSession is not null)
             {
                 var focus = summary.PrimaryFocusSession;
                 _primaryStatusItem.Icon = IconCatalog.StatusUnread;
-                _primaryStatusItem.Title = $"新回复 · {IconCatalog.FormatShortTitle(focus.Title, 10)}";
-                _primaryStatusItem.Subtitle = "后台回复已完成 · 打开查看";
+                _primaryStatusItem.Title = UiStrings.DockUnreadTitle(IconCatalog.FormatShortTitle(focus.Title, 10));
+                _primaryStatusItem.Subtitle = UiStrings.DockUnreadSubtitle;
                 _primaryStatusItem.Command = _services.PageRegistry.GetOrCreate(focus.Id);
             }
             else if (summary.ErrorCount == 1 && summary.PrimaryFocusSession is not null)
             {
                 var focus = summary.PrimaryFocusSession;
                 _primaryStatusItem.Icon = IconCatalog.StatusError;
-                _primaryStatusItem.Title = "AI 异常";
-                _primaryStatusItem.Subtitle = $"{IconCatalog.FormatShortTitle(focus.Title, 12)} · 查看错误并重试";
+                _primaryStatusItem.Title = UiStrings.DockErrorTitle;
+                _primaryStatusItem.Subtitle = UiStrings.DockErrorSubtitle(IconCatalog.FormatShortTitle(focus.Title, 12));
                 _primaryStatusItem.Command = _services.PageRegistry.GetOrCreate(focus.Id);
             }
             else if (summary.PausedCount > 0 && summary.PrimaryFocusSession is not null)
             {
                 var focus = summary.PrimaryFocusSession;
                 _primaryStatusItem.Icon = IconCatalog.StatusPaused;
-                _primaryStatusItem.Title = $"已暂停 ({summary.PausedCount})";
-                _primaryStatusItem.Subtitle = $"{IconCatalog.FormatShortTitle(focus.Title, 12)} · 继续生成";
+                _primaryStatusItem.Title = UiStrings.DockPausedTitle(summary.PausedCount);
+                _primaryStatusItem.Subtitle = UiStrings.DockPausedSubtitle(IconCatalog.FormatShortTitle(focus.Title, 12));
                 _primaryStatusItem.Command = summary.PausedCount == 1
                     ? _services.PageRegistry.GetOrCreate(focus.Id)
                     : _activeTasksPage;
@@ -176,7 +179,24 @@ internal sealed partial class AiChatDockManager : IDisposable
 
             _disposed = true;
             _services.TaskManager.DockStateChanged -= RefreshDockState;
+            AppLocalization.LanguageChanged -= OnLanguageChanged;
         }
+    }
+
+    private void OnLanguageChanged(AppLanguage _)
+    {
+        lock (_updateLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _quickAskIconButton.Subtitle = UiStrings.DockQuickAskButtonTooltip;
+            _dockBand.NotifyTitleChanged();
+        }
+
+        RefreshDockState();
     }
 
     private IContextItem[] BuildDockContextMenu(DockStatusSummary summary)
@@ -185,12 +205,12 @@ internal sealed partial class AiChatDockManager : IDisposable
         {
             new CommandContextItem(_quickAskLauncherPage)
             {
-                Title = "新建快速提问",
+                Title = UiStrings.DockMenuNewQuickAsk,
                 Icon = IconCatalog.QuickAsk,
             },
             new CommandContextItem(_quickAskFormPage)
             {
-                Title = "多行与附件提问",
+                Title = UiStrings.LegacyPinnedMultilineTitle,
                 Icon = IconCatalog.AttachFile,
             },
         };
@@ -201,32 +221,32 @@ internal sealed partial class AiChatDockManager : IDisposable
             var focusTitle = summary.PrimaryFocusSession.Title;
             items.Add(new CommandContextItem(new AnonymousCommand(() => _services.TaskManager.StopSession(focusId))
             {
-                Name = "停止当前生成",
+                Name = UiStrings.DockMenuStopCurrent,
                 Icon = IconCatalog.Stop,
                 Result = CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已停止「{focusTitle}」的生成并保留片段",
+                    Message = UiStrings.DockMenuStoppedToast(focusTitle),
                     Result = CommandResult.KeepOpen(),
                 }),
             })
             {
-                Title = "停止当前生成",
+                Title = UiStrings.DockMenuStopCurrent,
             });
         }
         else if (summary.StreamingCount > 1)
         {
             items.Add(new CommandContextItem(new AnonymousCommand(() => _services.TaskManager.StopAllTasks())
             {
-                Name = "停止全部后台生成",
+                Name = UiStrings.DockMenuStopAll,
                 Icon = IconCatalog.Stop,
                 Result = CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = "已停止全部后台生成任务并保留片段",
+                    Message = UiStrings.DockMenuStoppedAllToast,
                     Result = CommandResult.KeepOpen(),
                 }),
             })
             {
-                Title = $"停止全部后台生成 ({summary.StreamingCount})",
+                Title = UiStrings.DockMenuStopAllWithCount(summary.StreamingCount),
             });
         }
 
@@ -234,41 +254,53 @@ internal sealed partial class AiChatDockManager : IDisposable
         {
             items.Add(new CommandContextItem(_activeTasksPage)
             {
-                Title = "查看后台活动会话",
+                Title = UiStrings.TopViewActiveTasksTitle,
                 Icon = IconCatalog.ActiveTasks,
             });
         }
 
         items.Add(new CommandContextItem(_sessionsListPage)
         {
-            Title = "查看全部历史会话",
+            Title = UiStrings.DockMenuViewAllSessions,
             Icon = IconCatalog.Sessions,
         });
 
         items.Add(new CommandContextItem(_todoListPage)
         {
-            Title = "AI 待办清单 · Todo",
+            Title = UiStrings.TopTodosTitle,
             Icon = IconCatalog.TodoList,
         });
 
         items.Add(new CommandContextItem(_memoriesListPage)
         {
-            Title = "AI 长期记忆库 · Memory",
+            Title = UiStrings.TopMemoriesTitle,
             Icon = IconCatalog.Memory,
         });
 
         items.Add(new CommandContextItem(_tokenUsageStatsPage)
         {
-            Title = "AI Token 用量统计",
+            Title = UiStrings.TopTokenUsageTitle,
             Icon = IconCatalog.TokenStats,
         });
 
         items.Add(new CommandContextItem(_providerConfigPage)
         {
-            Title = "模型与 API 配置",
+            Title = UiStrings.TopProviderConfigShort,
             Icon = IconCatalog.ProviderConfig,
         });
 
         return [.. items];
+    }
+
+    private sealed partial class LocalizedDockBand : WrappedDockItem
+    {
+        public LocalizedDockBand(IListItem[] items, string id, string title)
+            : base(items, id, title)
+        {
+        }
+
+        public override string Title => UiStrings.DockBandTitle;
+
+        public void NotifyTitleChanged() => OnPropertyChanged(nameof(Title));
     }
 }

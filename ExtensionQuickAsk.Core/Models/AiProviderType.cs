@@ -1,4 +1,5 @@
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Models;
 
@@ -49,16 +50,9 @@ public static class AiProviderMetadata
     };
 
     public static string GetDefaultDisplayName(AiProviderType provider) =>
-        ModelCatalogService.Default.GetBuiltInProvider(provider.ToProviderId())?.DisplayName
-        ?? provider switch
-        {
-            AiProviderType.OpenAI => "OpenAI / 兼容接口",
-            AiProviderType.Anthropic => "Anthropic (Claude)",
-            AiProviderType.DeepSeek => "DeepSeek",
-            AiProviderType.Gemini => "Google Gemini",
-            AiProviderType.Zhipu => "智谱 GLM (ZhipuAI)",
-            _ => "OpenAI / 兼容接口",
-        };
+        CoreStrings.ResolveLocalizedProviderDisplayName(
+            provider.ToProviderId(),
+            ModelCatalogService.Default.GetBuiltInProvider(provider.ToProviderId())?.DisplayName);
 
     public static string GetShortTagName(string? providerId)
     {
@@ -151,7 +145,7 @@ public static class AiProviderMetadata
         return new ProviderConfig
         {
             ProviderId = providerId,
-            DisplayName = entry?.DisplayName ?? GetDefaultDisplayName(provider),
+            DisplayName = CoreStrings.ResolveLocalizedProviderDisplayName(providerId, entry?.DisplayName),
             Enabled = true,
             Protocol = entry?.Protocol ?? provider switch
             {

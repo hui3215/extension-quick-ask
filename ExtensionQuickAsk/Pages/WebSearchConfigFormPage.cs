@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -28,8 +29,8 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
         var isDefault = IsCurrentlyDefault();
 
         Id = $"quickask.websearch.config.{_engineId}";
-        Name = $"配置 {desc.ShortName}";
-        Title = $"搜索引擎配置 · {desc.ShortName}";
+        Name = UiStrings.ToolFormName(desc.ShortName);
+        Title = UiStrings.WebSearchFormTitle(desc.ShortName);
         Icon = IconCatalog.GetWebSearchEngineIcon(_engineId);
         AccentColor = IconCatalog.WebSearchAccent;
 
@@ -67,21 +68,21 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
         bool isDefault,
         string? feedback)
     {
-        var defaultBadge = isDefault ? "（**当前默认引擎**）" : string.Empty;
+        var defaultBadge = isDefault ? UiStrings.WebSearchFormDefaultBadge : string.Empty;
         var keyInfo = desc.IsFreeZeroKey
-            ? "免 Key（无需配置密钥，开箱即用）"
+            ? UiStrings.WebSearchFormKeyZeroKey
             : cfg.HasApiKey
-                ? $"已通过 Windows DPAPI 安全加密保存（`{cfg.ApiKeyHint ?? "••••"}`）"
+                ? UiStrings.ProvFormKeySavedDpapi(cfg.ApiKeyHint ?? "••••")
                 : desc.RequiresApiKey
-                    ? "尚未保存 API Key"
-                    : "未配置（该引擎密钥为可选项）";
+                    ? UiStrings.WebSearchFormKeyNotSaved
+                    : UiStrings.WebSearchFormKeyOptionalUnset;
 
         var endpoint = !string.IsNullOrWhiteSpace(cfg.BaseUrl) ? cfg.BaseUrl : desc.DefaultBaseUrl;
         var endpointLine = string.IsNullOrWhiteSpace(endpoint)
             ? string.Empty
-            : $"\n- **请求端点**：`{endpoint}`";
+            : UiStrings.WebSearchFormEndpointLine(endpoint);
 
-        var text = $"### {desc.DisplayName} {defaultBadge}\n\n{desc.Description}\n\n- **密钥状态**：{keyInfo}{endpointLine}";
+        var text = UiStrings.WebSearchFormStatusMd(desc.DisplayName, defaultBadge, desc.Description, keyInfo, endpointLine);
         if (!string.IsNullOrWhiteSpace(feedback))
         {
             text += $"\n\n{feedback}";
@@ -119,11 +120,11 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
             if (showApiKeyField)
             {
                 var keyLabel = descriptor.RequiresApiKey
-                    ? "API Key（DPAPI 加密保存，绝不明文回显）"
-                    : "可选 Bearer Token / API Key（如实例开启鉴权时填写，DPAPI 加密保存）";
+                    ? UiStrings.ProvFormApiKeyLabel
+                    : UiStrings.WebSearchFormKeyOptionalLabel;
                 var keyPlaceholder = initialConfig.HasApiKey
-                    ? $"已加密保存 ({initialConfig.ApiKeyHint ?? "••••"})，留空保持不变；输入新密钥将覆盖"
-                    : (descriptor.RequiresApiKey ? $"请输入 {descriptor.ShortName} API Key" : "如实例无需鉴权请留空");
+                    ? UiStrings.ProvFormKeyPlaceholderSaved(initialConfig.ApiKeyHint ?? "••••")
+                    : (descriptor.RequiresApiKey ? UiStrings.WebSearchFormKeyEnterPlaceholder(descriptor.ShortName) : UiStrings.WebSearchFormKeyOptionalPlaceholder);
 
                 bodyParts.Add($$"""
                         {
@@ -142,12 +143,12 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
                     ? initialConfig.BaseUrl
                     : descriptor.DefaultBaseUrl;
                 var urlLabel = descriptor.RequiresBaseUrl
-                    ? "SearXNG 实例地址（必填，例如 http://127.0.0.1:8080）"
-                    : "端点地址（可选自定义代理/镜像地址，留空恢复官方默认）";
+                    ? UiStrings.WebSearchFormSearxngUrlLabel
+                    : UiStrings.WebSearchFormCustomUrlLabel;
                 var requiredJson = descriptor.RequiresBaseUrl
-                    ? """
+                    ? $$"""
                             "isRequired": true,
-                            "errorMessage": "实例地址不能为空",
+                            "errorMessage": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.WebSearchFormUrlRequired)}}",
                       """
                     : string.Empty;
 
@@ -165,10 +166,10 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
 
             if (bodyParts.Count == 0)
             {
-                bodyParts.Add("""
+                bodyParts.Add($$"""
                         {
                             "type": "TextBlock",
-                            "text": "自动模式无需额外配置：默认优先查询 Bing RSS，若网络异常或无命中自动回退至 DuckDuckGo HTML，并自动遵守全局 HTTP 代理设置。",
+                            "text": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.WebSearchFormAutoExplain)}}",
                             "wrap": true
                         }
                     """);
@@ -177,48 +178,48 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
             var actions = new System.Collections.Generic.List<string>();
             if (showApiKeyField || showBaseUrlField)
             {
-                actions.Add("""
+                actions.Add($$"""
                         {
                             "type": "Action.Submit",
-                            "title": "保存配置",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormSaveButton)}}",
                             "style": "positive",
                             "data": { "action": "save" }
                         }
                     """);
-                actions.Add("""
+                actions.Add($$"""
                         {
                             "type": "Action.Submit",
-                            "title": "保存并设为默认引擎",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.WebSearchFormSaveAndDefaultBtn)}}",
                             "data": { "action": "saveAndDefault" }
                         }
                     """);
             }
             else
             {
-                actions.Add("""
+                actions.Add($$"""
                         {
                             "type": "Action.Submit",
-                            "title": "设为默认搜索引擎",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.WebSearchSetDefaultCmd)}}",
                             "style": "positive",
                             "data": { "action": "setDefault" }
                         }
                     """);
             }
 
-            actions.Add("""
+            actions.Add($$"""
                     {
                         "type": "Action.Submit",
-                        "title": "测试搜索连通性",
+                        "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.WebSearchTestCmd)}}",
                         "data": { "action": "test" }
                     }
                 """);
 
             if (showApiKeyField && initialConfig.HasApiKey)
             {
-                actions.Add("""
+                actions.Add($$"""
                         {
                             "type": "Action.Submit",
-                            "title": "清除已保存密钥",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormClearKeyTitle)}}",
                             "style": "destructive",
                             "data": { "action": "clearKey" }
                         }
@@ -268,10 +269,10 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
                 existing.EncryptedApiKey = null;
                 existing.ApiKeyHint = null;
                 _services.Repository.SaveWebSearchEngineConfig(existing);
-                _onRebuildForm("> [已清除] 本地加密保存的搜索 API Key 已移除。");
+                _onRebuildForm(UiStrings.WebSearchFormClearedKeyBanner);
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已清除 {_descriptor.ShortName} 的 API Key",
+                    Message = UiStrings.ProvFormClearedKeyToast(_descriptor.ShortName),
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -279,10 +280,10 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
             if (string.Equals(action, "setDefault", StringComparison.OrdinalIgnoreCase))
             {
                 _services.SettingsManager.SetWebSearchEngine(_descriptor.EngineId);
-                _onRebuildForm($"> [已设为默认] 联网搜索现在默认使用 **{_descriptor.ShortName}**。");
+                _onRebuildForm(UiStrings.WebSearchFormSetDefaultBanner(_descriptor.ShortName));
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已将「{_descriptor.ShortName}」设为默认搜索引擎",
+                    Message = UiStrings.WebSearchSetDefaultToast(_descriptor.ShortName),
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -319,14 +320,14 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
                 }
 
                 var msg = alsoDefault
-                    ? $"> [已保存并设为默认] **{_descriptor.ShortName}** 配置已安全保存并设为当前默认搜索引擎。"
-                    : $"> [已保存] **{_descriptor.ShortName}** 配置已安全保存（API Key 已通过 DPAPI 加密持久化）。";
+                    ? UiStrings.WebSearchFormSavedAndDefaultBanner(_descriptor.ShortName)
+                    : UiStrings.WebSearchFormSavedBanner(_descriptor.ShortName);
                 _onRebuildForm(msg);
                 return CommandResult.ShowToast(new ToastArgs
                 {
                     Message = alsoDefault
-                        ? $"{_descriptor.ShortName} 已保存并设为默认搜索引擎"
-                        : $"{_descriptor.ShortName} 配置已保存",
+                        ? UiStrings.WebSearchFormSavedAndDefaultToast(_descriptor.ShortName)
+                        : UiStrings.ProvFormSavedToast(_descriptor.ShortName),
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -339,7 +340,7 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
                         ? _services.SecretProtector.Unprotect(existing.EncryptedApiKey)
                         : string.Empty);
 
-                _onStatusUpdated($"> 正在测试 **{_descriptor.ShortName}** 联网搜索连通性，请稍候…", true);
+                _onStatusUpdated(UiStrings.WebSearchFormTestingBanner(_descriptor.ShortName), true);
                 _ = Task.Run(async () =>
                 {
                     try
@@ -353,13 +354,13 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
                             cts.Token).ConfigureAwait(false);
 
                         var feedback = result.Success
-                            ? $"> **[搜索测试通过]** {result.Message}"
-                            : $"> **[搜索测试失败]** {result.Message}";
+                            ? UiStrings.WebSearchFormTestPassedBanner(result.Message)
+                            : UiStrings.WebSearchFormTestFailedBanner(result.Message);
                         _onStatusUpdated($"### {_descriptor.DisplayName}\n\n{feedback}", false);
                     }
                     catch (Exception ex)
                     {
-                        _onStatusUpdated($"### {_descriptor.DisplayName}\n\n> **[搜索测试异常]** {ex.Message}", false);
+                        _onStatusUpdated($"### {_descriptor.DisplayName}\n\n{UiStrings.WebSearchFormTestExceptionBanner(ex.Message)}", false);
                     }
                 });
 

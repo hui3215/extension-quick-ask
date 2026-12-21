@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -26,9 +27,7 @@ public static class CodeBlockCardBuilder
         var tokens = highlighted.Tokens;
         var langLabel = highlighted.LanguageLabel;
         var effectiveLines = lineCount > 0 ? lineCount : (string.IsNullOrEmpty(code) ? 0 : code.Count(static c => c == '\n') + 1);
-        var headerText = highlighted.IsAutoDetected
-            ? string.Create(CultureInfo.InvariantCulture, $"{langLabel} (自动) · {effectiveLines} 行")
-            : string.Create(CultureInfo.InvariantCulture, $"{langLabel} · {effectiveLines} 行");
+        var headerText = CoreStrings.CodeBlockHeader(langLabel, highlighted.IsAutoDetected, effectiveLines);
 
         var templateBuffer = new ArrayBufferWriter<byte>(Math.Max(512, tokens.Count * 96));
         var dataBuffer = new ArrayBufferWriter<byte>(Math.Max(256, code.Length + (tokens.Count * 16)));
@@ -81,7 +80,7 @@ public static class CodeBlockCardBuilder
             tw.WriteStartArray("actions");
             tw.WriteStartObject();
             tw.WriteString("type", "Action.Submit");
-            tw.WriteString("title", "复制");
+            tw.WriteString("title", CoreStrings.CodeBlockCopyButton);
             tw.WriteStartObject("data");
             tw.WriteString("action", "copy");
             tw.WriteEndObject();

@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -78,26 +79,26 @@ public static class ImageActionCardBuilder
 
             if (image.LoadState == RemoteImageLoadState.Failed)
             {
-                WriteActionButton(tw, "重试加载", "retry");
-                WriteActionButton(tw, "浏览器打开", "openUrl");
-                WriteActionButton(tw, "复制链接", "copyUrl");
+                WriteActionButton(tw, CoreStrings.ImageActionRetry, "retry");
+                WriteActionButton(tw, CoreStrings.ImageActionOpenInBrowser, "openUrl");
+                WriteActionButton(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
             }
             else if (isLocalBacked && !string.IsNullOrWhiteSpace(image.CleanRemoteUrl))
             {
-                WriteActionButton(tw, "打开原图", "open");
-                WriteActionButton(tw, "复制图片", "copyImage");
-                WriteActionButton(tw, "复制链接", "copyUrl");
+                WriteActionButton(tw, CoreStrings.ImageActionOpenFile, "open");
+                WriteActionButton(tw, CoreStrings.ImageActionCopyImage, "copyImage");
+                WriteActionButton(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
             }
             else if (isLocalBacked)
             {
-                WriteActionButton(tw, "打开原图", "open");
-                WriteActionButton(tw, "复制图片", "copyImage");
-                WriteActionButton(tw, "定位目录", "reveal");
+                WriteActionButton(tw, CoreStrings.ImageActionOpenFile, "open");
+                WriteActionButton(tw, CoreStrings.ImageActionCopyImage, "copyImage");
+                WriteActionButton(tw, CoreStrings.ImageActionRevealFolder, "reveal");
             }
             else
             {
-                WriteActionButton(tw, "浏览器打开", "openUrl");
-                WriteActionButton(tw, "复制链接", "copyUrl");
+                WriteActionButton(tw, CoreStrings.ImageActionOpenInBrowser, "openUrl");
+                WriteActionButton(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
             }
 
             tw.WriteEndArray(); // actions
@@ -128,25 +129,17 @@ public static class ImageActionCardBuilder
             Caption: caption);
     }
 
-    public static string FormatSourceKindLabel(MarkdownImageSourceKind kind) => kind switch
-    {
-        MarkdownImageSourceKind.RemoteHttp => "网络图片",
-        MarkdownImageSourceKind.RemoteCached => "网络图片（已缓存）",
-        MarkdownImageSourceKind.LocalFile => "本地图片",
-        MarkdownImageSourceKind.DataUriCached => "Base64 缓存",
-        MarkdownImageSourceKind.DataUriInline => "内联 Data URI",
-        MarkdownImageSourceKind.MermaidDiagram => "Mermaid 图表",
-        _ => "图片",
-    };
+    public static string FormatSourceKindLabel(MarkdownImageSourceKind kind) =>
+        CoreStrings.ImageSourceKindLabel(kind);
 
     public static string BuildDisplayTitle(ExtractedMarkdownImage image)
     {
         ArgumentNullException.ThrowIfNull(image);
 
         var alt = image.AltText?.Trim();
-        if (!string.IsNullOrWhiteSpace(alt) && !string.Equals(alt, "图片", StringComparison.Ordinal))
+        if (!CoreStrings.IsGenericImageAlt(alt))
         {
-            return Truncate(alt, 40);
+            return Truncate(alt!, 40);
         }
 
         if (!string.IsNullOrWhiteSpace(image.LocalFilePath))
@@ -175,7 +168,7 @@ public static class ImageActionCardBuilder
             }
         }
 
-        return image.SourceKind == MarkdownImageSourceKind.DataUriCached ? "Base64 图片" : "图片";
+        return image.SourceKind == MarkdownImageSourceKind.DataUriCached ? CoreStrings.ImageBase64Title : CoreStrings.ImageDefaultAlt;
     }
 
     private static string SafeUnescapeDataString(string value)
@@ -218,8 +211,8 @@ public static class ImageActionCardBuilder
         if (image.LoadState == RemoteImageLoadState.Loading)
         {
             return string.Equals(title, kindLabel, StringComparison.OrdinalIgnoreCase)
-                ? $"{title} · 加载中…"
-                : $"{title} · {kindLabel} · 加载中…";
+                ? $"{title} · {CoreStrings.ImageStatusLoadingShort}"
+                : $"{title} · {kindLabel} · {CoreStrings.ImageStatusLoadingShort}";
         }
 
         if (image.LoadState == RemoteImageLoadState.Failed)
@@ -227,7 +220,7 @@ public static class ImageActionCardBuilder
             var reason = string.IsNullOrWhiteSpace(image.LoadError) ? null : Truncate(image.LoadError.Trim(), 24);
             return reason is not null
                 ? $"{title} · {reason}"
-                : $"{title} · 加载失败";
+                : $"{title} · {CoreStrings.ImageStatusFailedShort}";
         }
 
         if (string.Equals(title, kindLabel, StringComparison.OrdinalIgnoreCase))
@@ -236,7 +229,7 @@ public static class ImageActionCardBuilder
         }
 
         return image.SourceKind == MarkdownImageSourceKind.RemoteCached
-            ? $"{title} · {kindLabel} · 已缓存"
+            ? $"{title} · {kindLabel} · {CoreStrings.ImageStatusCachedShort}"
             : $"{title} · {kindLabel}";
     }
 

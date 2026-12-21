@@ -282,6 +282,7 @@ public sealed class CodeSyntaxHighlighterTests
     [Fact]
     public void AutoDetection_IdentifiesUntaggedCode_WhileRespectingExplicitPlainAndProse()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var jsonAuto = CodeSyntaxHighlighter.Highlight("{\n  \"provider\": \"openai\",\n  \"stream\": true\n}", language: null);
         Assert.True(jsonAuto.IsAutoDetected);
         Assert.Equal("json", jsonAuto.ResolvedLanguageId);
@@ -316,6 +317,7 @@ public sealed class CodeSyntaxHighlighterTests
     [Fact]
     public void CodeBlockCardBuilder_IsolatesTemplateExpressionsIntoDataJson_AndBuildsValidCard()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         const string jsCode = "const greet = `Hello ${user.name}!`;\nconsole.log(greet);";
         var payload = CodeBlockCardBuilder.Build(jsCode, "ts", lineCount: 2);
 

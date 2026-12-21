@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -43,8 +44,8 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         _services = services;
         _draftPrompt = initialDraftPrompt?.Trim() ?? string.Empty;
         Id = "quickask.cmd.quick.form";
-        Name = "多行 / 附件提问";
-        Title = "多行与附件提问";
+        Name = UiStrings.QuickAskFormName;
+        Title = UiStrings.LegacyPinnedMultilineTitle;
         Icon = IconCatalog.AttachFile;
 
         var global = _services.SettingsManager.GetSnapshot();
@@ -56,6 +57,52 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         _services.TaskManager.SessionUpdated += OnSessionUpdated;
         _services.MermaidRenderer.DiagramRendered += OnDiagramRendered;
         _services.RemoteImageCache.ImageUpdated += OnRemoteImageUpdated;
+    }
+
+    internal void RefreshLocalizedChrome()
+    {
+        RefreshOutcome outcome = default;
+        var isFormMode = false;
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            Name = UiStrings.QuickAskFormName;
+            if (_activeSessionId is null)
+            {
+                isFormMode = true;
+                Title = UiStrings.LegacyPinnedMultilineTitle;
+                _askForm = CreateAskForm();
+                Details = BuildFormDetailsLocked();
+                Commands = BuildFormModeCommands();
+            }
+            else
+            {
+                _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+                _isStreamingLayoutActive = false;
+                _lastStaticMarkdown = string.Empty;
+                _lastCmdStatus = (SessionRunStatus)(-1);
+                outcome = RefreshActiveSessionLocked(rebuildCommands: true);
+            }
+        }
+
+        if (isFormMode)
+        {
+            try
+            {
+                RaiseItemsChanged();
+            }
+            catch (COMException)
+            {
+            }
+        }
+        else
+        {
+            ApplyRefreshOutcome(outcome, suppressItemsChanged: false, dispatchScroll: false);
+        }
     }
 
     public override IContent[] GetContent()
@@ -71,7 +118,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             {
                 _services.TaskManager.MarkSessionDismissed();
                 _askForm = CreateAskForm();
-                Title = "多行与附件提问";
+                Title = UiStrings.LegacyPinnedMultilineTitle;
                 Icon = IconCatalog.AttachFile;
                 IsLoading = false;
                 Details = BuildFormDetailsLocked();
@@ -119,7 +166,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
             _askForm = CreateAskForm();
-            Title = "多行与附件提问";
+            Title = UiStrings.LegacyPinnedMultilineTitle;
             Icon = IconCatalog.AttachFile;
             IsLoading = false;
             Details = BuildFormDetailsLocked();
@@ -168,12 +215,12 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         var tags = new List<ITag>
         {
             IconCatalog.CreateModelTag(cfg.ProviderId, cfg.DefaultModel, cfg),
-            new Tag(_singleLineEnterMode ? "单行模式" : "多行模式"),
+            new Tag(_singleLineEnterMode ? UiStrings.QuickAskSingleModeTag : UiStrings.QuickAskMultiModeTag),
         };
 
         var body = clip.HasAny
             ? clip.FormatPreviewMarkdown(260)
-            : "适合粘贴多行代码、日志或附加本地文档与图片进行提问。";
+            : UiStrings.QuickAskDefaultBody;
 
         return new Details
         {
@@ -185,13 +232,13 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             [
                 new DetailsElement
                 {
-                    Key = "当前模式",
+                    Key = UiStrings.QuickAskCurrentModeKey,
                     Data = new DetailsTags { Tags = [.. tags] },
                 },
                 new DetailsElement
                 {
-                    Key = "已选附件",
-                    Data = new DetailsLink { Text = _pendingAttachments.Count > 0 ? $"{_pendingAttachments.Count} 个附件" : "无" },
+                    Key = UiStrings.QuickAskSelectedAttachmentsKey,
+                    Data = new DetailsLink { Text = _pendingAttachments.Count > 0 ? UiStrings.CommonAttachmentCount(_pendingAttachments.Count) : UiStrings.CommonNone },
                 },
             ],
         };
@@ -235,8 +282,8 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             if (!string.IsNullOrWhiteSpace(clip.Text))
             {
                 finalPrompt = string.IsNullOrWhiteSpace(finalPrompt)
-                    ? $"请分析以下剪贴板内容：\n\n```\n{clip.Text}\n```"
-                    : $"{finalPrompt}\n\n---\n剪贴板文本：\n```\n{clip.Text}\n```";
+                    ? UiStrings.PromptAnalyzeClipboard(clip.Text)
+                    : UiStrings.PromptAppendClipboard(finalPrompt, clip.Text);
             }
         }
 
@@ -244,7 +291,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         {
             return CommandResult.ShowToast(new ToastArgs
             {
-                Message = "请输入问题内容、添加文件/图片或勾选剪贴板后再提问",
+                Message = UiStrings.QuickAskEmptyToast,
                 Result = CommandResult.KeepOpen(),
             });
         }
@@ -322,17 +369,20 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
     {
         if (result.Attachments.Count > 0 && result.Errors.Count == 0)
         {
-            return $"已添加 {result.Attachments.Count} 个{(imagesOnly ? "图片" : "附件")}：{string.Join("、", result.Attachments.Select(p => p.FileName))}";
+            return UiStrings.CommonAttachmentsAdded(
+                result.Attachments.Count,
+                imagesOnly,
+                string.Join(UiStrings.CommonListSeparator, result.Attachments.Select(p => p.FileName)));
         }
 
         if (result.Attachments.Count > 0)
         {
-            return $"已添加 {result.Attachments.Count} 个附件，跳过 {result.Errors.Count} 个：{result.Errors[0]}";
+            return UiStrings.CommonAttachmentsAddedPartial(result.Attachments.Count, result.Errors.Count, result.Errors[0]);
         }
 
         return result.Errors.Count == 1
             ? result.Errors[0]
-            : $"已跳过 {result.Errors.Count} 个受限文件：{result.Errors[0]}";
+            : UiStrings.CommonAttachmentsSkippedMany(result.Errors.Count, result.Errors[0]);
     }
 
     private void ClearAttachments()
@@ -353,7 +403,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         ClearAttachments();
         return CommandResult.ShowToast(new ToastArgs
         {
-            Message = "已清空已选附件（提问草稿已保留）",
+            Message = UiStrings.QuickAskClearedToast,
             Result = CommandResult.KeepOpen(),
         });
     }
@@ -519,7 +569,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             _lastCmdImagesSignature = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
-            Title = "多行与附件提问";
+            Title = UiStrings.LegacyPinnedMultilineTitle;
             IsLoading = false;
             return new RefreshOutcome(
                 new StreamScrollNotice(StreamScrollEventKind.ClearSession, deletedId),
@@ -601,13 +651,13 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             {
                 Title = session.Title,
                 HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
-                Body = $"上下文携带 **{stats.ActiveTurns}/{stats.MaxTurns} 轮**（约 ~{stats.EstimatedTokens} tokens）。",
+                Body = UiStrings.QuickAskContextCarryMd(stats.ActiveTurns, stats.MaxTurns, stats.EstimatedTokens),
                 Size = ContentSize.Small,
                 Metadata =
                 [
                     new DetailsElement
                     {
-                        Key = "状态与模型",
+                        Key = UiStrings.CommonStatusAndModel,
                         Data = new DetailsTags { Tags = [.. tags] },
                     },
                 ],
@@ -615,7 +665,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
             var resetCommand = new AnonymousCommand(ResetToAskForm)
             {
-                Name = "发起新的多行/附件提问",
+                Name = UiStrings.QuickAskNewFormCmd,
                 Icon = IconCatalog.QuickAsk,
                 Result = CommandResult.KeepOpen(),
             };
@@ -756,16 +806,16 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
     {
         var list = new List<IContextItem>
         {
-            new CommandContextItem(new DynamicResultCommand("上传文件", IconCatalog.AttachFile, () => PickAttachmentsAndRefresh(imagesOnly: false)))
+            new CommandContextItem(new DynamicResultCommand(UiStrings.CommonUploadFile, IconCatalog.AttachFile, () => PickAttachmentsAndRefresh(imagesOnly: false)))
             {
-                Title = "上传文件",
-                Subtitle = "附加本地代码、文档、CSV 或图片（建议点卡片内按钮以自动保留未提交草稿）",
+                Title = UiStrings.CommonUploadFile,
+                Subtitle = UiStrings.CommonUploadFileSub,
                 RequestedShortcut = KeyboardShortcuts.AttachFile,
             },
-            new CommandContextItem(new DynamicResultCommand("选择图片", IconCatalog.AttachImage, () => PickAttachmentsAndRefresh(imagesOnly: true)))
+            new CommandContextItem(new DynamicResultCommand(UiStrings.CommonPickImage, IconCatalog.AttachImage, () => PickAttachmentsAndRefresh(imagesOnly: true)))
             {
-                Title = "选择图片",
-                Subtitle = "附加多模态图片输入（建议点卡片内按钮以自动保留未提交草稿）",
+                Title = UiStrings.CommonPickImage,
+                Subtitle = UiStrings.CommonPickImageSub,
                 RequestedShortcut = KeyboardShortcuts.AttachImage,
             },
             new CommandContextItem(new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () =>
@@ -781,24 +831,24 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                 RaiseItemsChanged();
             }))
             {
-                Title = "切换默认模型",
+                Title = UiStrings.LauncherSwitchDefaultModel,
                 Icon = IconCatalog.SwitchModel,
                 RequestedShortcut = KeyboardShortcuts.SwitchModel,
             },
             new CommandContextItem(new AnonymousCommand(ToggleInputMode)
             {
-                Name = _singleLineEnterMode ? "切换为多行输入" : "切换为单行输入",
+                Name = _singleLineEnterMode ? UiStrings.CommonSwitchToMultiLine : UiStrings.CommonSwitchToSingleLine,
                 Icon = IconCatalog.Edit,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = _singleLineEnterMode ? "切换为多行输入" : "切换为单行输入",
-                Subtitle = "点击卡片内「切换模式」按钮可同时保留未提交草稿",
+                Title = _singleLineEnterMode ? UiStrings.CommonSwitchToMultiLine : UiStrings.CommonSwitchToSingleLine,
+                Subtitle = UiStrings.CommonSwitchModeCardHint,
                 RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
             },
             new CommandContextItem(new ProviderConfigListPage(_services))
             {
-                Title = "配置 AI 服务商与 API",
+                Title = UiStrings.LauncherConfigProviders,
                 Icon = IconCatalog.ProviderConfig,
                 RequestedShortcut = KeyboardShortcuts.OpenProviderConfig,
             },
@@ -808,13 +858,13 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         {
             list.Add(new CommandContextItem(new AnonymousCommand(ClearAttachments)
             {
-                Name = "清空附件",
+                Name = UiStrings.CommonClearAttachments,
                 Icon = IconCatalog.Delete,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = $"清空已选附件 ({_pendingAttachments.Count})",
-                Subtitle = "点击卡片内「清空附件」按钮可同时保留未提交草稿",
+                Title = UiStrings.CommonClearAttachmentsCount(_pendingAttachments.Count),
+                Subtitle = UiStrings.CommonClearAttachmentsCardHint,
                 IsCritical = true,
             });
         }
@@ -851,35 +901,35 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             _onAction = onAction;
 
             var clipboardInfo = ClipboardInspectionService.InspectCachedMetadata();
-            var clipboardTitle = $"附带剪贴板（{clipboardInfo.FormatSummary()}）";
+            var clipboardTitle = UiStrings.CommonAttachClipboardToggle(clipboardInfo.FormatSummary());
             var placeholder = singleLineEnterMode
-                ? "输入问题…"
-                : "输入多行问题或粘贴代码片段…";
+                ? UiStrings.QuickAskCardPlaceholderSingle
+                : UiStrings.QuickAskCardPlaceholderMulti;
             var modelCaption = $"{currentProvider.GetShortDisplayTag()} · {currentProvider.DefaultModel}";
             var attachmentBlockJson = BuildAttachmentsBlockJson(attachments);
-            var toggleModeTitle = singleLineEnterMode ? "切换多行模式" : "切换单行模式";
+            var toggleModeTitle = singleLineEnterMode ? UiStrings.CommonCardSwitchMulti : UiStrings.CommonCardSwitchSingle;
 
             var actions = new List<string>(5)
             {
-                """
+                $$"""
                 {
                     "type": "Action.Submit",
-                    "title": "立即提问",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ChatAskNowName)}}",
                     "style": "positive",
                     "data": { "action": "submit" }
                 }
                 """,
-                """
+                $$"""
                 {
                     "type": "Action.Submit",
-                    "title": "添加图片",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.CommonCardAddImage)}}",
                     "data": { "action": "pickImages" }
                 }
                 """,
-                """
+                $$"""
                 {
                     "type": "Action.Submit",
-                    "title": "添加文件",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.CommonCardAddFile)}}",
                     "data": { "action": "pickFiles" }
                 }
                 """,
@@ -894,10 +944,10 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
             if (attachments.Count > 0)
             {
-                actions.Add("""
+                actions.Add($$"""
                     {
                         "type": "Action.Submit",
-                        "title": "清空附件",
+                        "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.CommonClearAttachments)}}",
                         "style": "destructive",
                         "data": { "action": "clearAttachments" }
                     }
@@ -914,7 +964,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                         {
                             "type": "Input.Text",
                             "id": "prompt",
-                            "label": "{{AdaptiveCardHelpers.EscapeJsonString($"提问内容（{modelCaption}）")}}",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.QuickAskCardPromptLabel(modelCaption))}}",
                             "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(placeholder)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(draftPrompt)}}",
                             "isMultiline": {{(singleLineEnterMode ? "false" : "true")}}
@@ -989,9 +1039,9 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             for (var i = 0; i < attachments.Count; i++)
             {
                 var att = attachments[i];
-                var kind = att.IsImage ? "图片" : "文件";
+                var kind = att.IsImage ? UiStrings.CommonImage : UiStrings.CommonFile;
                 var kb = Math.Max(1, (int)Math.Ceiling(att.SizeBytes / 1024.0));
-                facts.Add($$"""{ "title": "{{kind}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString($"{att.FileName} ({kb} KB)")}}" }""");
+                facts.Add($$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(kind)}}", "value": "{{AdaptiveCardHelpers.EscapeJsonString($"{att.FileName} ({kb} KB)")}}" }""");
             }
 
             return $$"""

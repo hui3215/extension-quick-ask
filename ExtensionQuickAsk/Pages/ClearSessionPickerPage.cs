@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -16,18 +17,29 @@ internal sealed partial class ClearSessionPickerPage : DynamicListPage
     {
         _services = services;
         Id = "quickask.cmd.clear-one";
-        Name = "清除指定会话信息";
-        Title = "清除指定会话信息";
+        Name = UiStrings.TopClearSpecificSessionTitle;
+        Title = UiStrings.TopClearSpecificSessionTitle;
         Icon = IconCatalog.ClearMessages;
-        PlaceholderText = "搜索要清理的会话（Enter 清空消息保留配置 · Ctrl+Delete 彻底删除）…";
+        PlaceholderText = UiStrings.ClearPickerPlaceholder;
 
-        EmptyContent = new CommandItem(new NoOpCommand())
-        {
-            Title = "没有可清除的会话",
-            Subtitle = "当前历史会话为空",
-            Icon = IconCatalog.CheckMark,
-        };
+        EmptyContent = BuildEmptyContent();
     }
+
+    internal void RefreshLocalizedChrome()
+    {
+        Name = UiStrings.TopClearSpecificSessionTitle;
+        Title = UiStrings.TopClearSpecificSessionTitle;
+        PlaceholderText = UiStrings.ClearPickerPlaceholder;
+        EmptyContent = BuildEmptyContent();
+        RaiseItemsChanged();
+    }
+
+    private static CommandItem BuildEmptyContent() => new(new NoOpCommand())
+    {
+        Title = UiStrings.ClearPickerEmptyTitle,
+        Subtitle = UiStrings.ClearPickerEmptySub,
+        Icon = IconCatalog.CheckMark,
+    };
 
     public override void UpdateSearchText(string oldSearch, string newSearch) => RaiseItemsChanged();
 
@@ -53,7 +65,7 @@ internal sealed partial class ClearSessionPickerPage : DynamicListPage
             var tags = new List<ITag>(3);
             if (isRunning)
             {
-                tags.Add(new Tag("运行中")
+                tags.Add(new Tag(UiStrings.ClearPickerRunningTag)
                 {
                     Icon = IconCatalog.StatusStreaming,
                     Foreground = IconCatalog.StreamingColor,
@@ -62,19 +74,19 @@ internal sealed partial class ClearSessionPickerPage : DynamicListPage
             }
 
             tags.Add(IconCatalog.CreateModelTag(session.ProviderId, session.Model));
-            tags.Add(new Tag($"{session.TurnCount} 轮"));
+            tags.Add(new Tag(UiStrings.FormatTurnsCount(session.TurnCount)));
 
             var clearCmd = SessionCommandBuilder.CreateClearMessagesCommand(_services, session, () => RaiseItemsChanged());
             var deleteCmd = SessionCommandBuilder.CreateDeleteSessionCommand(_services, session, () => RaiseItemsChanged(), goBackAfterDelete: false);
 
             var rel = MarkdownConversationFormatter.FormatRelativeTime(session.UpdatedAtUtc);
             var subtitle = isRunning
-                ? $"正在后台运行（清理前将自动中止）· {rel}"
-                : $"{session.TurnCount} 轮对话 · 更新于 {rel}";
+                ? UiStrings.ClearPickerRunningSub(rel)
+                : UiStrings.ClearPickerHistorySub(session.TurnCount, rel);
 
             items[i] = new ListItem(clearCmd)
             {
-                Section = isRunning ? "后台运行中" : "历史会话",
+                Section = isRunning ? UiStrings.ClearPickerSectionRunning : UiStrings.ClearPickerSectionHistory,
                 Title = IconCatalog.FormatShortTitle(session.Title, 22),
                 Subtitle = subtitle,
                 Icon = isRunning ? IconCatalog.StatusStreaming : IconCatalog.GetModelIcon(session.ProviderId, session.Model),
@@ -83,14 +95,14 @@ internal sealed partial class ClearSessionPickerPage : DynamicListPage
                 [
                     new CommandContextItem(clearCmd)
                     {
-                        Title = "清空消息记录（保留会话与模型配置）",
-                        Subtitle = "便于后续以相同模型和 System Prompt 继续复用",
+                        Title = UiStrings.ClearPickerClearTitle,
+                        Subtitle = UiStrings.ClearPickerClearSub,
                         Icon = IconCatalog.ClearMessages,
                     },
                     new CommandContextItem(deleteCmd)
                     {
-                        Title = "彻底删除此会话（移除全部历史）",
-                        Subtitle = "永久删除该会话及所有消息",
+                        Title = UiStrings.ClearPickerDeleteTitle,
+                        Subtitle = UiStrings.ClearPickerDeleteSub,
                         Icon = IconCatalog.Delete,
                         IsCritical = true,
                         RequestedShortcut = KeyboardShortcuts.DeleteSession,

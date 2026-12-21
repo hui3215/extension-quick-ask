@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Models;
 
@@ -9,12 +10,8 @@ public static class AiToolGroupIds
     public const string Web = "web";
     public const string Todo = "todo";
 
-    public static string GetDisplayName(string? groupId) => groupId?.Trim().ToLowerInvariant() switch
-    {
-        Web => "联网与网页工具",
-        Todo => "Todo 待办工具",
-        _ => "其他工具",
-    };
+    public static string GetDisplayName(string? groupId) =>
+        CoreStrings.ToolGroupDisplayName(groupId);
 }
 
 public sealed record AiToolDescriptor(
@@ -81,14 +78,8 @@ public sealed record WebSearchToolOptions(string DefaultTimeRange = "any")
         ["defaultTimeRange"] = DefaultTimeRange,
     }.ToJsonString();
 
-    public static string FormatTimeRangeLabel(string? range) => range?.Trim().ToLowerInvariant() switch
-    {
-        "day" => "最近一天",
-        "week" => "最近一周",
-        "month" => "最近一月",
-        "year" => "最近一年",
-        _ => "不限时间",
-    };
+    public static string FormatTimeRangeLabel(string? range) =>
+        CoreStrings.WebSearchTimeRangeLabel(range);
 }
 
 public sealed record FetchWebPageToolOptions(
@@ -227,15 +218,8 @@ public sealed record SearchTodosToolOptions(
         ["defaultLimit"] = Math.Clamp(DefaultLimit, 1, 50),
     }.ToJsonString();
 
-    public static string FormatFilterLabel(string? filter) => filter?.Trim().ToLowerInvariant() switch
-    {
-        "today_overdue" => "今日与逾期",
-        "high" => "高优先级",
-        "in_progress" => "进行中",
-        "completed" => "已完成",
-        "all" => "全部待办",
-        _ => "未完成",
-    };
+    public static string FormatFilterLabel(string? filter) =>
+        CoreStrings.TodoFilterLabel(filter);
 }
 
 public sealed record TodoMatchToolOptions(bool AllowFuzzyQueryMatch = true)

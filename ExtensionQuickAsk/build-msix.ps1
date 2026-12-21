@@ -179,6 +179,7 @@ try {
             $entryNames = @($zip.Entries | ForEach-Object { $_.FullName })
             $requiredEntries = @(
                 "AppxManifest.xml",
+                "resources.pri",
                 "$ExtensionName.exe",
                 "coreclr.dll",
                 "e_sqlite3.dll",

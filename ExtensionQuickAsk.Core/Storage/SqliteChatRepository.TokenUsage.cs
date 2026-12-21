@@ -1,4 +1,5 @@
 using System.Globalization;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using Microsoft.Data.Sqlite;
 
@@ -612,13 +613,13 @@ public sealed partial class SqliteChatRepository
             .ThenBy(b => b.Model, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        // Cap visible series at 8 cleanly: top 7 + rolled-up "其他模型"
+        // Cap visible series at 8 cleanly: top 7 + rolled-up "Other Models"
         const int maxVisibleModels = 8;
         if (orderedBuckets.Count > maxVisibleModels)
         {
             var mergedOther = new MutableModelSeries("__other__", string.Empty)
             {
-                DisplayNameOverride = "其他模型",
+                DisplayNameOverride = CoreStrings.TokenOtherModelsLabel,
             };
             foreach (var extra in orderedBuckets.Skip(maxVisibleModels - 1))
             {

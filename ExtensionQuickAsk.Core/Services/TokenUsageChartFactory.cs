@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using ExtensionQuickAsk.Core.Charts;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -47,7 +48,7 @@ public static class TokenUsageChartFactory
             var triad = theme.ModelTriads[model.ColorIndex % theme.ModelTriads.Count];
             legendItems.Add(new EChartLegendItem(
                 Label: model.DisplayName,
-                ValueText: TokenUsageReportFormatter.FormatChineseTokens(model.TotalTokens),
+                ValueText: TokenUsageReportFormatter.FormatLocalizedTokens(model.TotalTokens),
                 ValueSuffix: " Tokens",
                 Color: triad.Swatch,
                 IsChecked: !excluded.Contains(model.Model),
@@ -55,8 +56,8 @@ public static class TokenUsageChartFactory
         }
 
         var legend = new EChartLegend(
-            SummaryPrefix: "消耗总量: ",
-            SummaryValue: TokenUsageReportFormatter.FormatChineseTokens(selectedTotal),
+            SummaryPrefix: CoreStrings.ChartSummaryTotalPrefix,
+            SummaryValue: TokenUsageReportFormatter.FormatLocalizedTokens(selectedTotal),
             SummarySuffix: " Tokens",
             Items: legendItems);
 
@@ -67,7 +68,7 @@ public static class TokenUsageChartFactory
 
         foreach (var day in data.TrendDays)
         {
-            xLabels.Add(string.Create(CultureInfo.InvariantCulture, $"{day.Month}月{day.Day}日"));
+            xLabels.Add(CoreStrings.FormatMonthDay(day.Month, day.Day));
             var dayBars = new List<BarColumnItem>(checkedModels.Count);
 
             foreach (var model in checkedModels)
@@ -112,10 +113,10 @@ public static class TokenUsageChartFactory
         }
 
         var emptyText = data.ModelSeries.Count == 0
-            ? "当前统计周期内暂无模型 Token 消耗记录"
+            ? CoreStrings.ChartEmptyNoModelUsage
             : checkedModels.Count == 0
-                ? "已取消勾选所有模型，点击下方模型按钮重新启用"
-                : "当前统计周期内暂无模型 Token 消耗记录";
+                ? CoreStrings.ChartEmptyAllModelsUnchecked
+                : CoreStrings.ChartEmptyNoModelUsage;
 
         var series = new GroupedStackedBarSeries(
             Groups: groups,
@@ -141,8 +142,8 @@ public static class TokenUsageChartFactory
                 Labels: xLabels,
                 LabelStep: dayCount <= 10 ? 1 : 5,
                 SkipPenultimateCollision: dayCount > 10),
-            FormatYValue: static v => TokenUsageReportFormatter.FormatChineseTokens((long)Math.Round(v)),
-            FooterRightText: "柱体色阶：深色缓存 · 中色输入 · 浅色输出",
+            FormatYValue: static v => TokenUsageReportFormatter.FormatLocalizedTokens((long)Math.Round(v)),
+            FooterRightText: CoreStrings.ChartBarShadeFooter,
             EmptyStateText: emptyText);
 
         var fp = BuildModelTrendFingerprint(data, excluded);
@@ -185,24 +186,24 @@ public static class TokenUsageChartFactory
             }
 
             var share = grandTotalTokens > 0 ? Math.Round((double)m.TotalTokens / grandTotalTokens * 100, 1) : 0.0;
-            var rightText = $"{TokenUsageReportFormatter.FormatChineseTokens(m.TotalTokens)} ({share:0.#}%)";
+            var rightText = string.Create(CultureInfo.InvariantCulture, $"{TokenUsageReportFormatter.FormatLocalizedTokens(m.TotalTokens)} ({share:0.#}%)");
             rows.Add(new HorizontalBarRow(TruncateLabel(m.Model, 22), segments, rightText));
         }
 
         return new EChartOption(
             Series: new HorizontalBarSeries(rows),
-            Title: new EChartTitle(Text: $"按模型 Token 消耗排行（{rangeLabel}）"),
+            Title: new EChartTitle(Text: CoreStrings.ChartModelRankingTitle(rangeLabel)),
             Legend: new EChartLegend(
                 SummaryPrefix: null,
                 SummaryValue: null,
                 SummarySuffix: null,
                 Items:
                 [
-                    new EChartLegendItem("输入", string.Empty, string.Empty, inputColor, ShowCheckbox: false),
-                    new EChartLegendItem("缓存命中", string.Empty, string.Empty, cachedColor, ShowCheckbox: false),
-                    new EChartLegendItem("输出", string.Empty, string.Empty, outputColor, ShowCheckbox: false),
+                    new EChartLegendItem(CoreStrings.ChartLegendInput, string.Empty, string.Empty, inputColor, ShowCheckbox: false),
+                    new EChartLegendItem(CoreStrings.ChartLegendCached, string.Empty, string.Empty, cachedColor, ShowCheckbox: false),
+                    new EChartLegendItem(CoreStrings.ChartLegendOutput, string.Empty, string.Empty, outputColor, ShowCheckbox: false),
                 ]),
-            EmptyStateText: "当前周期暂无模型消耗记录");
+            EmptyStateText: CoreStrings.ChartEmptyNoRanking);
     }
 
     public static EChartOption CreateDistributionDonutOption(
@@ -223,7 +224,7 @@ public static class TokenUsageChartFactory
         else
         {
             collapsed.AddRange(positive.Take(5));
-            collapsed.Add(("其他", positive.Skip(5).Sum(x => x.Value)));
+            collapsed.Add((CoreStrings.TokenOtherSliceLabel, positive.Skip(5).Sum(x => x.Value)));
         }
 
         var sum = Math.Max(1L, collapsed.Sum(x => x.Value));
@@ -236,16 +237,16 @@ public static class TokenUsageChartFactory
                 Label: TruncateLabel(label, 20),
                 Value: val,
                 Color: theme.SeriesPalette[i % theme.SeriesPalette.Count],
-                RightValueText: $"{TokenUsageReportFormatter.FormatChineseTokens(val)} · {pct:0.#}%"));
+                RightValueText: string.Create(CultureInfo.InvariantCulture, $"{TokenUsageReportFormatter.FormatLocalizedTokens(val)} · {pct:0.#}%")));
         }
 
         return new EChartOption(
             Series: new DonutPieSeries(
                 Slices: items,
-                CenterPrimaryText: TokenUsageReportFormatter.FormatChineseTokens(grandTotal),
+                CenterPrimaryText: TokenUsageReportFormatter.FormatLocalizedTokens(grandTotal),
                 CenterSecondaryText: "Tokens"),
             Title: new EChartTitle(Text: title),
-            EmptyStateText: "暂无分布数据");
+            EmptyStateText: CoreStrings.ChartEmptyNoDistribution);
     }
 
     private static EChartOption CreateDailyHeatmapOption(TokenActivityHeatmap heatmap, EChartTheme theme)
@@ -269,7 +270,7 @@ public static class TokenUsageChartFactory
             {
                 if (cell.Date.Month != lastLabeledMonth && (col - lastLabeledCol) >= 3)
                 {
-                    monthTicks.Add(new CalendarMonthTick(col, string.Create(CultureInfo.InvariantCulture, $"{cell.Date.Month}月")));
+                    monthTicks.Add(new CalendarMonthTick(col, CoreStrings.FormatMonthShort(cell.Date.Month)));
                     lastLabeledMonth = cell.Date.Month;
                     lastLabeledCol = col;
                 }
@@ -277,8 +278,10 @@ public static class TokenUsageChartFactory
         }
 
         var summaryLeft = heatmap.TotalTokensInYear > 0
-            ? $"近一年累计 {TokenUsageReportFormatter.FormatChineseTokens(heatmap.TotalTokensInYear, spaceBeforeUnit: true)} Tokens · 单日峰值 {TokenUsageReportFormatter.FormatChineseTokens(heatmap.MaxDayTokens, spaceBeforeUnit: true)}"
-            : "近一年暂无 Token 活动记录";
+            ? CoreStrings.ChartHeatmapSummary(
+                TokenUsageReportFormatter.FormatLocalizedTokens(heatmap.TotalTokensInYear, spaceBeforeUnit: true),
+                TokenUsageReportFormatter.FormatLocalizedTokens(heatmap.MaxDayTokens, spaceBeforeUnit: true))
+            : CoreStrings.ChartHeatmapEmpty;
 
         return new EChartOption(
             Series: new CalendarHeatmapSeries(
@@ -289,8 +292,8 @@ public static class TokenUsageChartFactory
                 CellGap: 3.0f,
                 CellCornerRadius: 2.5f),
             VisualMap: new EChartVisualMap(
-                MinLabel: "少",
-                MaxLabel: "多",
+                MinLabel: CoreStrings.ChartHeatmapMin,
+                MaxLabel: CoreStrings.ChartHeatmapMax,
                 Levels: theme.HeatmapLevels,
                 FooterLeftText: summaryLeft));
     }
@@ -342,7 +345,7 @@ public static class TokenUsageChartFactory
             var wd = weekStarts[w];
             if (((w == 0 && wd.Day <= 12) || wd.Day <= 7) && wd.Month != lastLabeledMonth && (w - lastLabeledCol) >= 3)
             {
-                xLabels.Add(string.Create(CultureInfo.InvariantCulture, $"{wd.Month}月"));
+                xLabels.Add(CoreStrings.FormatMonthShort(wd.Month));
                 lastLabeledMonth = wd.Month;
                 lastLabeledCol = w;
             }
@@ -353,8 +356,8 @@ public static class TokenUsageChartFactory
         }
 
         var annotation = maxWeek > 0
-            ? $"周峰值 {TokenUsageReportFormatter.FormatChineseTokens(maxWeek, spaceBeforeUnit: true)} Tokens"
-            : "近 52 周暂无活动数据";
+            ? CoreStrings.ChartWeeklyPeak(TokenUsageReportFormatter.FormatLocalizedTokens(maxWeek, spaceBeforeUnit: true))
+            : CoreStrings.ChartWeeklyEmptyAnnotation;
 
         return new EChartOption(
             Series: new GroupedStackedBarSeries(
@@ -375,8 +378,8 @@ public static class TokenUsageChartFactory
                 ShowYAxisLabels: true,
                 ShowTopScaleHint: true),
             XAxis: new EChartAxis(Labels: xLabels, LabelStep: 1),
-            FormatYValue: static v => TokenUsageReportFormatter.FormatChineseTokens((long)Math.Round(v)),
-            EmptyStateText: "近 52 周暂无 Token 消耗记录");
+            FormatYValue: static v => TokenUsageReportFormatter.FormatLocalizedTokens((long)Math.Round(v)),
+            EmptyStateText: CoreStrings.ChartWeeklyEmptyState);
     }
 
     private static EChartOption CreateCumulativeAreaOption(TokenActivityHeatmap heatmap, EChartTheme theme)
@@ -402,7 +405,7 @@ public static class TokenUsageChartFactory
 
             if (((w == 0 && wd.Day <= 12) || wd.Day <= 7) && wd.Month != lastLabeledMonth && (w - lastLabeledCol) >= 3)
             {
-                xLabels.Add(string.Create(CultureInfo.InvariantCulture, $"{wd.Month}月"));
+                xLabels.Add(CoreStrings.FormatMonthShort(wd.Month));
                 lastLabeledMonth = wd.Month;
                 lastLabeledCol = w;
             }
@@ -413,8 +416,8 @@ public static class TokenUsageChartFactory
         }
 
         var annotation = running > 0
-            ? $"近一年累计总量 {TokenUsageReportFormatter.FormatChineseTokens(running, spaceBeforeUnit: true)} Tokens"
-            : "近一年暂无累计增长数据";
+            ? CoreStrings.ChartCumulativeTotal(TokenUsageReportFormatter.FormatLocalizedTokens(running, spaceBeforeUnit: true))
+            : CoreStrings.ChartCumulativeEmptyAnnotation;
 
         return new EChartOption(
             Series: new LineAreaSeries(
@@ -426,7 +429,7 @@ public static class TokenUsageChartFactory
                 AreaTopOpacity: theme.IsDark ? 0.34f : 0.24f,
                 AreaBottomOpacity: 0.02f,
                 ShowEndMarker: true,
-                EndMarkerLabel: running > 0 ? TokenUsageReportFormatter.FormatChineseTokens(running) : null),
+                EndMarkerLabel: running > 0 ? TokenUsageReportFormatter.FormatLocalizedTokens(running) : null),
             Title: new EChartTitle(RightAnnotation: annotation),
             Grid: new EChartGrid(
                 PlotHeight: 132f,
@@ -436,8 +439,8 @@ public static class TokenUsageChartFactory
                 ShowYAxisLabels: true,
                 ShowTopScaleHint: true),
             XAxis: new EChartAxis(Labels: xLabels, LabelStep: 1),
-            FormatYValue: static v => TokenUsageReportFormatter.FormatChineseTokens((long)Math.Round(v)),
-            EmptyStateText: "近一年暂无累计 Token 增长记录");
+            FormatYValue: static v => TokenUsageReportFormatter.FormatLocalizedTokens((long)Math.Round(v)),
+            EmptyStateText: CoreStrings.ChartCumulativeEmptyState);
     }
 
     private static string BuildHeatmapFingerprint(TokenActivityHeatmap heatmap, TokenActivityMode mode)

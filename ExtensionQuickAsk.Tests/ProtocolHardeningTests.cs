@@ -91,6 +91,7 @@ public sealed class ProtocolHardeningTests
     [Fact]
     public async Task StreamingSplitTimeout_StalledMidStream_ThrowsIdleTimeoutException_WhileExternalCancelPropagatesImmediately()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         // 1. Mid-stream stall triggers idle timeout with clear AiProviderException
         var stalledChunks = new[]
         {

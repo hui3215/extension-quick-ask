@@ -1,3 +1,4 @@
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -47,10 +48,10 @@ public sealed record ParsedQuickPrompt(
 
 public static class QuickPromptParser
 {
-    public static readonly IReadOnlyList<QuickPromptTemplate> Templates =
+    public static IReadOnlyList<QuickPromptTemplate> Templates =>
         PromptTemplate.CreateBuiltInDefaults().Select(ToQuickTemplate).ToList();
 
-    public static readonly IReadOnlyList<QuickProviderShortcut> ProviderShortcuts =
+    public static IReadOnlyList<QuickProviderShortcut> ProviderShortcuts =>
     [
         new("@openai ", AiProviderMetadata.OpenAiId, "OpenAI"),
         new("@gpt ", AiProviderMetadata.OpenAiId, "OpenAI"),
@@ -58,7 +59,7 @@ public static class QuickPromptParser
         new("@ds ", AiProviderMetadata.DeepSeekId, "DeepSeek"),
         new("@deepseek ", AiProviderMetadata.DeepSeekId, "DeepSeek"),
         new("@gemini ", AiProviderMetadata.GeminiId, "Gemini"),
-        new("@glm ", AiProviderMetadata.ZhipuId, "智谱 GLM"),
+        new("@glm ", AiProviderMetadata.ZhipuId, AiProviderMetadata.GetShortTagName(AiProviderMetadata.ZhipuId)),
     ];
 
     private static readonly HashSet<string> PassThroughTokens = new(StringComparer.OrdinalIgnoreCase)
@@ -213,7 +214,7 @@ public static class QuickPromptParser
                 CleanPrompt: memContent,
                 ProviderIdOverride: null,
                 PresetKey: firstToken.ToLowerInvariant(),
-                PresetTitle: string.IsNullOrEmpty(memContent) ? "长期记忆库" : "记入长期记忆",
+                PresetTitle: string.IsNullOrEmpty(memContent) ? CoreStrings.QuickPresetMemories : CoreStrings.QuickPresetRemember,
                 SystemPromptOverride: null,
                 ForceAttachClipboard: false,
                 IsIncompleteTrigger: false,
@@ -229,7 +230,7 @@ public static class QuickPromptParser
                 CleanPrompt: todoContent,
                 ProviderIdOverride: null,
                 PresetKey: "/todo",
-                PresetTitle: string.IsNullOrEmpty(todoContent) ? "待办清单" : "快速新建待办",
+                PresetTitle: string.IsNullOrEmpty(todoContent) ? CoreStrings.QuickPresetTodos : CoreStrings.QuickPresetAddTodo,
                 SystemPromptOverride: null,
                 ForceAttachClipboard: false,
                 IsIncompleteTrigger: false,
@@ -329,7 +330,7 @@ public static class QuickPromptParser
 
         var cleanPrompt = working.Trim();
         var presetKey = matchedTemplate?.Prefix.Trim() ?? (forceWebSearch ? "/web" : null);
-        var presetTitle = matchedTemplate?.Title ?? (forceWebSearch ? "联网搜索" : null);
+        var presetTitle = matchedTemplate?.Title ?? (forceWebSearch ? CoreStrings.QuickPresetWebSearch : null);
         var sysPrompt = string.IsNullOrWhiteSpace(matchedTemplate?.SystemPrompt) ? null : matchedTemplate.SystemPrompt;
 
         // Explicit @provider / @model beats template's default provider/model

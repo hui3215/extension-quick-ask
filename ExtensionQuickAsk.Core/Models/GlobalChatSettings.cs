@@ -1,3 +1,5 @@
+using ExtensionQuickAsk.Core.Localization;
+
 namespace ExtensionQuickAsk.Core.Models;
 
 public enum MermaidRenderMode
@@ -17,9 +19,11 @@ public enum DesktopNotificationMode
 
 public sealed record GlobalChatSettings
 {
+    public AppLanguagePreference Language { get; init; } = AppLanguagePreference.Auto;
+
     public string DefaultProviderId { get; init; } = AiProviderMetadata.OpenAiId;
 
-    public string DefaultSystemPrompt { get; init; } = "你是一个高效、准确、表达简洁的 AI 助手。请优先使用清晰的 Markdown 结构化回复，需要展示图片时直接使用标准 Markdown 图片语法输出。";
+    public string DefaultSystemPrompt { get; init; } = CoreStrings.DefaultSystemPrompt;
 
     public double Temperature { get; init; } = 0.7;
 
@@ -67,5 +71,10 @@ public sealed record GlobalChatSettings
 
     public bool AllowRemoteImageLoading { get; init; } = true;
 
-    public static GlobalChatSettings Default { get; } = new();
+    public static GlobalChatSettings Default => new();
+
+    public static string GetDefaultSystemPrompt() => CoreStrings.DefaultSystemPrompt;
+
+    public static bool IsBuiltInDefaultSystemPrompt(string? value) =>
+        CoreStrings.IsBuiltInDefaultSystemPrompt(value);
 }

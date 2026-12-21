@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Providers;
 
@@ -74,7 +75,7 @@ public sealed class MermaidDiagramRenderer
         var normalized = NormalizeMermaid(mermaidCode);
         if (string.IsNullOrWhiteSpace(normalized))
         {
-            return new MermaidCacheEntry(MermaidRenderState.Failed, null, "Mermaid 内容为空");
+            return new MermaidCacheEntry(MermaidRenderState.Failed, null, CoreStrings.MermaidEmptyContent);
         }
 
         var isDark = _isDarkThemeDetector();
@@ -251,8 +252,8 @@ public sealed class MermaidDiagramRenderer
             }
 
             var errMsg = mode == MermaidRenderMode.LocalOnly
-                ? "离线渲染未返回有效图像（已严格拦截外网请求）"
-                : "未能生成有效的 Mermaid PNG 图像";
+                ? CoreStrings.MermaidOfflineNoImage
+                : CoreStrings.MermaidInvalidPng;
             var failed = new MermaidCacheEntry(MermaidRenderState.Failed, null, errMsg);
             SetMemoryEntry(cacheKey, failed);
             DiagramRendered?.Invoke();

@@ -314,7 +314,8 @@ public sealed class MemorySystemTests : IDisposable
         {
             CapturedRequests.Add(request);
             await Task.Delay(5, cancellationToken);
-            var isExtract = request.SystemPrompt?.Contains("长期记忆提炼助手", StringComparison.Ordinal) == true;
+            var isExtract = request.SystemPrompt?.Contains("长期记忆提炼助手", StringComparison.Ordinal) == true ||
+                            request.SystemPrompt?.Contains("long-term memory extraction", StringComparison.OrdinalIgnoreCase) == true;
             yield return new AiStreamChunk(AiChunkKind.Content, isExtract ? extractJsonReply : chatReply);
             yield return new AiStreamChunk(AiChunkKind.Usage, string.Empty, InputTokens: 120, OutputTokens: 60);
         }

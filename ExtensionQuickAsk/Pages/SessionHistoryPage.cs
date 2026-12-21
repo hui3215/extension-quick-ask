@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -30,10 +31,10 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
 
         var session = _services.Repository.GetSession(sessionId);
         Id = $"quickask.history.{sessionId}";
-        Name = "浏览全部历史消息";
-        Title = $"历史记录 · {IconCatalog.FormatShortTitle(session?.Title, 16)}";
+        Name = UiStrings.HistoryPageName;
+        Title = UiStrings.HistoryPageTitle(IconCatalog.FormatShortTitle(session?.Title, 16));
         Icon = IconCatalog.History;
-        PlaceholderText = "在当前会话内按关键词检索历史问答…";
+        PlaceholderText = UiStrings.HistoryPlaceholder;
         ShowDetails = true;
         if (session is not null)
         {
@@ -42,8 +43,8 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
 
         EmptyContent = new CommandItem(new NoOpCommand())
         {
-            Title = "未找到匹配的历史问答轮次",
-            Subtitle = "尝试更换关键词或清空搜索框查看全部历史",
+            Title = UiStrings.HistoryEmptyTitle,
+            Subtitle = UiStrings.HistoryEmptySub,
             Icon = IconCatalog.History,
         };
 
@@ -154,17 +155,17 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
         var session = _services.Repository.GetSession(_sessionId);
         var baseName = IconCatalog.FormatShortTitle(session?.Title, 14);
         Title = string.IsNullOrWhiteSpace(query)
-            ? $"历史记录 · {baseName}（已加载 {loaded}/{total} 轮）"
-            : $"检索 · {baseName}（命中 {loaded} 轮{(more ? "+" : string.Empty)}）";
+            ? UiStrings.HistoryTitleLoaded(baseName, loaded, total)
+            : UiStrings.HistoryTitleSearch(baseName, loaded, more);
     }
 
     private ListItem BuildTurnListItem(ChatSession session, ChatTurn turn)
     {
-        var userText = turn.UserMessage?.Content?.Trim() ?? "（无提问内容）";
+        var userText = turn.UserMessage?.Content?.Trim() ?? UiStrings.HistoryNoPrompt;
         var assistantText = turn.AssistantMessage?.Content?.Trim() ?? string.Empty;
         var titlePrompt = IconCatalog.FormatShortTitle(userText.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal), 24);
         var replyPreview = string.IsNullOrWhiteSpace(assistantText)
-            ? (turn.AssistantMessage?.Status == MessageStatus.Error ? "[回复失败]" : "（无回复内容）")
+            ? (turn.AssistantMessage?.Status == MessageStatus.Error ? UiStrings.HistoryReplyFailed : UiStrings.HistoryNoReply)
             : IconCatalog.FormatShortTitle(assistantText.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal), 42);
 
         var detailPage = new TurnDetailPage(_services, _sessionId, turn.TurnIndex);
@@ -180,7 +181,7 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
 
         if (!string.IsNullOrWhiteSpace(turn.AssistantMessage?.ReasoningContent))
         {
-            tags.Add(new Tag("含思考")
+            tags.Add(new Tag(UiStrings.CommonHasReasoningTag)
             {
                 Icon = IconCatalog.ReasoningCapability,
                 Foreground = IconCatalog.PinnedColor,
@@ -189,25 +190,25 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
         }
 
         var detailsBody = new StringBuilder();
-        detailsBody.Append("**提问**\n\n")
+        detailsBody.Append(UiStrings.HistoryPromptHeading)
             .Append(userText.Length <= 300 ? userText : userText[..300] + "…")
-            .Append("\n\n---\n\n**回复摘要**\n\n")
+            .Append(UiStrings.HistoryReplySummaryHeading)
             .Append(assistantText.Length <= 560 ? assistantText : assistantText[..560] + "…");
 
         var moreCommands = new List<IContextItem>
         {
             new CommandContextItem(detailPage)
             {
-                Title = "查看本轮完整 Markdown",
+                Title = UiStrings.HistoryViewFullMd,
                 Icon = IconCatalog.History,
             },
         };
 
         if (!string.IsNullOrWhiteSpace(assistantText))
         {
-            moreCommands.Add(new CommandContextItem(new CopyHistoryTextCommand(_services, assistantText, $"已复制第 {turn.TurnIndex} 轮完整回复"))
+            moreCommands.Add(new CommandContextItem(new CopyHistoryTextCommand(_services, assistantText, UiStrings.HistoryCopyTurnReplyToast(turn.TurnIndex)))
             {
-                Title = "复制本轮回复",
+                Title = UiStrings.HistoryCopyTurnReply,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             });
@@ -215,9 +216,9 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
             var lastCode = MarkdownConversationFormatter.ExtractLastCodeBlock(assistantText);
             if (!string.IsNullOrWhiteSpace(lastCode))
             {
-                moreCommands.Add(new CommandContextItem(new CopyHistoryTextCommand(_services, lastCode, $"已复制第 {turn.TurnIndex} 轮代码块"))
+                moreCommands.Add(new CommandContextItem(new CopyHistoryTextCommand(_services, lastCode, UiStrings.HistoryCopyTurnCodeToast(turn.TurnIndex)))
                 {
-                    Title = "复制本轮代码块",
+                    Title = UiStrings.HistoryCopyTurnCode,
                     Icon = IconCatalog.CodeBlock,
                     RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
                 });
@@ -232,19 +233,19 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
             Tags = [.. tags],
             Details = new Details
             {
-                Title = $"第 {turn.TurnIndex} 轮问答",
+                Title = UiStrings.HistoryTurnDetailsTitle(turn.TurnIndex),
                 Body = detailsBody.ToString(),
                 Size = ContentSize.Medium,
                 Metadata =
                 [
                     new DetailsElement
                     {
-                        Key = "轮次信息",
+                        Key = UiStrings.HistoryTurnInfoKey,
                         Data = new DetailsTags { Tags = [.. tags] },
                     },
                     new DetailsElement
                     {
-                        Key = "时间",
+                        Key = UiStrings.CommonTime,
                         Data = new DetailsLink { Text = MarkdownConversationFormatter.FormatAbsoluteTime(turn.CreatedAtUtc) },
                     },
                 ],
@@ -264,7 +265,7 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
             _services = services;
             _text = text;
             _message = message;
-            Name = "复制";
+            Name = UiStrings.CommonCopy;
             Icon = IconCatalog.Copy;
         }
 

@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Pages;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -40,14 +41,14 @@ internal static partial class ImageActionService
             return OpenRemoteUrl(image.CleanRemoteUrl);
         }
 
-        return ShowErrorToast("该图片没有可打开的地址或本地文件");
+        return ShowErrorToast(UiStrings.ImgNoOpenableSource);
     }
 
     public static ICommandResult OpenLocalImage(string? localPath)
     {
         if (string.IsNullOrWhiteSpace(localPath))
         {
-            return ShowErrorToast("图片路径为空");
+            return ShowErrorToast(UiStrings.ImgPathEmpty);
         }
 
         string fullPath;
@@ -57,17 +58,17 @@ internal static partial class ImageActionService
         }
         catch (Exception)
         {
-            return ShowErrorToast("图片路径无效");
+            return ShowErrorToast(UiStrings.ImgPathInvalid);
         }
 
         if (!File.Exists(fullPath))
         {
-            return ShowErrorToast("图片文件不存在或已被清理");
+            return ShowErrorToast(UiStrings.ImgFileMissing);
         }
 
         if (!MarkdownImageProcessor.IsSafeImageFileExtension(fullPath))
         {
-            return ShowErrorToast("出于安全限制，仅允许打开常见图片格式文件");
+            return ShowErrorToast(UiStrings.ImgUnsafeExt);
         }
 
         try
@@ -81,7 +82,7 @@ internal static partial class ImageActionService
         }
         catch (Exception ex)
         {
-            return ShowErrorToast($"无法打开图片：{ex.Message}");
+            return ShowErrorToast(UiStrings.ImgOpenFailed(ex.Message));
         }
     }
 
@@ -92,7 +93,7 @@ internal static partial class ImageActionService
             !Uri.TryCreate(clean, UriKind.Absolute, out var uri) ||
             (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            return ShowErrorToast("仅支持在浏览器中打开有效的 http / https 图片链接");
+            return ShowErrorToast(UiStrings.ImgHttpUrlOnly);
         }
 
         try
@@ -106,7 +107,7 @@ internal static partial class ImageActionService
         }
         catch (Exception ex)
         {
-            return ShowErrorToast($"无法在浏览器中打开链接：{ex.Message}");
+            return ShowErrorToast(UiStrings.ImgOpenBrowserFailed(ex.Message));
         }
     }
 
@@ -114,7 +115,7 @@ internal static partial class ImageActionService
     {
         if (string.IsNullOrWhiteSpace(localPath))
         {
-            return ShowErrorToast("没有可定位的本地图片文件");
+            return ShowErrorToast(UiStrings.ImgNoRevealFile);
         }
 
         string fullPath;
@@ -124,12 +125,12 @@ internal static partial class ImageActionService
         }
         catch (Exception)
         {
-            return ShowErrorToast("图片路径无效");
+            return ShowErrorToast(UiStrings.ImgPathInvalid);
         }
 
         if (!File.Exists(fullPath) || fullPath.Contains('"', StringComparison.Ordinal))
         {
-            return ShowErrorToast("本地图片文件不存在或已被移除");
+            return ShowErrorToast(UiStrings.ImgLocalMissing);
         }
 
         try
@@ -144,7 +145,7 @@ internal static partial class ImageActionService
         }
         catch (Exception ex)
         {
-            return ShowErrorToast($"无法打开资源管理器：{ex.Message}");
+            return ShowErrorToast(UiStrings.ImgOpenExplorerFailed(ex.Message));
         }
     }
 
@@ -152,7 +153,7 @@ internal static partial class ImageActionService
     {
         if (string.IsNullOrWhiteSpace(directoryPath))
         {
-            return ShowErrorToast("缓存目录路径为空");
+            return ShowErrorToast(UiStrings.ImgCacheDirEmpty);
         }
 
         try
@@ -170,7 +171,7 @@ internal static partial class ImageActionService
         }
         catch (Exception ex)
         {
-            return ShowErrorToast($"无法打开目录：{ex.Message}");
+            return ShowErrorToast(UiStrings.ImgOpenDirFailed(ex.Message));
         }
     }
 
@@ -187,12 +188,12 @@ internal static partial class ImageActionService
 
         if (string.IsNullOrWhiteSpace(value))
         {
-            return ShowErrorToast("没有可复制的图片链接或路径");
+            return ShowErrorToast(UiStrings.ImgNoCopyableSource);
         }
 
         var label = copyRemote || string.IsNullOrWhiteSpace(image.LocalFilePath)
-            ? "已复制图片链接"
-            : "已复制本地图片路径";
+            ? UiStrings.ImgCopiedUrl
+            : UiStrings.ImgCopiedLocalPath;
         return SessionCommandBuilder.CopyTextWithSettingsFeedback(services, value, label);
     }
 
@@ -200,22 +201,22 @@ internal static partial class ImageActionService
     {
         if (string.IsNullOrWhiteSpace(cleanRemoteUrl))
         {
-            return ShowErrorToast("无法重试：缺少有效的远程图片链接");
+            return ShowErrorToast(UiStrings.ImgRetryMissingUrl);
         }
 
         if (!services.SettingsManager.GetSnapshot().AllowRemoteImageLoading)
         {
-            return ShowErrorToast("已在设置中关闭远程图片加载，请先开启后再试");
+            return ShowErrorToast(UiStrings.ImgRetryDisabledInSettings);
         }
 
         if (!services.RemoteImageCache.Retry(cleanRemoteUrl))
         {
-            return ShowErrorToast("无法重试：图片链接无效或被安全策略拦截");
+            return ShowErrorToast(UiStrings.ImgRetryBlocked);
         }
 
         return CommandResult.ShowToast(new ToastArgs
         {
-            Message = "正在重新加载图片…",
+            Message = UiStrings.ImgReloadingToast,
             Result = CommandResult.KeepOpen(),
         });
     }
@@ -224,7 +225,7 @@ internal static partial class ImageActionService
     {
         if (string.IsNullOrWhiteSpace(localPath))
         {
-            return ShowErrorToast("仅本地或已缓存的图片支持直接复制位图");
+            return ShowErrorToast(UiStrings.ImgBitmapLocalOnly);
         }
 
         string fullPath;
@@ -234,29 +235,29 @@ internal static partial class ImageActionService
         }
         catch (Exception)
         {
-            return ShowErrorToast("图片路径无效");
+            return ShowErrorToast(UiStrings.ImgPathInvalid);
         }
 
         if (!File.Exists(fullPath))
         {
-            return ShowErrorToast("图片文件不存在或已被清理");
+            return ShowErrorToast(UiStrings.ImgFileMissing);
         }
 
         if (!MarkdownImageProcessor.IsSafeImageFileExtension(fullPath))
         {
-            return ShowErrorToast("不支持复制该文件类型");
+            return ShowErrorToast(UiStrings.ImgUnsupportedCopyType);
         }
 
         var (ok, copiedBitmap, error) = TrySetImageClipboardOnSta(fullPath);
         if (!ok)
         {
-            return ShowErrorToast(string.IsNullOrWhiteSpace(error) ? "复制图片到剪贴板失败" : $"复制图片失败：{error}");
+            return ShowErrorToast(string.IsNullOrWhiteSpace(error) ? UiStrings.ImgCopyClipboardFailed : UiStrings.ImgCopyClipboardFailedWithReason(error));
         }
 
         var fileName = Path.GetFileName(fullPath);
         var successMessage = copiedBitmap
-            ? $"已复制图片到剪贴板（{fileName}）"
-            : $"已复制图片文件到剪贴板（{fileName}）";
+            ? UiStrings.ImgCopiedBitmapToast(fileName)
+            : UiStrings.ImgCopiedFileToast(fileName);
 
         var hideAfterCopy = services.SettingsManager.GetSnapshot().HideAfterCopy;
         if (hideAfterCopy)
@@ -311,7 +312,7 @@ internal static partial class ImageActionService
 
                 if (!opened)
                 {
-                    error = "剪贴板当前正被其他程序占用，请稍后重试";
+                    error = UiStrings.ImgClipboardBusy;
                     return;
                 }
 
@@ -319,7 +320,7 @@ internal static partial class ImageActionService
                 {
                     if (!EmptyClipboard())
                     {
-                        error = "无法清空系统剪贴板";
+                        error = UiStrings.ImgClipboardClearFailed;
                         return;
                     }
 
@@ -348,7 +349,7 @@ internal static partial class ImageActionService
                     ok = anyWritten;
                     if (!ok)
                     {
-                        error = "写入系统剪贴板失败";
+                        error = UiStrings.ImgClipboardWriteFailed;
                     }
                 }
                 finally
@@ -366,7 +367,7 @@ internal static partial class ImageActionService
         thread.Start();
         if (!thread.Join(TimeSpan.FromSeconds(5)))
         {
-            return (false, false, "写入剪贴板超时");
+            return (false, false, UiStrings.ImgClipboardTimeout);
         }
 
         return (ok, copiedBitmap, error);

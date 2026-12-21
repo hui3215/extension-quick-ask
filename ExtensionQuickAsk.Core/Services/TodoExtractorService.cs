@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Serialization;
 
@@ -176,7 +177,7 @@ public static partial class TodoExtractorService
                     firstNoteLine = firstNoteLine[..99] + "…";
                 }
 
-                sb.AppendLine(CultureInfo.InvariantCulture, $"  - 备注：{firstNoteLine}");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  - {CoreStrings.TodoChecklistNotePrefix}{firstNoteLine}");
             }
         }
 
@@ -186,26 +187,29 @@ public static partial class TodoExtractorService
     public static string BuildAiBreakdownPrompt(TodoItem todo)
     {
         ArgumentNullException.ThrowIfNull(todo);
+        var colon = AppLocalization.IsZh ? "：" : ": ";
         var sb = new StringBuilder(512);
-        sb.AppendLine("请帮我拆解以下待办任务，并给出可直接执行的分步清单（使用 `- [ ]` Markdown Checklist 格式）、预估耗时与关键风险提示：");
+        sb.AppendLine(CoreStrings.TodoBreakdownPromptIntro);
         sb.AppendLine();
-        sb.AppendLine(CultureInfo.InvariantCulture, $"- **任务标题**：{todo.Title}");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"- **优先级**：{TodoMetadata.GetPriorityDisplayName(todo.Priority)}");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"- **当前状态**：{TodoMetadata.GetStatusDisplayName(todo.Status)}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **{CoreStrings.TodoFieldTitle}**{colon}{todo.Title}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **{CoreStrings.TodoFieldPriority}**{colon}{TodoMetadata.GetPriorityDisplayName(todo.Priority)}");
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- **{CoreStrings.TodoFieldStatus}**{colon}{TodoMetadata.GetStatusDisplayName(todo.Status)}");
         if (!string.IsNullOrWhiteSpace(todo.Category))
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"- **分类**：#{todo.Category}");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- **{CoreStrings.TodoFieldCategory}**{colon}#{todo.Category}");
         }
 
         if (todo.DueAtUtc.HasValue)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"- **截止时间**：{TodoQuickInputParser.FormatEditableDateTime(todo.DueAtUtc)}（{TodoQuickInputParser.FormatDueBadge(todo.DueAtUtc)}）");
+            var openParen = AppLocalization.IsZh ? "（" : " (";
+            var closeParen = AppLocalization.IsZh ? "）" : ")";
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- **{CoreStrings.TodoFieldDue}**{colon}{TodoQuickInputParser.FormatEditableDateTime(todo.DueAtUtc)}{openParen}{TodoQuickInputParser.FormatDueBadge(todo.DueAtUtc)}{closeParen}");
         }
 
         if (!string.IsNullOrWhiteSpace(todo.Notes))
         {
             sb.AppendLine();
-            sb.AppendLine("**任务备注**：");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"**{CoreStrings.TodoFieldNotes}**{colon.TrimEnd()}");
             sb.AppendLine(todo.Notes);
         }
 
@@ -215,15 +219,15 @@ public static partial class TodoExtractorService
     public static string BuildAiDailyPlanPrompt(IReadOnlyList<TodoItem> openTodos)
     {
         var sb = new StringBuilder(1024);
-        sb.AppendLine(CultureInfo.InvariantCulture, $"当前时间：{DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)}。");
-        sb.AppendLine("请基于以下未完成待办，结合紧急程度、截止日期与执行依赖，为我规划今天的执行优先级与推荐时间块安排（结论先行，给出清晰的 Top 3 聚焦任务和可执行顺序）：");
+        sb.AppendLine(CoreStrings.TodoDailyPlanHeader(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)));
+        sb.AppendLine(CoreStrings.TodoDailyPlanIntro);
         sb.AppendLine();
 
         foreach (var t in openTodos.Take(30))
         {
-            var due = t.DueAtUtc.HasValue ? $" · 截止 {TodoQuickInputParser.FormatDueBadge(t.DueAtUtc)}" : string.Empty;
+            var due = t.DueAtUtc.HasValue ? CoreStrings.TodoDueInlinePrefix(TodoQuickInputParser.FormatDueBadge(t.DueAtUtc)) : string.Empty;
             var cat = !string.IsNullOrWhiteSpace(t.Category) ? $" · #{t.Category}" : string.Empty;
-            var status = t.Status == TodoStatus.InProgress ? " · [进行中]" : string.Empty;
+            var status = t.Status == TodoStatus.InProgress ? CoreStrings.TodoInProgressInline : string.Empty;
             sb.AppendLine(CultureInfo.InvariantCulture, $"- [{TodoMetadata.GetPriorityDisplayName(t.Priority)}] {t.Title}{status}{cat}{due}");
         }
 

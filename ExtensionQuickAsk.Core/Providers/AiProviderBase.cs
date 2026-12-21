@@ -5,6 +5,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
@@ -99,7 +100,7 @@ public abstract class AiProviderBase : IAiChatProvider
             sw.Stop();
             if (!receivedAny)
             {
-                var emptyMsg = $"接口返回了 HTTP 200，但未解析到任何有效回复内容。请检查 Base URL（{config.BaseUrl}）与所选 API 格式/模型（{targetModel}）是否匹配。（代理：{proxyInfo.DisplayLabel}）";
+                var emptyMsg = CoreStrings.ProviderEmpty200(config.BaseUrl, targetModel, proxyInfo.DisplayLabel);
                 DiagnosticLogger.Log("ConnectivityTest", $"EMPTY_200 elapsed={sw.ElapsedMilliseconds}ms {emptyMsg}");
                 return new ConnectionTestResult(
                     Success: false,
@@ -108,7 +109,7 @@ public abstract class AiProviderBase : IAiChatProvider
                     HttpStatusCode: 200);
             }
 
-            var okMsg = $"连接成功（模型：{targetModel}，首字延迟 {sw.ElapsedMilliseconds} ms，{proxyInfo.DisplayLabel}）";
+            var okMsg = CoreStrings.ProviderConnectionSuccess(targetModel, sw.ElapsedMilliseconds, proxyInfo.DisplayLabel);
             DiagnosticLogger.Log("ConnectivityTest", $"OK elapsed={sw.ElapsedMilliseconds}ms provider={config.ProviderId} model={targetModel}");
             return new ConnectionTestResult(
                 Success: true,
@@ -127,8 +128,8 @@ public abstract class AiProviderBase : IAiChatProvider
         {
             sw.Stop();
             var msg = sw.Elapsed >= TimeSpan.FromSeconds(10)
-                ? $"连接超时未响应（耗时 {sw.Elapsed.TotalSeconds:0.1}s · {proxyInfo.DisplayLabel} · 端点：{endpointPreview}）。如访问海外接口，请在配置页填写本地代理地址（如 http://127.0.0.1:7890）。"
-                : "连通性测试已取消。";
+                ? CoreStrings.ProviderConnectionTimeout(sw.Elapsed.TotalSeconds, proxyInfo.DisplayLabel, endpointPreview)
+                : CoreStrings.ProviderConnectionCanceled;
             DiagnosticLogger.Log("ConnectivityTest", $"CANCELED elapsed={sw.ElapsedMilliseconds}ms msg={msg}");
             return new ConnectionTestResult(false, msg, sw.ElapsedMilliseconds);
         }
@@ -158,7 +159,7 @@ public abstract class AiProviderBase : IAiChatProvider
             return message;
         }
 
-        var extra = $"（耗时 {elapsedMs / 1000.0:0.1}s · {proxyInfo.DisplayLabel} · 端点：{endpointPreview}）";
+        var extra = CoreStrings.ProviderNetworkDiagSuffix(elapsedMs / 1000.0, proxyInfo.DisplayLabel, endpointPreview);
         return message.Contains(proxyInfo.DisplayLabel, StringComparison.Ordinal)
             ? message
             : $"{message} {extra}";
@@ -481,7 +482,7 @@ public abstract class AiProviderBase : IAiChatProvider
 
         var idleSeconds = ResolveDisplayTimeoutSeconds(chunkIdleTimeout, 60);
         return new AiProviderException(
-            $"流式响应空闲超时（连续超过 {idleSeconds} 秒未收到新数据），已保留已生成内容，可点击继续生成或稍后重试。",
+            CoreStrings.ProviderStreamIdleTimeout(idleSeconds),
             innerException: innerException);
     }
 
@@ -489,17 +490,17 @@ public abstract class AiProviderBase : IAiChatProvider
     {
         if (string.IsNullOrWhiteSpace(config.BaseUrl) || !Uri.TryCreate(config.BaseUrl.Trim(), UriKind.Absolute, out _))
         {
-            throw new AiProviderException($"[{config.DisplayName}] Base URL 无效，请在「模型与 API 配置」中检查地址。");
+            throw new AiProviderException(CoreStrings.ProviderInvalidBaseUrl(config.DisplayName));
         }
 
         if (string.IsNullOrWhiteSpace(config.DefaultModel))
         {
-            throw new AiProviderException($"[{config.DisplayName}] 未配置默认模型名称。");
+            throw new AiProviderException(CoreStrings.ProviderMissingDefaultModel(config.DisplayName));
         }
 
         if (string.IsNullOrWhiteSpace(apiKey) && !IsLocalEndpoint(config.BaseUrl))
         {
-            throw new AiProviderException($"[{config.DisplayName}] 尚未配置 API Key，请前往「模型与 API 配置」填写密钥。");
+            throw new AiProviderException(CoreStrings.ProviderMissingApiKey(config.DisplayName));
         }
     }
 
@@ -536,18 +537,7 @@ public abstract class AiProviderBase : IAiChatProvider
         }
 
         var detail = ExtractServerErrorMessage(rawBody);
-        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
-
-        var friendly = statusCode switch
-        {
-            400 => $"[{providerName}] 请求参数错误 (400)，请检查模型名称（{model}）或请求参数。{detailSuffix}",
-            401 => $"[{providerName}] API Key 认证失败 (401)：密钥无效或已过期，请检查配置。{detailSuffix}",
-            403 => $"[{providerName}] 访问被拒绝 (403)：当前密钥无权访问此接口或模型（{model}）。{detailSuffix}",
-            404 => $"[{providerName}] 接口或模型不存在 (404)：请检查 Base URL 与模型名称（{model}）。{detailSuffix}",
-            429 => $"[{providerName}] 触发限流或余额不足 (429)：请求过于频繁或配额已用尽，请稍后重试。{detailSuffix}",
-            >= 500 and < 600 => $"[{providerName}] 服务端暂时异常 ({statusCode})，请稍后重试。{detailSuffix}",
-            _ => $"[{providerName}] 请求失败 (HTTP {statusCode})。{detailSuffix}",
-        };
+        var friendly = CoreStrings.ProviderHttpStatusError(statusCode, providerName, model, detail);
 
         throw new AiProviderException(friendly, statusCode);
     }
@@ -561,16 +551,16 @@ public abstract class AiProviderBase : IAiChatProvider
 
         if (ex is TaskCanceledException or OperationCanceledException or TimeoutException)
         {
-            return $"请求超时（超过 {timeoutSeconds} 秒未响应），请检查网络连接、Base URL 或 HTTP 代理设置。";
+            return CoreStrings.ProviderRequestTimeout(timeoutSeconds);
         }
 
         if (ex is HttpRequestException httpEx)
         {
             var reason = httpEx.InnerException?.Message ?? httpEx.Message;
-            return $"网络连接失败：{SanitizeErrorText(reason)}。请检查 Base URL、网络或 HTTP 代理配置。";
+            return CoreStrings.ProviderNetworkFailed(SanitizeErrorText(reason));
         }
 
-        return $"请求发生异常：{SanitizeErrorText(ex.Message)}";
+        return CoreStrings.ProviderRequestException(SanitizeErrorText(ex.Message));
     }
 
     protected static string ExtractServerErrorMessage(string rawBody)

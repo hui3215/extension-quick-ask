@@ -3,6 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
@@ -107,13 +108,13 @@ public static partial class WebPageContentFetcher
 
         if (!url.IsAbsoluteUri || url.Scheme is not ("http" or "https"))
         {
-            return new WebPageFetchResult(false, url.ToString(), string.Empty, string.Empty, "仅支持抓取 http/https 网页链接。");
+            return new WebPageFetchResult(false, url.ToString(), string.Empty, string.Empty, CoreStrings.WebFetchHttpOnly);
         }
 
         var effectiveMaxChars = Math.Clamp(maxExtractedChars, 1000, 15_000);
         if (blockPrivateNetwork && IsPrivateOrLocalUri(url))
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, "安全限制：AI 工具禁止访问本机或内网/保留网段地址。");
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, CoreStrings.WebFetchPrivateBlocked);
         }
 
         var effectiveTimeoutSeconds = Math.Clamp(timeoutSeconds, 5, 30);
@@ -143,7 +144,7 @@ public static partial class WebPageContentFetcher
             var finalUri = resp.RequestMessage?.RequestUri ?? url;
             if (!resp.IsSuccessStatusCode)
             {
-                return new WebPageFetchResult(false, finalUri.AbsoluteUri, string.Empty, string.Empty, $"网页返回 HTTP {(int)resp.StatusCode}。");
+                return new WebPageFetchResult(false, finalUri.AbsoluteUri, string.Empty, string.Empty, CoreStrings.WebFetchHttpStatus((int)resp.StatusCode));
             }
 
             await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
@@ -157,7 +158,7 @@ public static partial class WebPageContentFetcher
                 var imageBlock = FormatExtractedImageBlock(ExtractImageUrlsFromHtml(rawText, finalUri));
                 if (string.IsNullOrWhiteSpace(extracted) && string.IsNullOrWhiteSpace(imageBlock))
                 {
-                    return new WebPageFetchResult(false, finalUri.AbsoluteUri, title, string.Empty, "未能从该网页提取到有效正文（可能是纯前端动态渲染页面）。");
+                    return new WebPageFetchResult(false, finalUri.AbsoluteUri, title, string.Empty, CoreStrings.WebFetchNoReadableText);
                 }
 
                 if (string.IsNullOrWhiteSpace(imageBlock))
@@ -174,7 +175,7 @@ public static partial class WebPageContentFetcher
 
             var plain = NormalizeWhitespace(rawText);
             return string.IsNullOrWhiteSpace(plain)
-                ? new WebPageFetchResult(false, finalUri.AbsoluteUri, finalUri.Host, string.Empty, "目标页面正文为空。")
+                ? new WebPageFetchResult(false, finalUri.AbsoluteUri, finalUri.Host, string.Empty, CoreStrings.WebFetchEmptyBody)
                 : new WebPageFetchResult(true, finalUri.AbsoluteUri, finalUri.Host, Truncate(plain, effectiveMaxChars));
         }
         catch (NetworkSafetyException ex)
@@ -183,11 +184,11 @@ public static partial class WebPageContentFetcher
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, $"抓取网页超时（{effectiveTimeoutSeconds} 秒）。");
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, CoreStrings.WebFetchTimeout(effectiveTimeoutSeconds));
         }
         catch (Exception ex)
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, $"抓取网页失败：{SecretRedactor.Redact(ex.Message)}");
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, CoreStrings.WebFetchFailed(SecretRedactor.Redact(ex.Message)));
         }
     }
 
@@ -204,7 +205,7 @@ public static partial class WebPageContentFetcher
         var proxyKey = settings.HttpProxy?.Trim() ?? string.Empty;
         if (!string.IsNullOrEmpty(proxyKey) && !Uri.TryCreate(proxyKey, UriKind.Absolute, out _))
         {
-            throw new InvalidOperationException($"HTTP 代理地址格式无效：{settings.HttpProxy}（示例：http://127.0.0.1:7890）。");
+            throw new InvalidOperationException(CoreStrings.InvalidGlobalProxyFormat(settings.HttpProxy ?? string.Empty));
         }
 
         return PooledClients.GetOrAdd(proxyKey, static key =>
@@ -328,7 +329,7 @@ public static partial class WebPageContentFetcher
                  prop.Equals("og:image:secure_url", StringComparison.OrdinalIgnoreCase) ||
                  prop.Equals("twitter:image", StringComparison.OrdinalIgnoreCase)))
             {
-                TryAddCandidate(ExtractHtmlAttribute(tag, "content"), "主图");
+                TryAddCandidate(ExtractHtmlAttribute(tag, "content"), CoreStrings.WebFetchPrimaryImageAlt);
             }
         }
 
@@ -358,7 +359,7 @@ public static partial class WebPageContentFetcher
         }
 
         var sb = new StringBuilder(256);
-        sb.Append("[页面图片直链]");
+        sb.Append(CoreStrings.WebFetchPageImagesHeader);
         foreach (var (alt, url) in images)
         {
             sb.Append('\n').Append("- ");
@@ -554,7 +555,7 @@ public static partial class WebPageContentFetcher
     }
 
     private static string Truncate(string text, int maxChars) =>
-        text.Length <= maxChars ? text : text[..maxChars] + "\n\n[正文已截断]";
+        text.Length <= maxChars ? text : text[..maxChars] + "\n\n" + CoreStrings.WebFetchContentTruncated;
 
     [GeneratedRegex(@"<title[^>]*>([\s\S]*?)</title>", RegexOptions.Compiled | RegexOptions.IgnoreCase)]
     private static partial Regex HtmlTitleRegex();

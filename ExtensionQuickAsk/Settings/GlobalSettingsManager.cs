@@ -5,7 +5,9 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Localization;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 
 namespace ExtensionQuickAsk.Settings;
@@ -15,6 +17,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private const string SettingsNamespace = "quickask";
 
     private readonly Lock _providerChoicesLock = new();
+    private readonly ChoiceSetSetting _language;
     private readonly ChoiceSetSetting _defaultProvider;
     private readonly TextSetting _defaultSystemPrompt;
     private readonly TextSetting _temperature;
@@ -39,12 +42,15 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly ChoiceSetSetting _webSearchEngine;
     private readonly TextSetting _webSearchMaxResults;
     private readonly ToggleSetting _showEstimatedCostInTokenStats;
+    private IReadOnlyList<ProviderConfig>? _lastSyncedProviders;
 
     public GlobalSettingsManager()
     {
         FilePath = Path.Combine(Utilities.BaseSettingsPath("ExtensionQuickAsk"), "settings.json");
 
-        var (persistedDefaultProvider, legacyNotificationsDisabled) = PeekPersistedSettings(FilePath);
+        var (persistedLanguage, persistedDefaultProvider, legacyNotificationsDisabled) = PeekPersistedSettings(FilePath);
+        AppLocalization.SetPreference(persistedLanguage, notifyListeners: false);
+
         var initialProviderChoices = BuildBuiltInProviderChoices();
         if (!string.IsNullOrWhiteSpace(persistedDefaultProvider) &&
             !initialProviderChoices.Any(c => string.Equals(c.Value, persistedDefaultProvider, StringComparison.OrdinalIgnoreCase)))
@@ -54,10 +60,19 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
                 persistedDefaultProvider));
         }
 
+        _language = new ChoiceSetSetting(
+            Namespaced("language"),
+            UiStrings.SettingLanguageLabel,
+            UiStrings.SettingLanguageDesc,
+            BuildLanguageChoices())
+        {
+            Value = AppLanguageMetadata.ToSettingValue(AppLanguageMetadata.ParsePreference(persistedLanguage)),
+        };
+
         _defaultProvider = new ChoiceSetSetting(
             Namespaced("defaultProvider"),
-            "默认 AI 服务商",
-            "快速提问和新建会话默认使用的平台（支持内置与已启用的自定义服务商；API Key 请在「模型与 API 配置」中安全配置）",
+            UiStrings.SettingDefaultProviderLabel,
+            UiStrings.SettingDefaultProviderDesc,
             initialProviderChoices)
         {
             Value = !string.IsNullOrWhiteSpace(persistedDefaultProvider)
@@ -67,18 +82,18 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _defaultSystemPrompt = new TextSetting(
             Namespaced("defaultSystemPrompt"),
-            "默认 System Prompt",
-            "新会话未单独指定系统提示词时自动使用",
-            GlobalChatSettings.Default.DefaultSystemPrompt)
+            UiStrings.SettingDefaultSystemPromptLabel,
+            UiStrings.SettingDefaultSystemPromptDesc,
+            GlobalChatSettings.GetDefaultSystemPrompt())
         {
             Multiline = true,
-            Placeholder = "输入全局系统提示词…",
+            Placeholder = UiStrings.SettingDefaultSystemPromptPlaceholder,
         };
 
         _temperature = new TextSetting(
             Namespaced("temperature"),
-            "默认 Temperature (0.0 ~ 2.0)",
-            "控制回复随机性，值越低越确定、越高越发散（默认 0.7）",
+            UiStrings.SettingTemperatureLabel,
+            UiStrings.SettingTemperatureDesc,
             "0.7")
         {
             Placeholder = "0.7",
@@ -86,8 +101,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _timeoutSeconds = new TextSetting(
             Namespaced("timeoutSeconds"),
-            "请求超时时间（秒）",
-            "单次对话流式请求的超时上限（10 ~ 600 秒，默认 120）",
+            UiStrings.SettingTimeoutLabel,
+            UiStrings.SettingTimeoutDesc,
             "120")
         {
             Placeholder = "120",
@@ -95,8 +110,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _httpProxy = new TextSetting(
             Namespaced("httpProxy"),
-            "HTTP 代理地址（可选）",
-            "如需通过代理访问海外 AI 服务，填写例如 http://127.0.0.1:7890；留空则使用系统网络",
+            UiStrings.SettingProxyLabel,
+            UiStrings.SettingProxyDesc,
             string.Empty)
         {
             Placeholder = "http://127.0.0.1:7890",
@@ -104,8 +119,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _maxContextTurns = new TextSetting(
             Namespaced("maxContextTurns"),
-            "上下文携带最大轮数",
-            "发送给模型时仅携带最近 K 轮有效对话，控制 Token 消耗（默认 10 轮）",
+            UiStrings.SettingMaxContextTurnsLabel,
+            UiStrings.SettingMaxContextTurnsDesc,
             "10")
         {
             Placeholder = "10",
@@ -113,8 +128,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _maxRenderedTurns = new TextSetting(
             Namespaced("maxRenderedTurns"),
-            "对话页默认渲染最近轮数",
-            "打开长会话时仅渲染最近 N 轮 Markdown 保证毫秒级响应，更多历史通过分页查看（默认 8 轮）",
+            UiStrings.SettingMaxRenderedTurnsLabel,
+            UiStrings.SettingMaxRenderedTurnsDesc,
             "8")
         {
             Placeholder = "8",
@@ -122,8 +137,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _streamThrottleMs = new TextSetting(
             Namespaced("streamThrottleMs"),
-            "流式刷新节流间隔（毫秒）",
-            "合并高频 SSE Token 刷新以防止界面抖动（推荐 80 ~ 150，默认 100）",
+            UiStrings.SettingStreamThrottleLabel,
+            UiStrings.SettingStreamThrottleDesc,
             "100")
         {
             Placeholder = "100",
@@ -132,71 +147,62 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         // Single source of truth for desktop notification policy (eliminates conflict with legacy boolean toggle)
         _notificationMode = new ChoiceSetSetting(
             Namespaced("notificationMode"),
-            "后台桌面通知策略",
-            "关闭命令面板后，控制后台任务完成或异常时是否弹出 Windows 桌面通知（选择静音即关闭所有后台通知）",
-            [
-                new ChoiceSetSetting.Choice("完成与异常均通知", "all"),
-                new ChoiceSetSetting.Choice("仅请求异常时通知", "errorsOnly"),
-                new ChoiceSetSetting.Choice("静音/关闭所有后台通知", "muted"),
-            ])
+            UiStrings.SettingNotifModeLabel,
+            UiStrings.SettingNotifModeDesc,
+            BuildNotificationModeChoices())
         {
             Value = "all",
         };
 
         _silentDesktopNotifications = new ToggleSetting(
             Namespaced("silentDesktopNotifications"),
-            "桌面通知静音弹出",
-            "仅显示视觉通知卡片，不播放 Windows 提示音",
+            UiStrings.SettingSilentNotifLabel,
+            UiStrings.SettingSilentNotifDesc,
             false);
 
         _hideAfterCopy = new ToggleSetting(
             Namespaced("hideAfterCopy"),
-            "复制回复/代码块后自动隐藏面板",
-            "按 Ctrl+Shift+C / Ctrl+Shift+K 复制后自动隐藏面板回到原窗口，同时保留当前会话现场",
+            UiStrings.SettingHideAfterCopyLabel,
+            UiStrings.SettingHideAfterCopyDesc,
             true);
 
         _collapseReasoningWhenDone = new ToggleSetting(
             Namespaced("collapseReasoningWhenDone"),
-            "推理模型回复完成后自动折叠思考链",
-            "正文开始输出或完成后自动将思考过程折叠为单行摘要，按 Ctrl+Shift+T 可随时展开/收起",
+            UiStrings.SettingCollapseReasoningLabel,
+            UiStrings.SettingCollapseReasoningDesc,
             true);
 
         _autoScrollDuringStreaming = new ToggleSetting(
             Namespaced("autoScrollDuringStreaming"),
-            "流式回复时自动滚动到底部",
-            "AI 流式输出时自动跟随最新内容；若手动向上滚动阅读前文则自动暂停跟随，滚回底部或发起新追问后恢复",
+            UiStrings.SettingAutoScrollLabel,
+            UiStrings.SettingAutoScrollDesc,
             true);
 
         _mermaidRenderMode = new ChoiceSetSetting(
             Namespaced("mermaidRenderMode"),
-            "Mermaid 图表渲染隐私策略",
-            "默认仅使用本地离线 WebView2 渲染，绝不将图表源码发送到任何第三方公网服务器",
-            [
-                new ChoiceSetSetting.Choice("仅本地离线渲染（推荐 · 零外发）", "localOnly"),
-                new ChoiceSetSetting.Choice("本地优先，失败时允许在线回退", "localWithOnlineFallback"),
-                new ChoiceSetSetting.Choice("仅在线渲染（kroki.io / mermaid.ink）", "onlineOnly"),
-                new ChoiceSetSetting.Choice("关闭图表渲染（仅保留源码块）", "off"),
-            ])
+            UiStrings.SettingMermaidModeLabel,
+            UiStrings.SettingMermaidModeDesc,
+            BuildMermaidModeChoices())
         {
             Value = "localOnly",
         };
 
         _allowRemoteImageLoading = new ToggleSetting(
             Namespaced("allowRemoteImageLoading"),
-            "允许自动加载 AI 输出中的远程图片",
-            "开启后自动拉取并本地缓存 Markdown 中的 http(s):// 图片；关闭后不再向第三方图片服务器发起外网请求",
+            UiStrings.SettingRemoteImagesLabel,
+            UiStrings.SettingRemoteImagesDesc,
             true);
 
         _enableLongTermMemory = new ToggleSetting(
             Namespaced("enableLongTermMemory"),
-            "启用 AI 长期记忆（Memory）",
-            "在对话中自动召回常驻与相关的本地长期记忆并按预算注入上下文（零额外网络请求）",
+            UiStrings.SettingMemoryEnableLabel,
+            UiStrings.SettingMemoryEnableDesc,
             true);
 
         _memoryMaxInjectItems = new TextSetting(
             Namespaced("memoryMaxInjectItems"),
-            "单次对话最大注入记忆条数",
-            "控制每次请求最多注入的长期记忆条目数（1 ~ 30，默认 8）",
+            UiStrings.SettingMemoryMaxItemsLabel,
+            UiStrings.SettingMemoryMaxItemsDesc,
             "8")
         {
             Placeholder = "8",
@@ -204,8 +210,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _memoryMaxInjectChars = new TextSetting(
             Namespaced("memoryMaxInjectChars"),
-            "单次对话最大注入记忆字符数",
-            "控制每次注入记忆的字符预算上限，防止挤占上下文窗口（200 ~ 6000，默认 1200）",
+            UiStrings.SettingMemoryMaxCharsLabel,
+            UiStrings.SettingMemoryMaxCharsDesc,
             "1200")
         {
             Placeholder = "1200",
@@ -213,44 +219,35 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _enableTodoReminders = new ToggleSetting(
             Namespaced("enableTodoReminders"),
-            "启用待办事项（Todo）到期桌面提醒",
-            "后台每分钟扫描设定了提醒时间的未完成待办，到期时弹出 Windows 原生通知（遵守静音策略）",
+            UiStrings.SettingTodoRemindersLabel,
+            UiStrings.SettingTodoRemindersDesc,
             true);
 
         _enableTodoToolsInChat = new ToggleSetting(
             Namespaced("enableTodoToolsInChat"),
-            "在 AI 对话中启用 Todo 工具调用（Function Calling）",
-            "全局允许 AI 调用本地待办工具（单个工具的独立开关与默认参数可在「模型与 API 配置 → AI 工具管理」中细调）",
+            UiStrings.SettingTodoToolsLabel,
+            UiStrings.SettingTodoToolsDesc,
             true);
 
         _enableWebSearchToolsInChat = new ToggleSetting(
             Namespaced("enableWebSearchToolsInChat"),
-            "在 AI 对话中启用联网搜索工具（web_search / fetch_webpage）",
-            "全局允许 AI 联网检索并精读网页正文（单个工具开关、搜索引擎与抓取参数可在「模型与 API 配置 → AI 工具管理」中细调）",
+            UiStrings.SettingWebSearchToolsLabel,
+            UiStrings.SettingWebSearchToolsDesc,
             true);
 
         _webSearchEngine = new ChoiceSetSetting(
             Namespaced("webSearchEngine"),
-            "默认联网搜索引擎",
-            "默认免 Key 开箱即用；Tavily / Brave / Serper / 博查 / SearXNG 请在「模型与 API 配置 → 联网搜索引擎配置」中安全设置密钥或地址",
-            [
-                new ChoiceSetSetting.Choice("自动（免 Key · Bing RSS 优先，DuckDuckGo 回退）", WebSearchEngineIds.Auto),
-                new ChoiceSetSetting.Choice("Bing RSS（免 Key）", WebSearchEngineIds.Bing),
-                new ChoiceSetSetting.Choice("DuckDuckGo HTML（免 Key）", WebSearchEngineIds.DuckDuckGo),
-                new ChoiceSetSetting.Choice("Tavily Search API（需配 Key）", WebSearchEngineIds.Tavily),
-                new ChoiceSetSetting.Choice("Brave Search API（需配 Key）", WebSearchEngineIds.Brave),
-                new ChoiceSetSetting.Choice("Serper / Google Search API（需配 Key）", WebSearchEngineIds.Serper),
-                new ChoiceSetSetting.Choice("博查 Bocha AI Search（中文友好 · 需配 Key）", WebSearchEngineIds.Bocha),
-                new ChoiceSetSetting.Choice("自建 SearXNG 实例（需配 URL）", WebSearchEngineIds.SearXng),
-            ])
+            UiStrings.SettingWebSearchEngineLabel,
+            UiStrings.SettingWebSearchEngineDesc,
+            BuildWebSearchEngineChoices())
         {
             Value = WebSearchEngineIds.Auto,
         };
 
         _webSearchMaxResults = new TextSetting(
             Namespaced("webSearchMaxResults"),
-            "单次联网搜索默认返回条数",
-            "控制 web_search 工具默认返回给模型的搜索结果数量（1 ~ 10，默认 5）",
+            UiStrings.SettingWebSearchMaxResultsLabel,
+            UiStrings.SettingWebSearchMaxResultsDesc,
             "5")
         {
             Placeholder = "5",
@@ -258,10 +255,11 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _showEstimatedCostInTokenStats = new ToggleSetting(
             Namespaced("showEstimatedCostInTokenStats"),
-            "在 Token 统计页显示参考费用估算",
-            "基于本地模型单价表在统计看板与报告中展示参考 USD 费用（本地纯计算，不产生外部请求）",
+            UiStrings.SettingShowEstimatedCostLabel,
+            UiStrings.SettingShowEstimatedCostDesc,
             true);
 
+        Settings.Add(_language);
         Settings.Add(_defaultProvider);
         Settings.Add(_defaultSystemPrompt);
         Settings.Add(_temperature);
@@ -289,6 +287,8 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         LoadSettings();
 
+        var langChangedAfterLoad = AppLocalization.SetPreference(_language.Value, notifyListeners: false);
+
         // Migrate legacy boolean disable flag into single-source three-state notification mode
         var migratedLegacyNotification = false;
         if (legacyNotificationsDisabled && !string.Equals(_notificationMode.Value, "muted", StringComparison.OrdinalIgnoreCase))
@@ -303,19 +303,153 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             _defaultProvider.Value = persistedDefaultProvider;
         }
 
-        if (migratedLegacyNotification)
+        // Keep unmodified built-in default system prompt aligned with active language
+        var syncedDefaultPrompt = SyncUnmodifiedDefaultSystemPrompt();
+
+        if (langChangedAfterLoad)
+        {
+            RefreshLocalizedMetadata();
+        }
+
+        if (migratedLegacyNotification || syncedDefaultPrompt)
         {
             SaveSettings();
         }
 
         Settings.SettingsChanged += (_, _) =>
         {
+            var langChanged = AppLocalization.SetPreference(_language.Value, notifyListeners: false);
+            if (langChanged)
+            {
+                RefreshLocalizedMetadata();
+            }
+
             SaveSettings();
+
+            if (langChanged)
+            {
+                var current = AppLocalization.CurrentLanguage;
+                AppLocalization.NotifyLanguageChanged(current);
+                LanguageChanged?.Invoke(current);
+            }
+
             Changed?.Invoke();
         };
     }
 
     public event Action? Changed;
+
+    public event Action<AppLanguage>? LanguageChanged;
+
+    public void RefreshLocalizedMetadata()
+    {
+        _language.Label = UiStrings.SettingLanguageLabel;
+        _language.Description = UiStrings.SettingLanguageDesc;
+        UpdateChoiceListPreservingValue(_language, BuildLanguageChoices());
+
+        _defaultProvider.Label = UiStrings.SettingDefaultProviderLabel;
+        _defaultProvider.Description = UiStrings.SettingDefaultProviderDesc;
+
+        _defaultSystemPrompt.Label = UiStrings.SettingDefaultSystemPromptLabel;
+        _defaultSystemPrompt.Description = UiStrings.SettingDefaultSystemPromptDesc;
+        _defaultSystemPrompt.Placeholder = UiStrings.SettingDefaultSystemPromptPlaceholder;
+        SyncUnmodifiedDefaultSystemPrompt();
+
+        _temperature.Label = UiStrings.SettingTemperatureLabel;
+        _temperature.Description = UiStrings.SettingTemperatureDesc;
+
+        _timeoutSeconds.Label = UiStrings.SettingTimeoutLabel;
+        _timeoutSeconds.Description = UiStrings.SettingTimeoutDesc;
+
+        _httpProxy.Label = UiStrings.SettingProxyLabel;
+        _httpProxy.Description = UiStrings.SettingProxyDesc;
+
+        _maxContextTurns.Label = UiStrings.SettingMaxContextTurnsLabel;
+        _maxContextTurns.Description = UiStrings.SettingMaxContextTurnsDesc;
+
+        _maxRenderedTurns.Label = UiStrings.SettingMaxRenderedTurnsLabel;
+        _maxRenderedTurns.Description = UiStrings.SettingMaxRenderedTurnsDesc;
+
+        _streamThrottleMs.Label = UiStrings.SettingStreamThrottleLabel;
+        _streamThrottleMs.Description = UiStrings.SettingStreamThrottleDesc;
+
+        _notificationMode.Label = UiStrings.SettingNotifModeLabel;
+        _notificationMode.Description = UiStrings.SettingNotifModeDesc;
+        UpdateChoiceListPreservingValue(_notificationMode, BuildNotificationModeChoices());
+
+        _silentDesktopNotifications.Label = UiStrings.SettingSilentNotifLabel;
+        _silentDesktopNotifications.Description = UiStrings.SettingSilentNotifDesc;
+
+        _hideAfterCopy.Label = UiStrings.SettingHideAfterCopyLabel;
+        _hideAfterCopy.Description = UiStrings.SettingHideAfterCopyDesc;
+
+        _collapseReasoningWhenDone.Label = UiStrings.SettingCollapseReasoningLabel;
+        _collapseReasoningWhenDone.Description = UiStrings.SettingCollapseReasoningDesc;
+
+        _autoScrollDuringStreaming.Label = UiStrings.SettingAutoScrollLabel;
+        _autoScrollDuringStreaming.Description = UiStrings.SettingAutoScrollDesc;
+
+        _mermaidRenderMode.Label = UiStrings.SettingMermaidModeLabel;
+        _mermaidRenderMode.Description = UiStrings.SettingMermaidModeDesc;
+        UpdateChoiceListPreservingValue(_mermaidRenderMode, BuildMermaidModeChoices());
+
+        _allowRemoteImageLoading.Label = UiStrings.SettingRemoteImagesLabel;
+        _allowRemoteImageLoading.Description = UiStrings.SettingRemoteImagesDesc;
+
+        _enableLongTermMemory.Label = UiStrings.SettingMemoryEnableLabel;
+        _enableLongTermMemory.Description = UiStrings.SettingMemoryEnableDesc;
+
+        _memoryMaxInjectItems.Label = UiStrings.SettingMemoryMaxItemsLabel;
+        _memoryMaxInjectItems.Description = UiStrings.SettingMemoryMaxItemsDesc;
+
+        _memoryMaxInjectChars.Label = UiStrings.SettingMemoryMaxCharsLabel;
+        _memoryMaxInjectChars.Description = UiStrings.SettingMemoryMaxCharsDesc;
+
+        _enableTodoReminders.Label = UiStrings.SettingTodoRemindersLabel;
+        _enableTodoReminders.Description = UiStrings.SettingTodoRemindersDesc;
+
+        _enableTodoToolsInChat.Label = UiStrings.SettingTodoToolsLabel;
+        _enableTodoToolsInChat.Description = UiStrings.SettingTodoToolsDesc;
+
+        _enableWebSearchToolsInChat.Label = UiStrings.SettingWebSearchToolsLabel;
+        _enableWebSearchToolsInChat.Description = UiStrings.SettingWebSearchToolsDesc;
+
+        _webSearchEngine.Label = UiStrings.SettingWebSearchEngineLabel;
+        _webSearchEngine.Description = UiStrings.SettingWebSearchEngineDesc;
+        UpdateChoiceListPreservingValue(_webSearchEngine, BuildWebSearchEngineChoices());
+
+        _webSearchMaxResults.Label = UiStrings.SettingWebSearchMaxResultsLabel;
+        _webSearchMaxResults.Description = UiStrings.SettingWebSearchMaxResultsDesc;
+
+        _showEstimatedCostInTokenStats.Label = UiStrings.SettingShowEstimatedCostLabel;
+        _showEstimatedCostInTokenStats.Description = UiStrings.SettingShowEstimatedCostDesc;
+
+        IReadOnlyList<ProviderConfig>? cachedProviders;
+        lock (_providerChoicesLock)
+        {
+            cachedProviders = _lastSyncedProviders;
+        }
+
+        if (cachedProviders is { Count: > 0 })
+        {
+            SyncAvailableProviders(cachedProviders);
+        }
+        else
+        {
+            lock (_providerChoicesLock)
+            {
+                var currentValue = _defaultProvider.Value?.Trim();
+                var choices = BuildBuiltInProviderChoices();
+                if (!string.IsNullOrWhiteSpace(currentValue) &&
+                    !choices.Any(c => string.Equals(c.Value, currentValue, StringComparison.OrdinalIgnoreCase)))
+                {
+                    choices.Add(new ChoiceSetSetting.Choice(FormatFallbackProviderLabel(currentValue), currentValue));
+                }
+
+                UpdateChoiceListPreservingValue(_defaultProvider, choices);
+            }
+        }
+    }
 
     public void SyncAvailableProviders(IReadOnlyList<ProviderConfig>? providers)
     {
@@ -326,6 +460,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         lock (_providerChoicesLock)
         {
+            _lastSyncedProviders = providers;
             var currentValue = _defaultProvider.Value?.Trim();
             var nextChoices = new List<ChoiceSetSetting.Choice>(providers.Count + 1);
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -336,7 +471,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
                 var id = builtIn.ToProviderId();
                 var match = providers.FirstOrDefault(p => string.Equals(p.ProviderId, id, StringComparison.OrdinalIgnoreCase));
                 var label = !string.IsNullOrWhiteSpace(match?.DisplayName)
-                    ? match.DisplayName.Trim()
+                    ? CoreStrings.ResolveLocalizedProviderDisplayName(id, match.DisplayName.Trim())
                     : AiProviderMetadata.GetDefaultDisplayName(builtIn);
                 if (seen.Add(id))
                 {
@@ -358,7 +493,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
                 var label = string.IsNullOrWhiteSpace(custom.DisplayName)
                     ? FormatFallbackProviderLabel(id)
-                    : $"{custom.DisplayName.Trim()}（自定义）";
+                    : UiStrings.ProviderCustomSuffix(custom.DisplayName.Trim());
                 nextChoices.Add(new ChoiceSetSetting.Choice(label, id));
             }
 
@@ -367,7 +502,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             {
                 var disabledMatch = providers.FirstOrDefault(p => string.Equals(p.ProviderId, currentValue, StringComparison.OrdinalIgnoreCase));
                 var label = !string.IsNullOrWhiteSpace(disabledMatch?.DisplayName)
-                    ? $"{disabledMatch.DisplayName.Trim()}（当前已选）"
+                    ? UiStrings.ProviderSelectedSuffix(disabledMatch.DisplayName.Trim())
                     : FormatFallbackProviderLabel(currentValue);
                 nextChoices.Add(new ChoiceSetSetting.Choice(label, currentValue));
             }
@@ -397,7 +532,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
                     new(
                         string.IsNullOrWhiteSpace(displayName)
                             ? FormatFallbackProviderLabel(normalized)
-                            : $"{displayName.Trim()}（自定义）",
+                            : UiStrings.ProviderCustomSuffix(displayName.Trim()),
                         normalized),
                 };
                 _defaultProvider.Choices = updated;
@@ -506,6 +641,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         return new GlobalChatSettings
         {
+            Language = AppLanguageMetadata.ParsePreference(_language.Value),
             DefaultProviderId = providerId,
             DefaultSystemPrompt = _defaultSystemPrompt.Value ?? string.Empty,
             Temperature = temperature,
@@ -534,14 +670,86 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         };
     }
 
-    private static List<ChoiceSetSetting.Choice> BuildBuiltInProviderChoices() =>
+    private bool SyncUnmodifiedDefaultSystemPrompt()
+    {
+        if (!GlobalChatSettings.IsBuiltInDefaultSystemPrompt(_defaultSystemPrompt.Value))
+        {
+            return false;
+        }
+
+        var localizedDefault = GlobalChatSettings.GetDefaultSystemPrompt();
+        if (string.Equals(_defaultSystemPrompt.Value, localizedDefault, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        _defaultSystemPrompt.Value = localizedDefault;
+        return true;
+    }
+
+    private static void UpdateChoiceListPreservingValue(
+        ChoiceSetSetting setting,
+        List<ChoiceSetSetting.Choice> nextChoices)
+    {
+        var currentValue = setting.Value;
+        if (!AreChoicesEqual(setting.Choices, nextChoices))
+        {
+            setting.Choices = nextChoices;
+        }
+
+        if (!string.IsNullOrWhiteSpace(currentValue) &&
+            !string.Equals(setting.Value, currentValue, StringComparison.Ordinal))
+        {
+            setting.Value = currentValue;
+        }
+    }
+
+    private static List<ChoiceSetSetting.Choice> BuildLanguageChoices() =>
     [
-        new ChoiceSetSetting.Choice("OpenAI / 兼容接口", AiProviderMetadata.OpenAiId),
-        new ChoiceSetSetting.Choice("Anthropic (Claude)", AiProviderMetadata.AnthropicId),
-        new ChoiceSetSetting.Choice("DeepSeek", AiProviderMetadata.DeepSeekId),
-        new ChoiceSetSetting.Choice("Google Gemini", AiProviderMetadata.GeminiId),
-        new ChoiceSetSetting.Choice("智谱 GLM (ZhipuAI)", AiProviderMetadata.ZhipuId),
+        new ChoiceSetSetting.Choice(UiStrings.SettingLanguageAuto, AppLanguageMetadata.AutoValue),
+        new ChoiceSetSetting.Choice(UiStrings.SettingLanguageZh, AppLanguageMetadata.ZhCnValue),
+        new ChoiceSetSetting.Choice(UiStrings.SettingLanguageEn, AppLanguageMetadata.EnUsValue),
     ];
+
+    private static List<ChoiceSetSetting.Choice> BuildNotificationModeChoices() =>
+    [
+        new ChoiceSetSetting.Choice(UiStrings.SettingNotifAll, "all"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingNotifErrorsOnly, "errorsOnly"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingNotifMuted, "muted"),
+    ];
+
+    private static List<ChoiceSetSetting.Choice> BuildMermaidModeChoices() =>
+    [
+        new ChoiceSetSetting.Choice(UiStrings.SettingMermaidLocalOnly, "localOnly"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingMermaidLocalFallback, "localWithOnlineFallback"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingMermaidOnlineOnly, "onlineOnly"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingMermaidOff, "off"),
+    ];
+
+    private static List<ChoiceSetSetting.Choice> BuildWebSearchEngineChoices() =>
+    [
+        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Auto), WebSearchEngineIds.Auto),
+        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Bing), WebSearchEngineIds.Bing),
+        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.DuckDuckGo), WebSearchEngineIds.DuckDuckGo),
+        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Tavily), WebSearchEngineIds.Tavily),
+        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Brave), WebSearchEngineIds.Brave),
+        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Serper), WebSearchEngineIds.Serper),
+        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Bocha), WebSearchEngineIds.Bocha),
+        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.SearXng), WebSearchEngineIds.SearXng),
+    ];
+
+    private static List<ChoiceSetSetting.Choice> BuildBuiltInProviderChoices()
+    {
+        var choices = new List<ChoiceSetSetting.Choice>(AiProviderMetadata.AllProviders.Count);
+        foreach (var builtIn in AiProviderMetadata.AllProviders)
+        {
+            choices.Add(new ChoiceSetSetting.Choice(
+                AiProviderMetadata.GetDefaultDisplayName(builtIn),
+                builtIn.ToProviderId()));
+        }
+
+        return choices;
+    }
 
     private static string NormalizeProviderId(string providerId)
     {
@@ -556,10 +764,10 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         const string customPrefix = "custom.";
         if (providerId.StartsWith(customPrefix, StringComparison.OrdinalIgnoreCase) && providerId.Length > customPrefix.Length)
         {
-            return $"{providerId[customPrefix.Length..]}（自定义）";
+            return UiStrings.ProviderCustomSuffix(providerId[customPrefix.Length..]);
         }
 
-        return $"{providerId}（自定义）";
+        return UiStrings.ProviderCustomSuffix(providerId);
     }
 
     private static bool AreChoicesEqual(
@@ -583,11 +791,11 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         return true;
     }
 
-    private static (string? DefaultProviderId, bool LegacyNotificationsDisabled) PeekPersistedSettings(string filePath)
+    private static (string? Language, string? DefaultProviderId, bool LegacyNotificationsDisabled) PeekPersistedSettings(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
-            return (null, false);
+            return (null, null, false);
         }
 
         try
@@ -597,9 +805,10 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                return (null, false);
+                return (null, null, false);
             }
 
+            var language = TryExtractStringSetting(root, Namespaced("language"));
             var defaultProvider = TryExtractStringSetting(root, Namespaced("defaultProvider"));
             var legacyBool = TryExtractBoolSetting(root, Namespaced("enableDesktopNotifications"));
             var notifMode = TryExtractStringSetting(root, Namespaced("notificationMode"));
@@ -607,12 +816,13 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
                                  !string.Equals(notifMode, "muted", StringComparison.OrdinalIgnoreCase);
 
             return (
+                string.IsNullOrWhiteSpace(language) ? null : language.Trim(),
                 string.IsNullOrWhiteSpace(defaultProvider) ? null : NormalizeProviderId(defaultProvider),
                 legacyDisabled);
         }
         catch
         {
-            return (null, false);
+            return (null, null, false);
         }
     }
 

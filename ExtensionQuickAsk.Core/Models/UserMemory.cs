@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Models;
 
@@ -29,23 +30,11 @@ public static class MemoryCategories
         _ => Fact,
     };
 
-    public static string GetDisplayName(string? category) => Normalize(category) switch
-    {
-        Preference => "偏好",
-        Profile => "个人背景",
-        Project => "项目与技术栈",
-        Rule => "长期约束",
-        _ => "事实笔记",
-    };
+    public static string GetDisplayName(string? category) =>
+        CoreStrings.MemoryCategoryDisplayName(Normalize(category));
 
-    public static string GetShortLabel(string? category) => Normalize(category) switch
-    {
-        Preference => "偏好",
-        Profile => "背景",
-        Project => "项目",
-        Rule => "约束",
-        _ => "笔记",
-    };
+    public static string GetShortLabel(string? category) =>
+        CoreStrings.MemoryCategoryShortLabel(Normalize(category));
 }
 
 public sealed class UserMemory
@@ -104,7 +93,7 @@ public sealed class UserMemory
     {
         if (string.IsNullOrWhiteSpace(rawText))
         {
-            return "未命名记忆";
+            return CoreStrings.UntitledMemory;
         }
 
         var singleLine = rawText.Replace("\r", " ", StringComparison.Ordinal)

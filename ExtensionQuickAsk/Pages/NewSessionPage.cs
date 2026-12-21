@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -14,15 +15,6 @@ namespace ExtensionQuickAsk.Pages;
 
 internal sealed partial class NewSessionPage : ContentPage, IDisposable
 {
-    private static readonly Dictionary<string, (string Title, string Prompt)> SystemPromptPresets = new(StringComparer.Ordinal)
-    {
-        ["default"] = ("使用全局默认 System Prompt", string.Empty),
-        ["coder"] = ("资深软件工程师", "你是一名资深全栈与系统架构工程师。请提供准确、可直接运行的代码示例、清晰的边界条件说明与最佳实践，避免冗余废话。"),
-        ["translator"] = ("专业中英互译与润色", "你是一名专业技术与商务翻译专家。自动识别输入语言进行自然地道的中英互译，保留专业术语与原有 Markdown 结构。"),
-        ["summarizer"] = ("结构化总结与要点提炼", "请用清晰的分层要点、结论先行的方式总结用户输入的内容，必要时给出对比表格与行动建议。"),
-        ["analyst"] = ("严谨分析与方案评审", "请以批判性思维拆解问题，从架构、性能、安全、边界条件与可维护性多个维度给出具体可落地的评估。"),
-    };
-
     private readonly AppServices _services;
     private readonly MarkdownContent _markdownContent = new(string.Empty);
     private readonly Lock _lock = new();
@@ -48,8 +40,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     {
         _services = services;
         Id = "quickask.cmd.new";
-        Name = "新建会话";
-        Title = "新建 AI 会话";
+        Name = UiStrings.NewSessionName;
+        Title = UiStrings.LegacyPinnedNewSessionTitle;
         Icon = IconCatalog.NewSession;
 
         _createForm = new NewSessionCardForm(_services, OnSessionCreated);
@@ -58,6 +50,59 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         _services.TaskManager.SessionUpdated += OnSessionUpdated;
         _services.MermaidRenderer.DiagramRendered += OnDiagramRendered;
         _services.RemoteImageCache.ImageUpdated += OnRemoteImageUpdated;
+    }
+
+    internal void RefreshLocalizedChrome()
+    {
+        RefreshOutcome outcome = default;
+        var isFormMode = false;
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            Name = UiStrings.NewSessionName;
+            if (_activeSessionId is null)
+            {
+                isFormMode = true;
+                Title = UiStrings.LegacyPinnedNewSessionTitle;
+                _createForm = new NewSessionCardForm(_services, OnSessionCreated);
+                Commands =
+                [
+                    new CommandContextItem(new ProviderConfigListPage(_services))
+                    {
+                        Title = UiStrings.TopProviderConfigShort,
+                        Icon = IconCatalog.ProviderConfig,
+                        RequestedShortcut = KeyboardShortcuts.OpenProviderConfig,
+                    },
+                ];
+            }
+            else
+            {
+                _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+                _isStreamingLayoutActive = false;
+                _lastStaticMarkdown = string.Empty;
+                _lastCmdStatus = (SessionRunStatus)(-1);
+                outcome = RefreshActiveSessionLocked(rebuildCommands: true);
+            }
+        }
+
+        if (isFormMode)
+        {
+            try
+            {
+                RaiseItemsChanged();
+            }
+            catch (COMException)
+            {
+            }
+        }
+        else
+        {
+            ApplyRefreshOutcome(outcome, suppressItemsChanged: false, dispatchScroll: false);
+        }
     }
 
     public override IContent[] GetContent()
@@ -73,7 +118,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             {
                 _services.TaskManager.MarkSessionDismissed();
                 _createForm = new NewSessionCardForm(_services, OnSessionCreated);
-                Title = "新建 AI 会话";
+                Title = UiStrings.LegacyPinnedNewSessionTitle;
                 Icon = IconCatalog.NewSession;
                 IsLoading = false;
                 Details = null;
@@ -81,7 +126,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 [
                     new CommandContextItem(new ProviderConfigListPage(_services))
                     {
-                        Title = "模型与 API 配置",
+                        Title = UiStrings.TopProviderConfigShort,
                         Icon = IconCatalog.ProviderConfig,
                         RequestedShortcut = KeyboardShortcuts.OpenProviderConfig,
                     },
@@ -127,7 +172,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
             _createForm = new NewSessionCardForm(_services, OnSessionCreated);
-            Title = "新建 AI 会话";
+            Title = UiStrings.LegacyPinnedNewSessionTitle;
             Icon = IconCatalog.NewSession;
             IsLoading = false;
             Details = null;
@@ -332,7 +377,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _lastCmdImagesSignature = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
-            Title = "新建 AI 会话";
+            Title = UiStrings.LegacyPinnedNewSessionTitle;
             IsLoading = false;
             return new RefreshOutcome(
                 new StreamScrollNotice(StreamScrollEventKind.ClearSession, deletedId),
@@ -414,13 +459,13 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             {
                 Title = session.Title,
                 HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
-                Body = $"上下文携带 **{stats.ActiveTurns}/{stats.MaxTurns} 轮**（~{stats.EstimatedTokens} tokens）。",
+                Body = UiStrings.QuickAskContextCarryMd(stats.ActiveTurns, stats.MaxTurns, stats.EstimatedTokens),
                 Size = ContentSize.Small,
                 Metadata =
                 [
                     new DetailsElement
                     {
-                        Key = "状态与模型",
+                        Key = UiStrings.CommonStatusAndModel,
                         Data = new DetailsTags { Tags = [.. tags] },
                     },
                 ],
@@ -428,7 +473,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
             var newSessionCmd = new AnonymousCommand(ResetToCreateForm)
             {
-                Name = "再新建一个会话",
+                Name = UiStrings.NewSessionCreateAnotherCmd,
                 Icon = IconCatalog.NewSession,
                 Result = CommandResult.KeepOpen(),
             };
@@ -603,8 +648,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 defaultVal = $"{configs[0].ProviderId}||{configs[0].DefaultModel}";
             }
 
-            var presetChoices = SystemPromptPresets
-                .Select(kv => $$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(kv.Value.Title)}}", "value": "{{kv.Key}}" }""");
+            var presetChoices = UiStrings.GetNewSessionPromptPresets()
+                .Select(p => $$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(p.Title)}}", "value": "{{p.Key}}" }""");
 
             // Progressive disclosure via Action.ToggleVisibility keeps first screen calm while
             // ensuring all optional inputs inside the same card are submitted cleanly.
@@ -617,14 +662,14 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                         {
                             "type": "Input.Text",
                             "id": "firstPrompt",
-                            "label": "首轮问题（可选，填写后创建并立即流式回答）",
-                            "placeholder": "可直接输入第一个问题，或留空先进入空会话…",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionFirstPromptLabel)}}",
+                            "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionFirstPromptPlaceholder)}}",
                             "isMultiline": true
                         },
                         {
                             "type": "Input.ChoiceSet",
                             "id": "providerModel",
-                            "label": "AI 服务商与模型",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionProviderModelLabel)}}",
                             "style": "compact",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(defaultVal)}}",
                             "choices": [
@@ -634,7 +679,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                         {
                             "type": "Input.ChoiceSet",
                             "id": "promptPreset",
-                            "label": "角色预设",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionRolePresetLabel)}}",
                             "style": "compact",
                             "value": "default",
                             "choices": [
@@ -651,14 +696,14 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                                 {
                                     "type": "Input.Text",
                                     "id": "title",
-                                    "label": "自定义会话标题（可选）",
-                                    "placeholder": "留空将在首轮提问后自动生成"
+                                    "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionCustomTitleLabel)}}",
+                                    "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionCustomTitlePlaceholder)}}"
                                 },
                                 {
                                     "type": "Input.Text",
                                     "id": "customSystemPrompt",
-                                    "label": "自定义 System Prompt（填写后覆盖上方预设）",
-                                    "placeholder": "例如：请始终用中文简明回答，代码使用 C# 13…",
+                                    "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionCustomPromptLabel)}}",
+                                    "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionCustomPromptPlaceholder)}}",
                                     "isMultiline": true
                                 }
                             ]
@@ -667,12 +712,12 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                     "actions": [
                         {
                             "type": "Action.Submit",
-                            "title": "创建并进入会话",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionSubmitTitle)}}",
                             "style": "positive"
                         },
                         {
                             "type": "Action.ToggleVisibility",
-                            "title": "高级选项（标题 / System Prompt）",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.NewSessionAdvancedToggle)}}",
                             "targetElements": [ "advancedSection" ]
                         }
                     ]
@@ -703,9 +748,14 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             {
                 resolvedSystemPrompt = customPrompt;
             }
-            else if (SystemPromptPresets.TryGetValue(presetKey, out var preset) && !string.IsNullOrWhiteSpace(preset.Prompt))
+            else
             {
-                resolvedSystemPrompt = preset.Prompt;
+                var matched = UiStrings.GetNewSessionPromptPresets()
+                    .FirstOrDefault(p => string.Equals(p.Key, presetKey, StringComparison.Ordinal));
+                if (!string.IsNullOrWhiteSpace(matched.Prompt))
+                {
+                    resolvedSystemPrompt = matched.Prompt;
+                }
             }
 
             var session = _services.TaskManager.CreateSession(

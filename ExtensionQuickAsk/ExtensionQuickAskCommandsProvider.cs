@@ -2,9 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ExtensionQuickAsk.Commands;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Dock;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Pages;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -30,10 +32,14 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
     private readonly TodoListPage _todoListPage;
     private readonly SwitchModelPage _switchDefaultModelPage;
     private readonly ClearAllSessionsCommand _clearAllCommand;
+    private readonly CommandItem _quickAskItem;
     private readonly CommandItem _continueRecentItem;
+    private readonly CommandItem _sessionsItem;
+    private readonly CommandItem _activeTasksItem;
     private readonly CommandItem _tokenUsageItem;
     private readonly CommandItem _memoriesItem;
     private readonly CommandItem _todoItem;
+    private readonly CommandItem _providerConfigItem;
     private readonly QuickAskFallbackItem _fallbackAskItem;
     private readonly AiChatDockManager _dockManager;
     private readonly ICommandItem[] _topLevelCommands;
@@ -49,7 +55,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
     {
         _services = services;
         Id = "com.quickask.aichat";
-        DisplayName = "AI Chat（快捷 AI 对话）";
+        DisplayName = UiStrings.ProviderDisplayName;
         Icon = IconCatalog.AppBrand;
         Settings = _services.SettingsManager.Settings;
 
@@ -84,143 +90,66 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
             RefreshContinueRecentItem();
         });
 
+        _quickAskItem = new CommandItem(_quickAskLauncherPage)
+        {
+            Icon = IconCatalog.QuickAsk,
+        };
+
         _continueRecentItem = new CommandItem(_quickAskLauncherPage)
         {
-            Title = "继续最近 AI 对话",
-            Subtitle = "尚无历史会话，按 Enter 发起快速提问",
+            Title = UiStrings.TopContinueRecentTitle,
+            Subtitle = UiStrings.TopContinueRecentEmptySubtitle,
             Icon = IconCatalog.Sessions,
+        };
+
+        _sessionsItem = new CommandItem(_sessionsListPage)
+        {
+            Icon = IconCatalog.Sessions,
+        };
+
+        _activeTasksItem = new CommandItem(_activeTasksPage)
+        {
+            Icon = IconCatalog.ActiveTasks,
         };
 
         _tokenUsageItem = new CommandItem(_tokenUsageStatsPage)
         {
-            Title = "AI Token 用量统计",
-            Subtitle = "今日 0 Tokens · 本月 0 Tokens",
+            Title = UiStrings.TopTokenUsageTitle,
+            Subtitle = UiStrings.TopTokenUsageInitialSubtitle,
             Icon = IconCatalog.TokenStats,
         };
 
         _memoriesItem = new CommandItem(_memoriesListPage)
         {
-            Title = "AI 长期记忆库 · Memory",
-            Subtitle = "暂无长期记忆 · 按 Enter 新建或用 /mem 速记",
+            Title = UiStrings.TopMemoriesTitle,
+            Subtitle = UiStrings.TopMemoriesInitialSubtitle,
             Icon = IconCatalog.Memory,
         };
 
         _todoItem = new CommandItem(_todoListPage)
         {
-            Title = "AI 待办清单 · Todo",
-            Subtitle = "待完成 0 · 今日到期 0 · 逾期 0",
+            Title = UiStrings.TopTodosTitle,
+            Subtitle = UiStrings.TopTodosInitialSubtitle,
             Icon = IconCatalog.TodoList,
         };
 
+        _providerConfigItem = new CommandItem(_providerConfigPage)
+        {
+            Icon = IconCatalog.ProviderConfig,
+        };
+
+        ApplyLocalizedTopLevelChrome();
+
         _topLevelCommands =
         [
-            new CommandItem(_quickAskLauncherPage)
-            {
-                Title = "快速提问 · AI Chat",
-                Subtitle = "打开即打字回车提问 · Tab 补全 /tr /fix @ds · Ctrl+Enter 附带剪贴板",
-                Icon = IconCatalog.QuickAsk,
-                MoreCommands =
-                [
-                    new CommandContextItem(_quickAskFormPage)
-                    {
-                        Title = "多行输入与文件 / 图片附件",
-                        Icon = IconCatalog.AttachFile,
-                        RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
-                    },
-                    new CommandContextItem(_newSessionPage)
-                    {
-                        Title = "新建定制 AI 会话",
-                        Icon = IconCatalog.NewSession,
-                    },
-                    new CommandContextItem(_switchDefaultModelPage)
-                    {
-                        Title = "快速切换默认 AI 模型",
-                        Icon = IconCatalog.SwitchModel,
-                        RequestedShortcut = KeyboardShortcuts.SwitchModel,
-                    },
-                    new CommandContextItem(_providerConfigPage)
-                    {
-                        Title = "模型与 API 配置",
-                        Icon = IconCatalog.ProviderConfig,
-                    },
-                    new CommandContextItem(_toolsListPage)
-                    {
-                        Title = "AI 工具管理（Tools）",
-                        Icon = IconCatalog.Tools,
-                    },
-                    new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
-                    {
-                        Title = "打开扩展全局设置",
-                        Icon = IconCatalog.Settings,
-                    },
-                ],
-            },
+            _quickAskItem,
             _continueRecentItem,
-            new CommandItem(_sessionsListPage)
-            {
-                Title = "AI 会话列表与历史",
-                Subtitle = "按时间/状态分组浏览、末轮问答预览与快捷复制",
-                Icon = IconCatalog.Sessions,
-                MoreCommands =
-                [
-                    new CommandContextItem(_newSessionPage)
-                    {
-                        Title = "新建定制 AI 会话",
-                        Icon = IconCatalog.NewSession,
-                    },
-                    new CommandContextItem(_activeTasksPage)
-                    {
-                        Title = "查看后台活动会话",
-                        Icon = IconCatalog.ActiveTasks,
-                    },
-                    new Separator(),
-                    new CommandContextItem(_clearSessionPickerPage)
-                    {
-                        Title = "清除指定会话信息",
-                        Icon = IconCatalog.ClearMessages,
-                    },
-                    new CommandContextItem(_clearAllCommand)
-                    {
-                        Title = "清除所有会话信息",
-                        Icon = IconCatalog.Delete,
-                        IsCritical = true,
-                    },
-                ],
-            },
-            new CommandItem(_activeTasksPage)
-            {
-                Title = "后台活动 AI 会话",
-                Subtitle = "实时扫读正在生成、未读新回复、已暂停或异常任务",
-                Icon = IconCatalog.ActiveTasks,
-            },
+            _sessionsItem,
+            _activeTasksItem,
             _todoItem,
             _memoriesItem,
             _tokenUsageItem,
-            new CommandItem(_providerConfigPage)
-            {
-                Title = "AI 模型与 API 配置",
-                Subtitle = "配置 OpenAI / Claude / DeepSeek / Gemini / 智谱 GLM 与自动拉取模型",
-                Icon = IconCatalog.ProviderConfig,
-                MoreCommands =
-                [
-                    new CommandContextItem(_switchDefaultModelPage)
-                    {
-                        Title = "快捷切换默认模型",
-                        Icon = IconCatalog.SwitchModel,
-                        RequestedShortcut = KeyboardShortcuts.SwitchModel,
-                    },
-                    new CommandContextItem(_toolsListPage)
-                    {
-                        Title = "AI 工具管理（Tools）",
-                        Icon = IconCatalog.Tools,
-                    },
-                    new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
-                    {
-                        Title = "打开全局扩展设置",
-                        Icon = IconCatalog.Settings,
-                    },
-                ],
-            },
+            _providerConfigItem,
         ];
 
         _fallbackCommands = [_fallbackAskItem];
@@ -228,6 +157,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         _services.TaskManager.TokenUsageRecorded += RefreshTokenUsageItem;
         _services.TaskManager.MemoriesChanged += RefreshMemoriesItem;
         _services.TaskManager.TodosChanged += RefreshTodoItem;
+        AppLocalization.LanguageChanged += OnLanguageChanged;
         RefreshContinueRecentItem();
         RefreshTokenUsageItem();
         RefreshMemoriesItem();
@@ -265,7 +195,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             return new CommandItem(_quickAskFormPage)
             {
-                Title = "多行与附件提问",
+                Title = UiStrings.LegacyPinnedMultilineTitle,
                 Icon = IconCatalog.AttachFile,
             };
         }
@@ -274,7 +204,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             return new CommandItem(_newSessionPage)
             {
-                Title = "新建 AI 会话",
+                Title = UiStrings.LegacyPinnedNewSessionTitle,
                 Icon = IconCatalog.NewSession,
             };
         }
@@ -283,7 +213,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             return new CommandItem(_clearSessionPickerPage)
             {
-                Title = "清除指定 AI 会话",
+                Title = UiStrings.LegacyPinnedClearSessionTitle,
                 Icon = IconCatalog.ClearMessages,
             };
         }
@@ -292,7 +222,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             return new CommandItem(_clearAllCommand)
             {
-                Title = "清除所有 AI 会话",
+                Title = UiStrings.LegacyPinnedClearAllTitle,
                 Icon = IconCatalog.Delete,
             };
         }
@@ -301,7 +231,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             return new CommandItem(_switchDefaultModelPage)
             {
-                Title = "快捷切换默认 AI 模型",
+                Title = UiStrings.LegacyPinnedSwitchModelTitle,
                 Icon = IconCatalog.SwitchModel,
             };
         }
@@ -317,7 +247,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                 return new CommandItem(page)
                 {
                     Title = IconCatalog.FormatShortTitle(session.Title, 16),
-                    Subtitle = $"{session.Model} · {session.TurnCount} 轮",
+                    Subtitle = UiStrings.PinnedSessionSubtitle(session.Model, session.TurnCount),
                     Icon = IconCatalog.GetStatusOrModelIcon(session.Status, session.ProviderId, session.Model),
                 };
             }
@@ -331,10 +261,12 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         if (!_disposed)
         {
             _disposed = true;
+            AppLocalization.LanguageChanged -= OnLanguageChanged;
             _services.TaskManager.SessionUpdated -= OnSessionUpdated;
             _services.TaskManager.TokenUsageRecorded -= RefreshTokenUsageItem;
             _services.TaskManager.MemoriesChanged -= RefreshMemoriesItem;
             _services.TaskManager.TodosChanged -= RefreshTodoItem;
+            _fallbackAskItem.Dispose();
             _dockManager.Dispose();
             _quickAskLauncherPage.Dispose();
             _quickAskFormPage.Dispose();
@@ -348,6 +280,136 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
 
         GC.SuppressFinalize(this);
         base.Dispose();
+    }
+
+    private void OnLanguageChanged(AppLanguage _)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        DisplayName = UiStrings.ProviderDisplayName;
+        ApplyLocalizedTopLevelChrome();
+
+        _quickAskLauncherPage.RefreshLocalizedChrome();
+        _quickAskFormPage.RefreshLocalizedChrome();
+        _newSessionPage.RefreshLocalizedChrome();
+        _sessionsListPage.RefreshLocalizedChrome();
+        _activeTasksPage.RefreshLocalizedChrome();
+        _clearSessionPickerPage.RefreshLocalizedChrome();
+        _providerConfigPage.RefreshLocalizedChrome();
+        _toolsListPage.RefreshLocalizedChrome();
+        _tokenUsageStatsPage.RefreshLocalizedChrome();
+        _memoriesListPage.RefreshLocalizedChrome();
+        _todoListPage.RefreshLocalizedChrome();
+        _switchDefaultModelPage.RefreshLocalizedChrome();
+
+        RefreshContinueRecentItem();
+        RefreshTokenUsageItem();
+        RefreshMemoriesItem();
+        RefreshTodoItem();
+        RaiseItemsChanged();
+    }
+
+    private void ApplyLocalizedTopLevelChrome()
+    {
+        _clearAllCommand.Name = UiStrings.ClearAllCmdName;
+
+        _quickAskItem.Title = UiStrings.TopQuickAskTitle;
+        _quickAskItem.Subtitle = UiStrings.TopQuickAskSubtitle;
+        _quickAskItem.MoreCommands =
+        [
+            new CommandContextItem(_quickAskFormPage)
+            {
+                Title = UiStrings.TopMultilineFormTitle,
+                Icon = IconCatalog.AttachFile,
+                RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
+            },
+            new CommandContextItem(_newSessionPage)
+            {
+                Title = UiStrings.TopNewSessionTitle,
+                Icon = IconCatalog.NewSession,
+            },
+            new CommandContextItem(_switchDefaultModelPage)
+            {
+                Title = UiStrings.TopSwitchDefaultModelTitle,
+                Icon = IconCatalog.SwitchModel,
+                RequestedShortcut = KeyboardShortcuts.SwitchModel,
+            },
+            new CommandContextItem(_providerConfigPage)
+            {
+                Title = UiStrings.TopProviderConfigShort,
+                Icon = IconCatalog.ProviderConfig,
+            },
+            new CommandContextItem(_toolsListPage)
+            {
+                Title = UiStrings.TopToolsTitle,
+                Icon = IconCatalog.Tools,
+            },
+            new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
+            {
+                Title = UiStrings.TopOpenGlobalSettingsTitle,
+                Icon = IconCatalog.Settings,
+            },
+        ];
+
+        _sessionsItem.Title = UiStrings.TopSessionsListTitle;
+        _sessionsItem.Subtitle = UiStrings.TopSessionsListSubtitle;
+        _sessionsItem.MoreCommands =
+        [
+            new CommandContextItem(_newSessionPage)
+            {
+                Title = UiStrings.TopNewSessionTitle,
+                Icon = IconCatalog.NewSession,
+            },
+            new CommandContextItem(_activeTasksPage)
+            {
+                Title = UiStrings.TopViewActiveTasksTitle,
+                Icon = IconCatalog.ActiveTasks,
+            },
+            new Separator(),
+            new CommandContextItem(_clearSessionPickerPage)
+            {
+                Title = UiStrings.TopClearSpecificSessionTitle,
+                Icon = IconCatalog.ClearMessages,
+            },
+            new CommandContextItem(_clearAllCommand)
+            {
+                Title = UiStrings.TopClearAllSessionsTitle,
+                Icon = IconCatalog.Delete,
+                IsCritical = true,
+            },
+        ];
+
+        _activeTasksItem.Title = UiStrings.TopActiveTasksTitle;
+        _activeTasksItem.Subtitle = UiStrings.TopActiveTasksSubtitle;
+
+        _todoItem.Title = UiStrings.TopTodosTitle;
+        _memoriesItem.Title = UiStrings.TopMemoriesTitle;
+        _tokenUsageItem.Title = UiStrings.TopTokenUsageTitle;
+
+        _providerConfigItem.Title = UiStrings.TopProviderConfigTitle;
+        _providerConfigItem.Subtitle = UiStrings.TopProviderConfigSubtitle;
+        _providerConfigItem.MoreCommands =
+        [
+            new CommandContextItem(_switchDefaultModelPage)
+            {
+                Title = UiStrings.TopSwitchDefaultModelShort,
+                Icon = IconCatalog.SwitchModel,
+                RequestedShortcut = KeyboardShortcuts.SwitchModel,
+            },
+            new CommandContextItem(_toolsListPage)
+            {
+                Title = UiStrings.TopToolsTitle,
+                Icon = IconCatalog.Tools,
+            },
+            new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
+            {
+                Title = UiStrings.TopOpenGlobalSettingsTitle,
+                Icon = IconCatalog.Settings,
+            },
+        ];
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)
@@ -369,12 +431,12 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             var counts = _services.Repository.GetTodoSummaryCounts();
             _todoItem.Subtitle = counts.OpenCount == 0 && counts.CompletedCount == 0
-                ? "暂无待办事项 · 支持 /todo 速记与 Ctrl+Enter AI 拆解"
-                : $"待完成 {counts.OpenCount} · 今日到期 {counts.DueTodayCount} · 逾期 {counts.OverdueCount}";
+                ? UiStrings.TopTodosEmptySubtitle
+                : UiStrings.TopTodosCounts(counts.OpenCount, counts.DueTodayCount, counts.OverdueCount);
         }
         catch
         {
-            _todoItem.Subtitle = "自然速记、AI 任务拆解与到期提醒";
+            _todoItem.Subtitle = UiStrings.TopTodosFallbackSubtitle;
         }
     }
 
@@ -389,12 +451,12 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             var counts = _services.Repository.GetMemorySummaryCounts();
             _memoriesItem.Subtitle = counts.Total == 0
-                ? "暂无长期记忆 · 支持 /mem 速记与会话内 Ctrl+Shift+M 提炼"
-                : $"共 {counts.Total} 条记忆 · {counts.Enabled} 条已启用 · {counts.Pinned} 条常驻";
+                ? UiStrings.TopMemoriesEmptySubtitle
+                : UiStrings.TopMemoriesCounts(counts.Total, counts.Enabled, counts.Pinned);
         }
         catch
         {
-            _memoriesItem.Subtitle = "管理偏好、项目与长期约束记忆（支持 FTS5 检索与备份）";
+            _memoriesItem.Subtitle = UiStrings.TopMemoriesFallbackSubtitle;
         }
     }
 
@@ -408,15 +470,15 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         try
         {
             var summary = _services.Repository.GetQuickTokenSummary();
-            var today = TokenUsageReportFormatter.FormatChineseTokens(summary.TodayTokens);
-            var month = TokenUsageReportFormatter.FormatChineseTokens(summary.MonthTokens);
+            var today = TokenUsageReportFormatter.FormatLocalizedTokens(summary.TodayTokens);
+            var month = TokenUsageReportFormatter.FormatLocalizedTokens(summary.MonthTokens);
             _tokenUsageItem.Subtitle = summary.MonthRequests == 0
-                ? "暂无用量记录 · 查看活跃度热力图与多模型用量趋势"
-                : $"今日 {today} Tokens · 本月 {month} Tokens";
+                ? UiStrings.TopTokenUsageEmptySubtitle
+                : UiStrings.TopTokenUsageSummary(today, month);
         }
         catch
         {
-            _tokenUsageItem.Subtitle = "查看活跃度热力图、缓存命中率与多模型用量趋势";
+            _tokenUsageItem.Subtitle = UiStrings.TopTokenUsageFallbackSubtitle;
         }
     }
 
@@ -426,8 +488,8 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         if (sessions.Count == 0)
         {
             _continueRecentItem.Command = _quickAskLauncherPage;
-            _continueRecentItem.Title = "继续最近 AI 对话";
-            _continueRecentItem.Subtitle = "尚无历史会话，按 Enter 发起快速提问";
+            _continueRecentItem.Title = UiStrings.TopContinueRecentTitle;
+            _continueRecentItem.Subtitle = UiStrings.TopContinueRecentEmptySubtitle;
             _continueRecentItem.Icon = IconCatalog.Sessions;
             _continueRecentItem.MoreCommands = [];
             return;
@@ -452,36 +514,33 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         var effStatus = live?.Status ?? target.Status;
         var page = _services.PageRegistry.GetOrCreate(target.Id);
 
-        var statusPrefix = effStatus switch
-        {
-            SessionRunStatus.CompletedUnread => "新回复 · ",
-            SessionRunStatus.Streaming or SessionRunStatus.Pending => "生成中 · ",
-            SessionRunStatus.Error => "异常 · ",
-            SessionRunStatus.Paused => "已暂停 · ",
-            _ => string.Empty,
-        };
+        var statusPrefix = UiStrings.TopContinueStatusPrefix(effStatus);
 
         _continueRecentItem.Command = page;
-        _continueRecentItem.Title = $"继续对话 · {statusPrefix}{IconCatalog.FormatShortTitle(target.Title, 18)}";
-        _continueRecentItem.Subtitle = $"{AiProviderMetadata.GetShortTagName(target.ProviderId)} · {target.Model} · {target.TurnCount} 轮 · {MarkdownConversationFormatter.FormatRelativeTime(target.UpdatedAtUtc)}";
+        _continueRecentItem.Title = UiStrings.TopContinueRecentWithTitle(statusPrefix, IconCatalog.FormatShortTitle(target.Title, 18));
+        _continueRecentItem.Subtitle = UiStrings.TopContinueRecentSubtitle(
+            AiProviderMetadata.GetShortTagName(target.ProviderId),
+            target.Model,
+            target.TurnCount,
+            MarkdownConversationFormatter.FormatRelativeTime(target.UpdatedAtUtc));
         _continueRecentItem.Icon = IconCatalog.GetStatusOrModelIcon(effStatus, target.ProviderId, target.Model);
         _continueRecentItem.MoreCommands =
         [
             new CommandContextItem(new QuickFollowUpPage(_services, target.Id))
             {
-                Title = "直接继续追问",
+                Title = UiStrings.TopDirectFollowUp,
                 Icon = IconCatalog.FollowUp,
                 RequestedShortcut = KeyboardShortcuts.SecondaryAction,
             },
             new CommandContextItem(SessionCommandBuilder.CreateCopyLatestReplyCommand(_services, target.Id, codeBlockOnly: false))
             {
-                Title = "复制最新完整回复",
+                Title = UiStrings.TopCopyFullReply,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             },
             new CommandContextItem(SessionCommandBuilder.CreateCopyLatestReplyCommand(_services, target.Id, codeBlockOnly: true))
             {
-                Title = "复制最新代码块",
+                Title = UiStrings.TopCopyCodeBlock,
                 Icon = IconCatalog.CodeBlock,
                 RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
             },
@@ -498,7 +557,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
             _services = services;
             _afterClear = afterClear;
             Id = "quickask.cmd.clear-all";
-            Name = "清除所有会话";
+            Name = UiStrings.ClearAllCmdName;
             Icon = IconCatalog.Delete;
         }
 
@@ -511,19 +570,19 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
             {
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = "当前没有任何可清除的 AI 会话",
+                    Message = UiStrings.ClearAllNothingToast,
                     Result = CommandResult.KeepOpen(),
                 });
             }
 
             var runningWarning = runningTasks > 0
-                ? $"\n\n注意：当前有 {runningTasks} 个后台 AI 生成任务正在运行，确认后将先安全中止全部任务再清空数据。"
+                ? UiStrings.ClearAllRunningWarning(runningTasks)
                 : string.Empty;
 
             return CommandResult.Confirm(new ConfirmationArgs
             {
-                Title = $"确认永久清除全部 {totalSessions} 个 AI 会话？",
-                Description = $"此操作将删除所有会话及历史消息记录，且不可撤销（您的 AI 平台 API Key 与全局设置将被保留）。{runningWarning}",
+                Title = UiStrings.ClearAllConfirmTitle(totalSessions),
+                Description = UiStrings.ClearAllConfirmDesc(runningWarning),
                 IsPrimaryCommandCritical = true,
                 PrimaryCommand = new AnonymousCommand(() =>
                 {
@@ -532,10 +591,10 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                     _afterClear();
                 })
                 {
-                    Name = $"确认清除全部 ({totalSessions})",
+                    Name = UiStrings.ClearAllConfirmPrimary(totalSessions),
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = $"已安全中止后台任务并清除全部 {totalSessions} 个 AI 会话",
+                        Message = UiStrings.ClearAllSuccessToast(totalSessions),
                         Result = CommandResult.KeepOpen(),
                     }),
                 },

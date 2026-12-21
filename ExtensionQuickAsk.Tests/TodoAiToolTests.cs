@@ -94,6 +94,7 @@ public sealed class TodoAiToolTests : IDisposable
     [Fact]
     public async Task ChatTaskManager_MultiTurnTodoToolLoop_ExecutesToolsAndRecordsAllRounds()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var provider = new MultiTurnToolFakeProvider();
         var factory = new AiProviderFactory([provider]);
         using var mgr = new ChatTaskManager(

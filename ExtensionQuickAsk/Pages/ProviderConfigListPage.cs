@@ -8,6 +8,7 @@ using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Core.Utilities;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -22,11 +23,19 @@ internal sealed partial class ProviderConfigListPage : ListPage
     {
         _services = services;
         Id = "quickask.page.providers";
-        Name = "配置 AI 服务商与模型";
-        Title = "模型与 API 配置";
+        Name = UiStrings.ProvListName;
+        Title = UiStrings.ProvListTitle;
         Icon = IconCatalog.ProviderConfig;
-        PlaceholderText = "选择 AI 平台配置密钥与模型，或添加自定义服务商与快捷模板…";
+        PlaceholderText = UiStrings.ProvListPlaceholder;
         ShowDetails = true;
+    }
+
+    internal void RefreshLocalizedChrome()
+    {
+        Name = UiStrings.ProvListName;
+        Title = UiStrings.ProvListTitle;
+        PlaceholderText = UiStrings.ProvListPlaceholder;
+        RaiseItemsChanged();
     }
 
     public override IListItem[] GetItems()
@@ -58,7 +67,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
             }
             else if (!cfg.HasApiKey && !IsLikelyLocalUrl(cfg.BaseUrl))
             {
-                tags.Add(new Tag("未配密钥")
+                tags.Add(new Tag(UiStrings.ProvTagMissingKey)
                 {
                     Foreground = IconCatalog.PausedColor,
                     Background = IconCatalog.PausedBackground,
@@ -78,8 +87,8 @@ internal sealed partial class ProviderConfigListPage : ListPage
             var formPage = new ProviderConfigFormPage(_services, cfg.ProviderId, () => RaiseItemsChanged());
             var modelsPage = new ProviderModelsPage(_services, cfg.ProviderId, () => RaiseItemsChanged());
             var keyStatusText = cfg.HasApiKey
-                ? $"已安全加密保存 ({cfg.ApiKeyHint ?? "••••"})"
-                : (IsLikelyLocalUrl(cfg.BaseUrl) ? "本地免密钥端点" : "尚未配置");
+                ? UiStrings.ProvKeySaved(cfg.ApiKeyHint ?? "••••")
+                : (IsLikelyLocalUrl(cfg.BaseUrl) ? UiStrings.ProvKeyLocalEndpoint : UiStrings.ProvKeyNotConfigured);
 
             var resolvedModels = _services.ModelCatalog.ResolveProviderModels(cfg, global);
             var enabledModelsCount = resolvedModels.Count(m => m.IsEnabled);
@@ -92,48 +101,42 @@ internal sealed partial class ProviderConfigListPage : ListPage
             var proxyInfo = NetworkProxyResolver.ResolveEffectiveProxy(cfg.ProxyUrl, global.HttpProxy, detailTargetUri);
 
             var detailsBody = new StringBuilder();
-            detailsBody.Append("**API 格式**：").Append(protocolDisplay).Append("\n\n");
-            detailsBody.Append("**Base URL**：`").Append(cfg.BaseUrl).Append("`\n\n");
-            detailsBody.Append("**请求端点**：`POST ").Append(endpointPreview).Append("`\n\n");
-            detailsBody.Append("**网络代理**：").Append(proxyInfo.DisplayLabel).Append("\n\n");
-            detailsBody.Append("**默认模型**：`").Append(cfg.DefaultModel).Append("`\n\n");
+            detailsBody.Append(UiStrings.ProvDetailApiFormatLabel).Append(protocolDisplay).Append("\n\n");
+            detailsBody.Append(UiStrings.ProvDetailBaseUrlLabel).Append(cfg.BaseUrl).Append("`\n\n");
+            detailsBody.Append(UiStrings.ProvDetailEndpointLabel).Append(endpointPreview).Append("`\n\n");
+            detailsBody.Append(UiStrings.ProvDetailProxyLabel).Append(proxyInfo.DisplayLabel).Append("\n\n");
+            detailsBody.Append(UiStrings.ProvDetailDefaultModelLabel).Append(cfg.DefaultModel).Append("`\n\n");
             if (defaultModelInfo?.IsDeprecated == true)
             {
-                detailsBody.Append("> **弃用提醒**：当前默认模型已被标为弃用");
-                if (!string.IsNullOrWhiteSpace(defaultModelInfo.DeprecatedNote))
-                {
-                    detailsBody.Append('（').Append(defaultModelInfo.DeprecatedNote).Append('）');
-                }
-
-                detailsBody.Append("\n\n");
+                detailsBody.Append(UiStrings.ProvDetailDeprecatedWarning(defaultModelInfo.DeprecatedNote)).Append("\n\n");
             }
 
             if (!string.IsNullOrWhiteSpace(cfg.Alias))
             {
-                detailsBody.Append("**快捷路由**：`").Append('@').Append(cfg.Alias).Append(" 你的问题`\n\n");
+                detailsBody.Append(UiStrings.ProvDetailQuickRoute(cfg.Alias));
             }
 
-            detailsBody.Append("**API Key 状态**：").Append(keyStatusText).Append("\n\n");
-            detailsBody.Append("**模型列表**（已启用 ").Append(enabledModelsCount).Append(" / 共 ").Append(resolvedModels.Count).Append(" 个）：\n");
+            detailsBody.Append(UiStrings.ProvDetailApiKeyStatusLabel).Append(keyStatusText).Append("\n\n");
+            detailsBody.Append(UiStrings.ProvDetailModelsHeading(enabledModelsCount, resolvedModels.Count));
             foreach (var m in resolvedModels.OrderByDescending(x => x.IsDefault).ThenByDescending(x => x.IsEnabled).Take(10))
             {
                 var badges = m.ContextBadge;
                 if (m.SupportsVision.Value)
                 {
-                    badges += " · 视觉";
+                    badges += $" · {UiStrings.TagVision}";
                 }
 
                 if (m.SupportsReasoning.Value)
                 {
-                    badges += " · 推理";
+                    badges += $" · {UiStrings.TagReasoning}";
                 }
 
                 if (m.IsDeprecated)
                 {
-                    badges += " · 已弃用";
+                    badges += $" · {UiStrings.TagDeprecated}";
                 }
 
-                detailsBody.Append("- `").Append(m.Id).Append("` (").Append(badges).Append(m.IsEnabled ? ")\n" : " · 未启用)\n");
+                detailsBody.Append("- `").Append(m.Id).Append("` (").Append(badges).Append(m.IsEnabled ? ")\n" : UiStrings.ProvBadgeNotEnabledSuffix);
             }
 
             var capturedProviderId = cfg.ProviderId;
@@ -142,43 +145,43 @@ internal sealed partial class ProviderConfigListPage : ListPage
             {
                 new CommandContextItem(modelsPage)
                 {
-                    Title = $"管理模型列表（{enabledModelsCount}/{resolvedModels.Count} 已启用）",
-                    Subtitle = "查看与配置上下文、推理等级、视觉能力与启停开关",
+                    Title = UiStrings.ProvManageModelsTitle(enabledModelsCount, resolvedModels.Count),
+                    Subtitle = UiStrings.ProvManageModelsSubtitle,
                     Icon = IconCatalog.ModelList,
                     RequestedShortcut = KeyboardShortcuts.SwitchModel,
                 },
                 new CommandContextItem(new AnonymousCommand(RunRefreshCatalog)
                 {
-                    Name = "刷新模型目录",
+                    Name = UiStrings.ProvRefreshCatalogTitle,
                     Icon = IconCatalog.Regenerate,
                     Result = CommandResult.KeepOpen(),
                 })
                 {
-                    Title = "刷新模型目录",
-                    Subtitle = $"更新远程模型目录快照（当前 v{_services.ModelCatalog.CurrentCatalog.CatalogVersion}）",
+                    Title = UiStrings.ProvRefreshCatalogTitle,
+                    Subtitle = UiStrings.ProvRefreshCatalogSubtitle(_services.ModelCatalog.CurrentCatalog.CatalogVersion),
                     Icon = IconCatalog.Regenerate,
                     RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
                 },
                 new CommandContextItem(new AnonymousCommand(() => RunFetchProviderModels(capturedProviderId))
                 {
-                    Name = "从远程接口拉取模型",
+                    Name = UiStrings.ProvFetchModelsTitle,
                     Icon = IconCatalog.SyncModels,
                     Result = CommandResult.KeepOpen(),
                 })
                 {
-                    Title = "从远程接口拉取模型",
-                    Subtitle = "从服务商 /models 接口拉取可用模型列表",
+                    Title = UiStrings.ProvFetchModelsTitle,
+                    Subtitle = UiStrings.ProvFetchModelsSubtitle,
                     Icon = IconCatalog.SyncModels,
                 },
                 new CommandContextItem(new AnonymousCommand(() => RunQuickConnectivityTest(capturedProviderId))
                 {
-                    Name = "测试 API 连通性",
+                    Name = UiStrings.ProvTestConnTitle,
                     Icon = IconCatalog.TestConnection,
                     Result = CommandResult.KeepOpen(),
                 })
                 {
-                    Title = "测试 API 连通性",
-                    Subtitle = "发送轻量探测请求并诊断 401/404/429/超时",
+                    Title = UiStrings.ProvTestConnTitle,
+                    Subtitle = UiStrings.ProvTestConnSubtitle,
                     RequestedShortcut = KeyboardShortcuts.TestConnection,
                 },
                 new CommandContextItem(new AnonymousCommand(() =>
@@ -187,21 +190,21 @@ internal sealed partial class ProviderConfigListPage : ListPage
                     RaiseItemsChanged();
                 })
                 {
-                    Name = "设为默认服务商",
+                    Name = UiStrings.ProvSetDefaultTitle,
                     Icon = IconCatalog.CheckMark,
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = $"已将 {capturedDisplayName} 设为默认服务商",
+                        Message = UiStrings.ProvSetDefaultToast(capturedDisplayName),
                         Result = CommandResult.KeepOpen(),
                     }),
                 })
                 {
-                    Title = "设为默认服务商",
-                    Subtitle = $"快速提问与新建会话将默认使用 {cfg.DefaultModel}",
+                    Title = UiStrings.ProvSetDefaultTitle,
+                    Subtitle = UiStrings.ProvSetDefaultSubtitle(cfg.DefaultModel),
                 },
                 new CommandContextItem(addCustomPage)
                 {
-                    Title = "添加自定义服务商",
+                    Title = UiStrings.ProvAddCustomTitle,
                     Icon = IconCatalog.NewSession,
                     RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
                 },
@@ -212,12 +215,12 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 moreCommands.Add(new Separator());
                 moreCommands.Add(new CommandContextItem(new AnonymousCommand(null)
                 {
-                    Name = "删除自定义服务商",
+                    Name = UiStrings.ProvDeleteCustomName,
                     Icon = IconCatalog.Delete,
                     Result = CommandResult.Confirm(new ConfirmationArgs
                     {
-                        Title = $"确认删除自定义服务商「{capturedDisplayName}」？",
-                        Description = "将永久移除该自定义服务商配置与密钥（历史对话记录保留）。",
+                        Title = UiStrings.ProvDeleteCustomConfirmTitle(capturedDisplayName),
+                        Description = UiStrings.ProvDeleteCustomConfirmDesc,
                         IsPrimaryCommandCritical = true,
                         PrimaryCommand = new AnonymousCommand(() =>
                         {
@@ -226,17 +229,17 @@ internal sealed partial class ProviderConfigListPage : ListPage
                             RaiseItemsChanged();
                         })
                         {
-                            Name = "确认删除",
+                            Name = UiStrings.ProvConfirmDelete,
                             Result = CommandResult.ShowToast(new ToastArgs
                             {
-                                Message = $"已删除自定义服务商「{capturedDisplayName}」",
+                                Message = UiStrings.ProvDeletedCustomToast(capturedDisplayName),
                                 Result = CommandResult.KeepOpen(),
                             }),
                         },
                     }),
                 })
                 {
-                    Title = "删除此自定义服务商",
+                    Title = UiStrings.ProvDeleteCustomItemTitle,
                     Icon = IconCatalog.Delete,
                     IsCritical = true,
                     RequestedShortcut = KeyboardShortcuts.DeleteSession,
@@ -245,7 +248,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
             items.Add(new ListItem(formPage)
             {
-                Section = cfg.IsCustom ? "自定义服务商" : "内置 AI 服务商",
+                Section = cfg.IsCustom ? UiStrings.ProvSectionCustom : UiStrings.ProvSectionBuiltIn,
                 Title = cfg.DisplayName,
                 Subtitle = $"{cfg.DefaultModel} · {protocolShort} · {cfg.BaseUrl}",
                 Icon = IconCatalog.GetProviderIcon(cfg),
@@ -260,12 +263,12 @@ internal sealed partial class ProviderConfigListPage : ListPage
                     [
                         new DetailsElement
                         {
-                            Key = "平台状态",
+                            Key = UiStrings.ProvMetaStatus,
                             Data = new DetailsTags { Tags = [.. tags] },
                         },
                         new DetailsElement
                         {
-                            Key = "API 格式",
+                            Key = UiStrings.ProvMetaApiFormat,
                             Data = new DetailsTags
                             {
                                 Tags =
@@ -286,32 +289,32 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
         items.Add(new ListItem(toolsListPage)
         {
-            Section = "扩展设置与工具管理",
-            Title = "AI 工具管理（Tools）",
-            Subtitle = $"已启用 {enabledToolsCount}/{totalToolsCount} 个工具 · 独立开关与配置 web_search / fetch_webpage / Todo 工具",
+            Section = UiStrings.ProvSectionExtensionsTools,
+            Title = UiStrings.TopToolsTitle,
+            Subtitle = UiStrings.ProvToolsSubtitle(enabledToolsCount, totalToolsCount),
             Icon = IconCatalog.Tools,
             Tags =
             [
                 IconCatalog.CreateSemanticTag(
-                    $"{enabledToolsCount}/{totalToolsCount} 启用",
+                    UiStrings.ProvToolsCountTag(enabledToolsCount, totalToolsCount),
                     enabledToolsCount > 0 ? IconCatalog.UnreadColor : IconCatalog.MutedColor,
                     enabledToolsCount > 0 ? IconCatalog.UnreadBackground : IconCatalog.MutedBackground),
                 IconCatalog.CreateSemanticTag(
-                    global.EnableWebSearchToolsInChat ? WebSearchEngineMetadata.GetShortName(global.WebSearchEngine) : "联网关闭",
+                    global.EnableWebSearchToolsInChat ? WebSearchEngineMetadata.GetShortName(global.WebSearchEngine) : UiStrings.ProvWebSearchOffTag,
                     global.EnableWebSearchToolsInChat ? IconCatalog.WebSearchAccent : IconCatalog.MutedColor,
                     global.EnableWebSearchToolsInChat ? IconCatalog.StreamingBackground : IconCatalog.MutedBackground),
             ],
             Details = new Details
             {
-                Title = "AI 工具管理（Function Calling）",
-                Body = $"集中查看全部 **{totalToolsCount}** 个内置 AI Tool，支持单个工具启用/停用（`Ctrl+D`）、按分组批量开关，以及针对 `web_search`（8 种搜索引擎与 DPAPI 密钥）、`fetch_webpage`（字数/超时/SSRF 防护）和 Todo 工具的参数配置。\n\n- **当前已启用**：{enabledToolsCount} / {totalToolsCount}\n- **默认搜索引擎**：{WebSearchEngineMetadata.GetDisplayName(global.WebSearchEngine)}",
+                Title = UiStrings.ProvToolsDetailsTitle,
+                Body = UiStrings.ProvToolsDetailsBody(enabledToolsCount, totalToolsCount, WebSearchEngineMetadata.GetDisplayName(global.WebSearchEngine)),
                 Size = ContentSize.Small,
             },
             MoreCommands =
             [
                 new CommandContextItem(new WebSearchConfigListPage(_services))
                 {
-                    Title = $"直达联网搜索引擎与 API Key 配置（{WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)}）",
+                    Title = UiStrings.ProvDirectWebSearchConfigTitle(WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)),
                     Icon = IconCatalog.WebSearch,
                 },
             ],
@@ -319,17 +322,17 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
         items.Add(new ListItem(addCustomPage)
         {
-            Section = "扩展设置与工具管理",
-            Title = "添加自定义服务商（Ollama / OpenRouter / 兼容网关）",
-            Subtitle = "无限添加本地模型、聚合路由或私有网关，支持 @别名与自定义 Headers",
+            Section = UiStrings.ProvSectionExtensionsTools,
+            Title = UiStrings.ProvAddCustomRowTitle,
+            Subtitle = UiStrings.ProvAddCustomRowSubtitle,
             Icon = IconCatalog.NewSession,
         });
 
         items.Add(new ListItem(templatesPage)
         {
-            Section = "扩展设置与工具管理",
-            Title = "管理快捷提示词模板库（Slash Commands）",
-            Subtitle = "自定义 /pr /sql /commit 等斜杠指令与专属模型绑定",
+            Section = UiStrings.ProvSectionExtensionsTools,
+            Title = UiStrings.ProvTemplatesRowTitle,
+            Subtitle = UiStrings.ProvTemplatesRowSubtitle,
             Icon = IconCatalog.TemplateSlash,
         });
 
@@ -337,26 +340,26 @@ internal sealed partial class ProviderConfigListPage : ListPage
         var catalogSrc = ModelCatalogDisplayHelpers.GetLoadSourceLabel(_services.ModelCatalog.CurrentSource);
         items.Add(new ListItem(new AnonymousCommand(RunRefreshCatalog)
         {
-            Name = "刷新模型目录",
+            Name = UiStrings.ProvRefreshCatalogTitle,
             Icon = IconCatalog.Regenerate,
             Result = CommandResult.KeepOpen(),
         })
         {
-            Section = "全局偏好",
-            Title = "刷新模型目录",
-            Subtitle = $"当前版本 v{catalogVer} · 来源：{catalogSrc} · 强制检查远程更新",
+            Section = UiStrings.ProvSectionGlobalPrefs,
+            Title = UiStrings.ProvRefreshCatalogTitle,
+            Subtitle = UiStrings.ProvCatalogSubtitle(catalogVer, catalogSrc),
             Icon = IconCatalog.Regenerate,
             Tags = [new Tag($"v{catalogVer}") { Background = IconCatalog.MutedBackground }],
             MoreCommands =
             [
                 new CommandContextItem(new AnonymousCommand(RunRefreshCatalog)
                 {
-                    Name = "立即刷新模型目录",
+                    Name = UiStrings.ProvRefreshCatalogNowName,
                     Icon = IconCatalog.Regenerate,
                     Result = CommandResult.KeepOpen(),
                 })
                 {
-                    Title = "刷新模型目录",
+                    Title = UiStrings.ProvRefreshCatalogTitle,
                     Icon = IconCatalog.Regenerate,
                     RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
                 },
@@ -365,25 +368,25 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
         items.Add(new ListItem(new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () => RaiseItemsChanged()))
         {
-            Section = "全局偏好",
-            Title = "快速切换默认模型",
-            Subtitle = "在所有已启用平台的预设模型间一键切换全局主力模型",
+            Section = UiStrings.ProvSectionGlobalPrefs,
+            Title = UiStrings.ProvSwitchDefaultModelTitle,
+            Subtitle = UiStrings.ProvSwitchDefaultModelSubtitle,
             Icon = IconCatalog.SwitchModel,
         });
 
         items.Add(new ListItem(new TokenUsageStatsPage(_services))
         {
-            Section = "全局偏好",
-            Title = "AI Token 用量统计",
-            Subtitle = "直达可视化统计看板：活跃度热力图、缓存命中率与多模型每日趋势",
+            Section = UiStrings.ProvSectionGlobalPrefs,
+            Title = UiStrings.TopTokenUsageTitle,
+            Subtitle = UiStrings.ProvTokenStatsSubtitle,
             Icon = IconCatalog.TokenStats,
         });
 
         items.Add(new ListItem(_services.SettingsManager.Settings.SettingsPage)
         {
-            Section = "全局偏好",
-            Title = "打开全局扩展设置",
-            Subtitle = "System Prompt、代理、Mermaid 隐私模式、通知策略与复制自动隐藏",
+            Section = UiStrings.ProvSectionGlobalPrefs,
+            Title = UiStrings.ProvOpenGlobalSettingsTitle,
+            Subtitle = UiStrings.ProvOpenGlobalSettingsSubtitle,
             Icon = IconCatalog.Settings,
         });
 
@@ -407,7 +410,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
         var cfg = _services.Repository.GetProviderConfig(providerId);
         var statusMsg = new StatusMessage
         {
-            Message = $"正在测试 {cfg.DisplayName} ({cfg.DefaultModel}) 连通性…",
+            Message = UiStrings.ProvTestingConnStatus(cfg.DisplayName, cfg.DefaultModel),
             State = MessageState.Info,
             Progress = new ProgressState { IsIndeterminate = true },
         };
@@ -434,7 +437,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 ExtensionHost.HideStatus(statusMsg);
                 new ToastStatusMessage(new StatusMessage
                 {
-                    Message = $"测试异常：{ex.Message}",
+                    Message = UiStrings.ProvTestExceptionToast(ex.Message),
                     State = MessageState.Error,
                 }).Show();
             }
@@ -445,7 +448,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
     {
         var statusMsg = new StatusMessage
         {
-            Message = "正在刷新远程模型目录…",
+            Message = UiStrings.ProvRefreshingCatalogStatus,
             State = MessageState.Info,
             Progress = new ProgressState { IsIndeterminate = true },
         };
@@ -474,7 +477,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 ExtensionHost.HideStatus(statusMsg);
                 new ToastStatusMessage(new StatusMessage
                 {
-                    Message = $"刷新模型目录异常：{ex.Message}",
+                    Message = UiStrings.ProvRefreshCatalogExceptionToast(ex.Message),
                     State = MessageState.Error,
                 }).Show();
             }
@@ -486,7 +489,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
         var cfg = _services.Repository.GetProviderConfig(providerId);
         var statusMsg = new StatusMessage
         {
-            Message = $"正在自动获取 {cfg.DisplayName} 模型列表…",
+            Message = UiStrings.ProvFetchingModelsStatus(cfg.DisplayName),
             State = MessageState.Info,
             Progress = new ProgressState { IsIndeterminate = true },
         };
@@ -513,7 +516,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
                 new ToastStatusMessage(new StatusMessage
                 {
-                    Message = result.Success ? $"{cfg.DisplayName}：{result.Message}" : $"获取失败：{result.Message}",
+                    Message = result.Success ? UiStrings.ProvFetchModelsSuccessToast(cfg.DisplayName, result.Message) : UiStrings.ProvFetchModelsFailedToast(result.Message),
                     State = result.Success ? MessageState.Success : MessageState.Error,
                 }).Show();
             }
@@ -522,7 +525,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
                 ExtensionHost.HideStatus(statusMsg);
                 new ToastStatusMessage(new StatusMessage
                 {
-                    Message = $"获取模型列表异常：{ex.Message}",
+                    Message = UiStrings.ProvFetchModelsExceptionToast(ex.Message),
                     State = MessageState.Error,
                 }).Show();
             }

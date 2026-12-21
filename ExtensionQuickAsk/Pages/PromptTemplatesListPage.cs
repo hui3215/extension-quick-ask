@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -16,10 +17,10 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
     {
         _services = services;
         Id = "quickask.page.templates";
-        Name = "快捷提示词模板库";
-        Title = "快捷提示词模板库（Slash Commands）";
+        Name = UiStrings.TmplListName;
+        Title = UiStrings.TmplListTitle;
         Icon = IconCatalog.TemplateSlash;
-        PlaceholderText = "搜索 /指令、标题或提示词内容 · Ctrl+N 新增自定义模板…";
+        PlaceholderText = UiStrings.TmplListPlaceholder;
         ShowDetails = true;
     }
 
@@ -44,9 +45,9 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
         {
             items.Add(new ListItem(addPage)
             {
-                Section = "模板操作",
-                Title = "新增自定义快捷模板",
-                Subtitle = "创建专属 /pr、/sql、/commit 等斜杠指令并绑定常用模型",
+                Section = UiStrings.TmplSectionActions,
+                Title = UiStrings.TmplAddTitle,
+                Subtitle = UiStrings.TmplAddSubtitle,
                 Icon = IconCatalog.NewSession,
                 MoreCommands =
                 [
@@ -57,16 +58,16 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
                         RaiseItemsChanged();
                     })
                     {
-                        Name = "恢复默认内置模板",
+                        Name = UiStrings.TmplResetBuiltInCmd,
                         Icon = IconCatalog.Regenerate,
                         Result = CommandResult.ShowToast(new ToastArgs
                         {
-                            Message = "已恢复 6 条内置快捷模板为默认设置",
+                            Message = UiStrings.TmplResetBuiltInToast,
                             Result = CommandResult.KeepOpen(),
                         }),
                     })
                     {
-                        Title = "重置全部内置模板为默认",
+                        Title = UiStrings.TmplResetBuiltInTitle,
                     },
                 ],
             });
@@ -92,7 +93,7 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
             }
             else if (captured.AttachClipboard)
             {
-                tags.Add(new Tag("附剪贴板")
+                tags.Add(new Tag(UiStrings.TmplTagClipboard)
                 {
                     Foreground = IconCatalog.StreamingColor,
                     Background = IconCatalog.StreamingBackground,
@@ -103,7 +104,7 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
             {
                 new CommandContextItem(addPage)
                 {
-                    Title = "新增自定义快捷模板",
+                    Title = UiStrings.TmplAddTitle,
                     Icon = IconCatalog.NewSession,
                     RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
                 },
@@ -113,12 +114,12 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
             {
                 more.Add(new CommandContextItem(new AnonymousCommand(null)
                 {
-                    Name = "删除自定义模板",
+                    Name = UiStrings.TmplDeleteCmd,
                     Icon = IconCatalog.Delete,
                     Result = CommandResult.Confirm(new ConfirmationArgs
                     {
-                        Title = $"确认删除模板「{captured.Command} · {captured.Title}」？",
-                        Description = "删除后将无法通过该斜杠指令触发此模板。",
+                        Title = UiStrings.TmplDeleteConfirmTitle(captured.Command, captured.Title),
+                        Description = UiStrings.TmplDeleteConfirmDesc,
                         IsPrimaryCommandCritical = true,
                         PrimaryCommand = new AnonymousCommand(() =>
                         {
@@ -127,17 +128,17 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
                             RaiseItemsChanged();
                         })
                         {
-                            Name = "确认删除",
+                            Name = UiStrings.ProvConfirmDelete,
                             Result = CommandResult.ShowToast(new ToastArgs
                             {
-                                Message = $"已删除模板 {captured.Command}",
+                                Message = UiStrings.TmplDeletedToast(captured.Command),
                                 Result = CommandResult.KeepOpen(),
                             }),
                         },
                     }),
                 })
                 {
-                    Title = "删除此自定义模板",
+                    Title = UiStrings.TmplDeleteItemTitle,
                     Icon = IconCatalog.Delete,
                     IsCritical = true,
                     RequestedShortcut = KeyboardShortcuts.DeleteSession,
@@ -145,14 +146,14 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
             }
 
             var body = string.IsNullOrWhiteSpace(captured.SystemPrompt)
-                ? "*无额外 System Prompt（仅使用默认系统提示词）。*"
+                ? UiStrings.TmplNoSystemPromptBody
                 : $"**System Prompt**\n\n{captured.SystemPrompt}";
 
             items.Add(new ListItem(editPage)
             {
-                Section = captured.IsBuiltIn ? "内置模板" : "自定义模板",
+                Section = captured.IsBuiltIn ? UiStrings.TmplSectionBuiltIn : UiStrings.TmplSectionCustom,
                 Title = $"{captured.Command}  {captured.Title}",
-                Subtitle = string.IsNullOrWhiteSpace(captured.Subtitle) ? "按 Enter 编辑模板配置" : captured.Subtitle,
+                Subtitle = string.IsNullOrWhiteSpace(captured.Subtitle) ? UiStrings.TmplEditFallbackSub : captured.Subtitle,
                 Icon = captured.AttachClipboard ? IconCatalog.Clipboard : IconCatalog.TemplateSlash,
                 Tags = [.. tags],
                 Details = new Details
@@ -164,13 +165,13 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
                     [
                         new DetailsElement
                         {
-                            Key = "指令配置",
+                            Key = UiStrings.TmplMetaConfig,
                             Data = new DetailsTags { Tags = [.. tags] },
                         },
                         new DetailsElement
                         {
-                            Key = "类型",
-                            Data = new DetailsLink { Text = captured.IsBuiltIn ? "内置模板（可自由修改）" : "用户自定义模板" },
+                            Key = UiStrings.TmplMetaType,
+                            Data = new DetailsLink { Text = captured.IsBuiltIn ? UiStrings.TmplTypeBuiltIn : UiStrings.TmplTypeCustom },
                         },
                     ],
                 },

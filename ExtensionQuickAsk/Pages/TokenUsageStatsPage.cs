@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -41,8 +42,8 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
         _subscribed = subscribeLiveEvents;
 
         Id = CommandId;
-        Name = "AI Token 用量统计";
-        Title = "AI Token 用量统计";
+        Name = UiStrings.TopTokenUsageTitle;
+        Title = UiStrings.TopTokenUsageTitle;
         Icon = IconCatalog.TokenStats;
         AccentColor = IconCatalog.TokenUsageAccent;
         Details = null; // Full-width single-column analytics canvas (no right Details sidebar)
@@ -51,6 +52,27 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
         {
             _services.TaskManager.TokenUsageRecorded += OnTokenUsageRecorded;
             _services.SettingsManager.Changed += OnSettingsChanged;
+        }
+    }
+
+    internal void RefreshLocalizedChrome()
+    {
+        bool shouldRefresh;
+        lock (_stateLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            Name = UiStrings.TopTokenUsageTitle;
+            Title = UiStrings.TopTokenUsageTitle;
+            shouldRefresh = _hasRenderedOnce;
+        }
+
+        if (shouldRefresh)
+        {
+            RefreshDashboard(rebuildCards: true);
         }
     }
 
@@ -132,7 +154,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                     activityFp,
                     activityOption,
                     DashboardLogicalWidth);
-                _heatmapView.Body = BuildChartImageMarkdown("Token 活动视图", heatmapEntry);
+                _heatmapView.Body = BuildChartImageMarkdown(UiStrings.TokenChartActivityAlt, heatmapEntry);
 
                 // Pure Native Canvas Control 2: Colored checkbox legend + Grouped multi-model 3-shade stacked bars
                 var (trendOption, trendFp) = TokenUsageChartFactory.CreateModelTrendChart(
@@ -143,7 +165,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                     trendFp,
                     trendOption,
                     DashboardLogicalWidth);
-                _modelTrendView.Body = BuildChartImageMarkdown("按模型每日用量柱状图", modelChartEntry);
+                _modelTrendView.Body = BuildChartImageMarkdown(UiStrings.TokenChartModelTrendAlt, modelChartEntry);
 
                 var showModelToggleBar = dashboard.ModelSeries.Count >= 2;
                 var structureNeedsRebuild = rebuildCards ||
@@ -335,8 +357,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                 $"![{altText}]({fileUri}?--x-cmdpal-fit=fit&--x-cmdpal-maxwidth={DashboardLogicalWidth})");
         }
 
-        var detail = string.IsNullOrWhiteSpace(entry.ErrorMessage) ? string.Empty : $"（{entry.ErrorMessage}）";
-        return string.Create(CultureInfo.InvariantCulture, $"「{altText}」Canvas 绘制异常{detail}，请按 **Ctrl+R** 重试或按 **Ctrl+Shift+C** 复制文本统计报告。");
+        return UiStrings.TokenChartRenderFailed(altText, entry.ErrorMessage);
     }
 
     private IContextItem[] BuildCommands(TokenUsageDashboardData dashboard, bool showCost)
@@ -353,12 +374,12 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                 RefreshDashboard(rebuildCards: true);
             })
             {
-                Name = "刷新统计看板",
+                Name = UiStrings.TokenCmdRefresh,
                 Icon = IconCatalog.Regenerate,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "刷新统计看板",
+                Title = UiStrings.TokenCmdRefresh,
                 Icon = IconCatalog.Regenerate,
                 RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
             },
@@ -369,17 +390,17 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                 ClipboardHelper.SetText(md);
             })
             {
-                Name = "复制 Markdown 统计报告",
+                Name = UiStrings.TokenCmdCopyReportName,
                 Icon = IconCatalog.Copy,
                 Result = CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = "已复制全插件 Token 统计 Markdown 报告",
+                    Message = UiStrings.TokenCmdCopiedReportToast,
                     Result = CommandResult.KeepOpen(),
                 }),
             })
             {
-                Title = "复制完整 Markdown 统计报告",
-                Subtitle = "含活跃度指标、同比趋势与按日期/按模型消耗明细",
+                Title = UiStrings.TokenCmdCopyReportTitle,
+                Subtitle = UiStrings.TokenCmdCopyReportSub,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             },
@@ -396,12 +417,12 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                 RefreshDashboard(rebuildCards: true);
             })
             {
-                Name = _trendWindow == TokenTrendWindow.Last7Days ? "切换趋势周期：近 30 日" : "切换趋势周期：近 7 日",
+                Name = _trendWindow == TokenTrendWindow.Last7Days ? UiStrings.TokenCmdSwitch30d : UiStrings.TokenCmdSwitch7d,
                 Icon = IconCatalog.Calendar,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = _trendWindow == TokenTrendWindow.Last7Days ? "切换趋势周期：近 30 日" : "切换趋势周期：近 7 日",
+                Title = _trendWindow == TokenTrendWindow.Last7Days ? UiStrings.TokenCmdSwitch30d : UiStrings.TokenCmdSwitch7d,
                 Icon = IconCatalog.Calendar,
                 RequestedShortcut = KeyboardShortcuts.SecondaryAction,
             },
@@ -420,12 +441,12 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                 RefreshDashboard(rebuildCards: true);
             })
             {
-                Name = "切换活动视图（每日 / 每周 / 累计）",
+                Name = UiStrings.TokenCmdCycleActivityName,
                 Icon = IconCatalog.TokenStats,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "切换活动视图（每日 → 每周 → 累计）",
+                Title = UiStrings.TokenCmdCycleActivityTitle,
                 Icon = IconCatalog.TokenStats,
             },
         };
@@ -442,12 +463,12 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                 RefreshDashboard(rebuildCards: true);
             })
             {
-                Name = "显示全部模型",
+                Name = UiStrings.TokenCmdShowAllModelsName,
                 Icon = IconCatalog.CheckMark,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "恢复显示全部模型",
+                Title = UiStrings.TokenCmdShowAllModelsTitle,
                 Icon = IconCatalog.CheckMark,
             });
         }
@@ -460,17 +481,17 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
             ClipboardHelper.SetText(path);
         })
         {
-            Name = "导出 Markdown 统计报告",
+            Name = UiStrings.TokenCmdExportMdName,
             Icon = IconCatalog.Export,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"已导出 Markdown 报告至 {_services.ExportService.ExportDirectory}（路径已复制）",
+                Message = UiStrings.TokenCmdExportedMdToast(_services.ExportService.ExportDirectory),
                 Result = CommandResult.KeepOpen(),
             }),
         })
         {
-            Title = "导出统计报告为 .md 文件",
-            Subtitle = $"保存至 {_services.ExportService.ExportDirectory}",
+            Title = UiStrings.TokenCmdExportMdTitle,
+            Subtitle = UiStrings.CmdExportSaveToSub(_services.ExportService.ExportDirectory),
             Icon = IconCatalog.Export,
         });
 
@@ -481,17 +502,17 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
             ClipboardHelper.SetText(path);
         })
         {
-            Name = "导出 CSV 明细账单",
+            Name = UiStrings.TokenCmdExportCsvName,
             Icon = IconCatalog.Export,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"已导出全部 CSV 用量明细至 {_services.ExportService.ExportDirectory}（路径已复制）",
+                Message = UiStrings.TokenCmdExportedCsvToast(_services.ExportService.ExportDirectory),
                 Result = CommandResult.KeepOpen(),
             }),
         })
         {
-            Title = "导出全部原始明细为 .csv 文件",
-            Subtitle = "UTF-8 BOM 格式，可直接用 Excel 打开分析",
+            Title = UiStrings.TokenCmdExportCsvTitle,
+            Subtitle = UiStrings.TokenCmdExportCsvSub,
             Icon = IconCatalog.Export,
         });
 
@@ -499,7 +520,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
         {
             items.Add(new CommandContextItem(new QuickAskLauncherPage(_services))
             {
-                Title = "发起快速提问",
+                Title = UiStrings.TokenCmdQuickAsk,
                 Icon = IconCatalog.QuickAsk,
             });
         }
@@ -508,12 +529,12 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
             items.Add(new Separator());
             items.Add(new CommandContextItem(new AnonymousCommand(null)
             {
-                Name = "重置历史统计",
+                Name = UiStrings.TokenCmdResetName,
                 Icon = IconCatalog.Delete,
                 Result = CommandResult.Confirm(new ConfirmationArgs
                 {
-                    Title = "确认清空全部 Token 用量历史统计？",
-                    Description = "仅清空独立 Token 账本记录，不会影响您的任何历史会话、长期记忆、待办清单与 API 密钥。",
+                    Title = UiStrings.TokenCmdResetConfirmTitle,
+                    Description = UiStrings.TokenCmdResetConfirmDesc,
                     IsPrimaryCommandCritical = true,
                     PrimaryCommand = new AnonymousCommand(() =>
                     {
@@ -528,18 +549,18 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
                         RefreshDashboard(rebuildCards: true);
                     })
                     {
-                        Name = "确认清空统计",
+                        Name = UiStrings.TokenCmdResetConfirmPrimary,
                         Result = CommandResult.ShowToast(new ToastArgs
                         {
-                            Message = "已重置全部历史 Token 用量统计",
+                            Message = UiStrings.TokenCmdResetSuccessToast,
                             Result = CommandResult.KeepOpen(),
                         }),
                     },
                 }),
             })
             {
-                Title = "重置全部历史统计",
-                Subtitle = "仅清空用量账本，不影响会话、记忆与待办",
+                Title = UiStrings.TokenCmdResetTitle,
+                Subtitle = UiStrings.TokenCmdResetSub,
                 Icon = IconCatalog.Delete,
                 IsCritical = true,
                 RequestedShortcut = KeyboardShortcuts.DeleteSession,

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -19,21 +20,21 @@ internal sealed partial class CodeBlockPickerPage : DynamicListPage
         _blocks = MarkdownConversationFormatter.ExtractAllCodeBlocks(markdownSource);
 
         Id = $"quickask.codepicker.{Guid.NewGuid():N}";
-        Name = "选择代码块复制";
-        Title = $"代码块列表 · {IconCatalog.FormatShortTitle(contextTitle, 16)}（共 {_blocks.Count} 段）";
+        Name = UiStrings.CodePickerName;
+        Title = UiStrings.CodePickerTitle(IconCatalog.FormatShortTitle(contextTitle, 16), _blocks.Count);
         Icon = IconCatalog.CodeBlock;
-        PlaceholderText = "按语言或代码关键词筛选，回车复制并回到原窗口…";
+        PlaceholderText = UiStrings.CodePickerPlaceholder;
         ShowDetails = true;
         AccentColor = IconCatalog.StreamingColor;
 
         EmptyContent = new CommandItem(new AnonymousCommand(null)
         {
-            Name = "返回",
+            Name = UiStrings.CommonBack,
             Result = CommandResult.GoBack(),
         })
         {
-            Title = "未找到匹配的代码块",
-            Subtitle = "清空筛选条件或按 Esc 返回对话",
+            Title = UiStrings.CodePickerEmptyTitle,
+            Subtitle = UiStrings.CodePickerEmptySub,
             Icon = IconCatalog.CodeBlock,
         };
     }
@@ -62,29 +63,29 @@ internal sealed partial class CodeBlockPickerPage : DynamicListPage
                 Foreground = IconCatalog.StreamingColor,
                 Background = IconCatalog.StreamingBackground,
             };
-            var linesTag = new Tag($"{captured.LineCount} 行");
+            var linesTag = new Tag(UiStrings.CommonLineCount(captured.LineCount));
             var fencedPreview = $"```{captured.Language}\n{captured.Code}\n```";
 
             items.Add(new ListItem(copyCmd)
             {
-                Section = $"共 {_blocks.Count} 段代码（按 Enter 立即复制）",
+                Section = UiStrings.CodePickerSection(_blocks.Count),
                 Title = $"#{captured.Index} · {displayLang}",
                 Subtitle = string.IsNullOrWhiteSpace(captured.PreviewLine)
-                    ? $"{captured.LineCount} 行 · {captured.Code.Length} 字符"
+                    ? $"{UiStrings.CommonLineCount(captured.LineCount)} · {UiStrings.CommonCharCount(captured.Code.Length)}"
                     : captured.PreviewLine,
                 Icon = IconCatalog.CodeBlock,
                 Tags = [langTag, linesTag],
                 Details = new Details
                 {
-                    Title = $"代码块 #{captured.Index} · {displayLang}",
+                    Title = UiStrings.CodePickerDetailsTitle(captured.Index, displayLang),
                     Body = fencedPreview,
                     Size = ContentSize.Large,
                     Metadata =
                     [
                         new DetailsElement
                         {
-                            Key = "代码信息",
-                            Data = new DetailsTags { Tags = [langTag, linesTag, new Tag($"{captured.Code.Length} 字符")] },
+                            Key = UiStrings.CodePickerInfoKey,
+                            Data = new DetailsTags { Tags = [langTag, linesTag, new Tag(UiStrings.CommonCharCount(captured.Code.Length))] },
                         },
                     ],
                 },
@@ -103,7 +104,7 @@ internal sealed partial class CodeBlockPickerPage : DynamicListPage
         {
             _services = services;
             _block = block;
-            Name = $"复制代码块 #{block.Index}";
+            Name = UiStrings.CodePickerCmdName(block.Index);
             Icon = IconCatalog.Copy;
         }
 
@@ -111,6 +112,6 @@ internal sealed partial class CodeBlockPickerPage : DynamicListPage
             SessionCommandBuilder.CopyTextWithSettingsFeedback(
                 _services,
                 _block.Code,
-                $"已复制代码块 #{_block.Index}（{_block.Language} · {_block.LineCount} 行）");
+                UiStrings.CodePickerCopiedToast(_block.Index, _block.Language, _block.LineCount));
     }
 }

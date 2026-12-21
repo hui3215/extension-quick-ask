@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Serialization;
 using Microsoft.Data.Sqlite;
@@ -222,7 +223,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
         {
-            list.Add(new PromptTemplate
+            list.Add(PromptTemplate.ProjectLocalizedBuiltIn(new PromptTemplate
             {
                 Id = reader.GetString(0),
                 Command = reader.GetString(1),
@@ -235,7 +236,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
                 IsBuiltIn = reader.GetInt32(8) != 0,
                 SortOrder = reader.GetInt32(9),
                 UpdatedAtUtc = reader.GetInt64(10),
-            });
+            }));
         }
 
         return list;
@@ -1474,10 +1475,12 @@ public sealed partial class SqliteChatRepository : IChatRepository
         var isCustom = r.FieldCount > 13 && !r.IsDBNull(13) && r.GetInt32(13) != 0;
         var proxyUrl = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetString(14) : null;
 
+        var providerId = r.GetString(0);
+        var rawDisplayName = r.GetString(1);
         var cfg = new ProviderConfig
         {
-            ProviderId = r.GetString(0),
-            DisplayName = r.GetString(1),
+            ProviderId = providerId,
+            DisplayName = isCustom ? rawDisplayName : CoreStrings.ResolveLocalizedProviderDisplayName(providerId, rawDisplayName),
             Enabled = r.GetInt32(2) != 0,
             Protocol = protocol,
             Alias = alias,

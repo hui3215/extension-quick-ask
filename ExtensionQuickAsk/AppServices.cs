@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http;
 using ExtensionQuickAsk.Commands;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Services;
@@ -79,6 +80,7 @@ internal sealed partial class AppServices : IDisposable
             modelCatalog: ModelCatalog);
 
         SettingsManager.Changed += OnHotpathMetadataMutated;
+        AppLocalization.LanguageChanged += OnLanguageChanged;
         TaskManager.MemoriesChanged += OnHotpathMetadataMutated;
         TaskManager.TodosChanged += OnHotpathMetadataMutated;
 
@@ -136,6 +138,7 @@ internal sealed partial class AppServices : IDisposable
 
     public void Dispose()
     {
+        AppLocalization.LanguageChanged -= OnLanguageChanged;
         SettingsManager.Changed -= OnHotpathMetadataMutated;
         TaskManager.MemoriesChanged -= OnHotpathMetadataMutated;
         TaskManager.TodosChanged -= OnHotpathMetadataMutated;
@@ -151,6 +154,12 @@ internal sealed partial class AppServices : IDisposable
     }
 
     private void OnHotpathMetadataMutated() => FallbackMetadataCache.Invalidate();
+
+    private void OnLanguageChanged(AppLanguage _)
+    {
+        FallbackMetadataCache.WarmUpSync();
+        PageRegistry.RefreshAllForLanguageChange();
+    }
 
     private HttpClient CreateCatalogHttpClient()
     {

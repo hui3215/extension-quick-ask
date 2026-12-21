@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
@@ -152,10 +153,9 @@ public class OpenAiCompatibleProvider : AiProviderBase
                         }
 
                         var detail = ExtractServerErrorMessage(errBody);
-                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
                         response.Dispose();
                         response = null;
-                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                        throw new AiProviderException(CoreStrings.ProviderHttpStatusError(400, config.DisplayName, request.Model, detail), 400);
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -378,8 +378,8 @@ public class OpenAiCompatibleProvider : AiProviderBase
             var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
             var models = ParseOpenAiModelList(body);
             return models.Count > 0
-                ? new ModelFetchResult(true, models, $"已自动获取 {models.Count} 个模型")
-                : new ModelFetchResult(false, [], $"[{config.DisplayName}] 接口未返回任何可用模型列表。");
+                ? new ModelFetchResult(true, models, CoreStrings.ProviderFetchedModels(models.Count))
+                : new ModelFetchResult(false, [], CoreStrings.ProviderNoModelsReturned(config.DisplayName));
         }
         finally
         {
@@ -895,8 +895,8 @@ public class OpenAiCompatibleProvider : AiProviderBase
             {
                 var errMsg = errObj.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
                     ? m.GetString()
-                    : "流式响应返回错误";
-                throw new AiProviderException($"接口返回错误：{SanitizeErrorText(errMsg ?? string.Empty)}");
+                    : CoreStrings.StreamResponseErrorFallback;
+                throw new AiProviderException(CoreStrings.ProviderApiReturnedError(SanitizeErrorText(errMsg ?? string.Empty)));
             }
 
             if (TryExtractUsageChunk(root, out var usageChunk))
@@ -1008,7 +1008,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
             if (root.TryGetProperty("error", out var errObj) && errObj.ValueKind != JsonValueKind.Null)
             {
                 var detail = ExtractServerErrorMessage(json);
-                throw new AiProviderException($"接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+                throw new AiProviderException(CoreStrings.ProviderApiReturnedError(detail));
             }
 
             if (TryExtractUsageChunk(root, out var nonStreamUsage))
@@ -1204,7 +1204,7 @@ public class OpenAiCompatibleProvider : AiProviderBase
                      string.Equals(type, "response.failed", StringComparison.Ordinal))
             {
                 var msg = ExtractServerErrorMessage(json);
-                throw new AiProviderException($"Responses API 返回错误：{(string.IsNullOrWhiteSpace(msg) ? "未知错误" : msg)}");
+                throw new AiProviderException(CoreStrings.ProviderResponsesApiError(msg));
             }
         }
     }

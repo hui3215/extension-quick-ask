@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -28,10 +29,18 @@ internal sealed partial class SwitchModelPage : ListPage
         _onSwitched = onSwitched;
 
         Id = $"quickask.switchmodel.{sessionId ?? "global"}";
-        Name = sessionId is null ? "切换默认模型" : "切换当前会话模型";
-        Title = sessionId is null ? "选择全局默认模型" : "切换当前会话 AI 模型";
+        Name = sessionId is null ? UiStrings.SwitchModelGlobalName : UiStrings.SwitchModelSessionName;
+        Title = sessionId is null ? UiStrings.SwitchModelGlobalTitle : UiStrings.SwitchModelSessionTitle;
         Icon = IconCatalog.SwitchModel;
-        PlaceholderText = "搜索模型名称、ID 或 AI 平台，回车立即生效…";
+        PlaceholderText = UiStrings.SwitchModelPlaceholder;
+    }
+
+    internal void RefreshLocalizedChrome()
+    {
+        Name = _sessionId is null ? UiStrings.SwitchModelGlobalName : UiStrings.SwitchModelSessionName;
+        Title = _sessionId is null ? UiStrings.SwitchModelGlobalTitle : UiStrings.SwitchModelSessionTitle;
+        PlaceholderText = UiStrings.SwitchModelPlaceholder;
+        RaiseItemsChanged();
     }
 
     public override IListItem[] GetItems()
@@ -84,7 +93,7 @@ internal sealed partial class SwitchModelPage : ListPage
                 {
                     if (isCurrent)
                     {
-                        tags.Add(new Tag("当前使用")
+                        tags.Add(new Tag(UiStrings.SwitchModelCurrentTag)
                         {
                             Foreground = IconCatalog.UnreadColor,
                             Background = IconCatalog.UnreadBackground,
@@ -96,7 +105,7 @@ internal sealed partial class SwitchModelPage : ListPage
                     }
                     else if (!cfg.HasApiKey && !IsLocalEndpoint(cfg.BaseUrl))
                     {
-                        tags.Add(new Tag("未配密钥")
+                        tags.Add(new Tag(UiStrings.ProvTagMissingKey)
                         {
                             Foreground = IconCatalog.PausedColor,
                             Background = IconCatalog.PausedBackground,
@@ -126,20 +135,20 @@ internal sealed partial class SwitchModelPage : ListPage
                     _onSwitched?.Invoke();
                 })
                 {
-                    Name = "选用此模型",
+                    Name = UiStrings.SwitchModelSelectCmd,
                     Icon = IconCatalog.CheckMark,
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
                         Message = _sessionId is not null
-                            ? $"当前会话已切换为 {capturedDisplay} / {capturedModel}"
-                            : $"全局默认模型已切换为 {capturedDisplay} / {capturedModel}",
+                            ? UiStrings.SwitchModelSessionToast(capturedDisplay, capturedModel)
+                            : UiStrings.SwitchModelGlobalToast(capturedDisplay, capturedModel),
                         Result = CommandResult.GoBack(),
                     }),
                 })
                 {
                     Section = cfg.DisplayName,
                     Title = resolved.DisplayName.Value,
-                    Subtitle = $"{model} · 最大输出 {resolved.MaxOutputBadge}{(resolved.IsDeprecated ? " · 已弃用" : string.Empty)}",
+                    Subtitle = UiStrings.SwitchModelRowSubtitle(model, resolved.MaxOutputBadge, resolved.IsDeprecated),
                     Icon = IconCatalog.GetModelIcon(cfg, model),
                     Tags = [.. tags],
                 });
@@ -150,8 +159,8 @@ internal sealed partial class SwitchModelPage : ListPage
         {
             items.Add(new ListItem(new ProviderConfigListPage(_services))
             {
-                Title = "暂无已启用的 AI 服务商",
-                Subtitle = "回车前往「模型与 API 配置」启用并配置至少一个平台",
+                Title = UiStrings.SwitchModelEmptyTitle,
+                Subtitle = UiStrings.SwitchModelEmptySubtitle,
                 Icon = IconCatalog.ProviderConfig,
             });
         }

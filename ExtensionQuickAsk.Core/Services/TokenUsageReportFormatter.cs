@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -99,6 +100,14 @@ public static class TokenUsageReportFormatter
         return string.Create(CultureInfo.InvariantCulture, $"{span.Seconds} 秒");
     }
 
+    public static string FormatLocalizedTokens(long tokens, bool spaceBeforeUnit = false) =>
+        AppLocalization.IsZh
+            ? FormatChineseTokens(tokens, spaceBeforeUnit)
+            : FormatCompactTokens(tokens);
+
+    public static string FormatLocalizedDuration(long totalElapsedMs) =>
+        CoreStrings.FormatLocalizedDuration(totalElapsedMs);
+
     public static (string Text, int Direction) FormatDeltaPercent(
         double? deltaPct,
         bool hasPreviousPeriodData,
@@ -106,7 +115,7 @@ public static class TokenUsageReportFormatter
     {
         if (!deltaPct.HasValue)
         {
-            return currentValue > 0 ? ("新增", 1) : ("--", 0);
+            return currentValue > 0 ? (CoreStrings.TokenDeltaNew, 1) : ("--", 0);
         }
 
         if (!hasPreviousPeriodData && currentValue <= 0)
@@ -154,15 +163,8 @@ public static class TokenUsageReportFormatter
         return "$" + val.ToString("0.00", CultureInfo.InvariantCulture);
     }
 
-    public static string GetTimeRangeDisplayName(TokenUsageTimeRange range) => range switch
-    {
-        TokenUsageTimeRange.Today => "今日",
-        TokenUsageTimeRange.Last7Days => "近 7 天",
-        TokenUsageTimeRange.Last30Days => "近 30 天",
-        TokenUsageTimeRange.ThisMonth => "本月",
-        TokenUsageTimeRange.AllTime => "全部累计",
-        _ => "近 7 天",
-    };
+    public static string GetTimeRangeDisplayName(TokenUsageTimeRange range) =>
+        CoreStrings.TokenTimeRangeDisplayName(range);
 
     public static TokenUsageTimeRange ParseFilterId(string? filterId) => filterId?.Trim().ToLowerInvariant() switch
     {
@@ -179,13 +181,11 @@ public static class TokenUsageReportFormatter
         var nonZero = daily.Where(d => d.TotalTokens > 0 || d.Requests > 0).ToList();
         if (nonZero.Count == 0)
         {
-            return "*所选周期内暂无按日用量数据。*";
+            return CoreStrings.TokenNoDailyUsage;
         }
 
         var sb = new StringBuilder(1024);
-        sb.AppendLine(showCost
-            ? "| 日期 | 输入 | 输出 | 缓存命中 | 总 Token | 请求 | 参考费 |"
-            : "| 日期 | 输入 | 输出 | 缓存命中 | 总 Token | 请求 |");
+        sb.AppendLine(CoreStrings.TokenDailyTableHeader(showCost));
         sb.AppendLine(showCost
             ? "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |"
             : "| :--- | ---: | ---: | ---: | ---: | ---: |");
@@ -214,31 +214,31 @@ public static class TokenUsageReportFormatter
         var rangeName = GetTimeRangeDisplayName(report.TimeRange);
         var ov = report.Overview;
 
-        sb.AppendLine(CultureInfo.InvariantCulture, $"# AI Token 全插件用量统计报告（{rangeName}）");
+        sb.AppendLine(CoreStrings.TokenReportTitle(rangeName));
         sb.AppendLine();
-        sb.AppendLine(CultureInfo.InvariantCulture, $"- **统计时间**：{DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}");
+        sb.AppendLine(CoreStrings.TokenReportGeneratedAt(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
         if (!string.IsNullOrWhiteSpace(report.SearchQuery))
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"- **筛选条件**：`{report.SearchQuery}`");
+            sb.AppendLine(CoreStrings.TokenReportFilter(report.SearchQuery));
         }
 
-        sb.AppendLine(CultureInfo.InvariantCulture, $"- **全插件总 Token**：{ov.TotalTokens:N0}（{FormatCompactTokens(ov.TotalTokens)}）");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"- **输入 / 输出 / 缓存**：{ov.InputTokens:N0} / {ov.OutputTokens:N0} / {ov.CachedTokens:N0}（缓存命中率 {Math.Round(ov.CacheHitRate * 100, 1):0.#}%）");
-        sb.AppendLine(CultureInfo.InvariantCulture, $"- **总请求次数**：{ov.TotalRequests} 次（平均耗时 {(ov.AverageElapsedMs / 1000.0).ToString("F1", CultureInfo.InvariantCulture)}s）");
+        sb.AppendLine(CoreStrings.TokenReportTotalLine(ov.TotalTokens, FormatCompactTokens(ov.TotalTokens)));
+        sb.AppendLine(CoreStrings.TokenReportBreakdownLine(ov.InputTokens, ov.OutputTokens, ov.CachedTokens, Math.Round(ov.CacheHitRate * 100, 1)));
+        sb.AppendLine(CoreStrings.TokenReportRequestsLine(ov.TotalRequests, ov.AverageElapsedMs / 1000.0));
         if (ov.EstimatedRequests > 0)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"- **估算占比**：{ov.EstimatedRequests}/{ov.TotalRequests} 次（{Math.Round(ov.EstimatedRatio * 100, 1):0.#}% 含本地估算）");
+            sb.AppendLine(CoreStrings.TokenReportEstimatedLine(ov.EstimatedRequests, ov.TotalRequests, Math.Round(ov.EstimatedRatio * 100, 1)));
         }
 
         if (showCost && ov.HasCostEstimate)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"- **参考费用估算**：{FormatUsd(ov.EstimatedCostUsd)}（本地单价估算，仅供参考）");
+            sb.AppendLine(CoreStrings.TokenReportCostLine(FormatUsd(ov.EstimatedCostUsd)));
         }
 
         if (report.ByDate.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("## 按日期统计");
+            sb.AppendLine(CoreStrings.TokenSectionByDate);
             sb.AppendLine();
             sb.AppendLine(BuildDailySummaryTableMarkdown(report.ByDate, showCost));
         }
@@ -246,11 +246,9 @@ public static class TokenUsageReportFormatter
         if (report.ByModel.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("## 按模型统计");
+            sb.AppendLine(CoreStrings.TokenSectionByModel);
             sb.AppendLine();
-            sb.AppendLine(showCost
-                ? "| 模型 | 服务商 | 输入 | 输出 | 缓存 | 总计 | 占比 | 参考费 |"
-                : "| 模型 | 服务商 | 输入 | 输出 | 缓存 | 总计 | 占比 |");
+            sb.AppendLine(CoreStrings.TokenModelTableHeader(showCost));
             sb.AppendLine(showCost
                 ? "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |"
                 : "| :--- | :--- | ---: | ---: | ---: | ---: | ---: |");
@@ -271,11 +269,9 @@ public static class TokenUsageReportFormatter
         if (report.ByProvider.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("## 按服务商统计");
+            sb.AppendLine(CoreStrings.TokenSectionByProvider);
             sb.AppendLine();
-            sb.AppendLine(showCost
-                ? "| 服务商 | 总 Token | 占比 | 缓存命中 | 请求 | 参考费 |"
-                : "| 服务商 | 总 Token | 占比 | 缓存命中 | 请求 |");
+            sb.AppendLine(CoreStrings.TokenProviderTableHeader(showCost));
             sb.AppendLine(showCost
                 ? "| :--- | ---: | ---: | ---: | ---: | ---: |"
                 : "| :--- | ---: | ---: | ---: | ---: |");
@@ -297,9 +293,9 @@ public static class TokenUsageReportFormatter
         if (report.BySource.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("## 按调用场景统计");
+            sb.AppendLine(CoreStrings.TokenSectionBySource);
             sb.AppendLine();
-            sb.AppendLine("| 场景 | 请求 | 总 Token | 占比 |");
+            sb.AppendLine(CoreStrings.TokenSourceTableHeader);
             sb.AppendLine("| :--- | ---: | ---: | ---: |");
             foreach (var s in report.BySource)
             {
@@ -318,32 +314,31 @@ public static class TokenUsageReportFormatter
     {
         var act = dashboard.ActivityOverview;
         var trend = dashboard.TrendKpi;
-        var windowLabel = dashboard.TrendWindow == TokenTrendWindow.Last30Days ? "近 30 日" : "近 7 日";
+        var windowLabel = CoreStrings.TokenTrendWindowLabel(dashboard.TrendWindow);
 
         var sb = new StringBuilder(2048);
-        sb.AppendLine(CultureInfo.InvariantCulture, $"# AI Token 全插件用量统计报告（{windowLabel}）");
+        sb.AppendLine(CoreStrings.TokenReportTitle(windowLabel));
         sb.AppendLine();
-        sb.AppendLine("## 活跃度总览（全部累计）");
+        sb.AppendLine(CoreStrings.TokenSectionActivityOverview);
         sb.AppendLine();
-        sb.AppendLine("| 累计 Token 数 | 峰值 Token 数 | 累计使用时长 | 当前连续天数 | 最长连续天数 |");
+        sb.AppendLine(CoreStrings.TokenActivityTableHeader);
         sb.AppendLine("| :---: | :---: | :---: | :---: | :---: |");
-        var peakSuffix = string.IsNullOrWhiteSpace(act.PeakDayDate) ? string.Empty : $"（{act.PeakDayDate}）";
+        var peakSuffix = string.IsNullOrWhiteSpace(act.PeakDayDate)
+            ? string.Empty
+            : (AppLocalization.IsZh ? $"（{act.PeakDayDate}）" : $" ({act.PeakDayDate})");
         sb.AppendLine(CultureInfo.InvariantCulture,
-            $"| **{FormatChineseTokens(act.TotalTokens, spaceBeforeUnit: true)}** | **{FormatChineseTokens(act.PeakDayTokens, spaceBeforeUnit: true)}**{peakSuffix} | **{FormatChineseDuration(act.TotalElapsedMs)}** | **{act.CurrentStreakDays} 天** | **{act.LongestStreakDays} 天** |");
+            $"| **{FormatLocalizedTokens(act.TotalTokens, spaceBeforeUnit: true)}** | **{FormatLocalizedTokens(act.PeakDayTokens, spaceBeforeUnit: true)}**{peakSuffix} | **{FormatLocalizedDuration(act.TotalElapsedMs)}** | **{CoreStrings.TokenDaysCount(act.CurrentStreakDays)}** | **{CoreStrings.TokenDaysCount(act.LongestStreakDays)}** |");
         sb.AppendLine();
 
         var (cacheDelta, _) = FormatDeltaPercent(trend.CacheHitRateDeltaPct, trend.HasPreviousPeriodData, trend.TotalTokens);
         var (totalDelta, _) = FormatDeltaPercent(trend.TotalTokensDeltaPct, trend.HasPreviousPeriodData, trend.TotalTokens);
         var (avgDelta, _) = FormatDeltaPercent(trend.DailyAvgDeltaPct, trend.HasPreviousPeriodData, trend.DailyAverageTokens);
 
-        sb.AppendLine(CultureInfo.InvariantCulture, $"## 用量趋势（{windowLabel}）");
+        sb.AppendLine(CoreStrings.TokenSectionUsageTrend(windowLabel));
         sb.AppendLine();
-        sb.AppendLine(CultureInfo.InvariantCulture,
-            $"- **Cache 命中率**：{Math.Round(trend.CacheHitRate * 100, 1):0.#}%（环比 {cacheDelta}）");
-        sb.AppendLine(CultureInfo.InvariantCulture,
-            $"- **Token 总数**：{FormatChineseTokens(trend.TotalTokens)}（{trend.TotalTokens:N0}，环比 {totalDelta}）");
-        sb.AppendLine(CultureInfo.InvariantCulture,
-            $"- **日均 Token**：{FormatChineseTokens(trend.DailyAverageTokens)}（{trend.DailyAverageTokens:N0}，环比 {avgDelta}）");
+        sb.AppendLine(CoreStrings.TokenTrendCacheLine(Math.Round(trend.CacheHitRate * 100, 1), cacheDelta));
+        sb.AppendLine(CoreStrings.TokenTrendTotalLine(FormatLocalizedTokens(trend.TotalTokens), trend.TotalTokens, totalDelta));
+        sb.AppendLine(CoreStrings.TokenTrendAvgLine(FormatLocalizedTokens(trend.DailyAverageTokens), trend.DailyAverageTokens, avgDelta));
         sb.AppendLine();
         sb.AppendLine("---");
         sb.AppendLine();

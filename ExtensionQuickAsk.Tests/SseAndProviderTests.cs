@@ -259,6 +259,7 @@ public sealed class SseAndProviderTests
     [Fact]
     public async Task OpenAiProvider_NonStreamingJsonFallback_ExtractsContentAndEmptyReturnsFailureOnTest()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         using var jsonClient = CreateMockClient((_, _) => new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent("""{"choices":[{"message":{"role":"assistant","content":"非流式兜底回复"}}]}""", Encoding.UTF8, "application/json"),
@@ -290,6 +291,7 @@ public sealed class SseAndProviderTests
     [Fact]
     public async Task FetchModelsAsync_AndMultimodalImagePayload_AndMermaidRenderer_WorkCorrectly()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         // 1. Fetch models + merge preserving toggle state
         using var modelsClient = CreateMockClient((req, _) =>
         {

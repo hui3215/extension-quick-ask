@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -16,7 +17,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
     public const string CommandId = "quickask.cmd.memories";
 
     private readonly AppServices _services;
-    private readonly MemoryListFilters _filters;
+    private MemoryListFilters _filters;
     private readonly Action? _onMemoriesMutated;
     private readonly bool _subscribed;
     private bool _disposed;
@@ -27,21 +28,42 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         _onMemoriesMutated = onMemoriesMutated;
         _subscribed = subscribeLiveEvents;
         Id = CommandId;
-        Name = "AI 长期记忆库";
-        Title = "AI 长期记忆库 · Memory";
+        Name = UiStrings.MemoriesPageName;
+        Title = UiStrings.TopMemoriesTitle;
         Icon = IconCatalog.Memory;
         AccentColor = IconCatalog.MemoryAccent;
-        PlaceholderText = "输入检索或回车速记新记忆 · Ctrl+N 表单新建 · Ctrl+P 常驻置顶 · Ctrl+D 启停";
+        PlaceholderText = UiStrings.MemoriesPlaceholder;
         ShowDetails = true;
 
-        _filters = new MemoryListFilters();
-        _filters.PropChanged += (_, _) => RaiseItemsChanged();
+        _filters = CreateFilters("all");
         Filters = _filters;
 
         if (_subscribed)
         {
             _services.TaskManager.MemoriesChanged += OnMemoriesChanged;
         }
+    }
+
+    internal void RefreshLocalizedChrome()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Name = UiStrings.MemoriesPageName;
+        Title = UiStrings.TopMemoriesTitle;
+        PlaceholderText = UiStrings.MemoriesPlaceholder;
+        _filters = CreateFilters(_filters.CurrentFilterId);
+        Filters = _filters;
+        RaiseItemsChanged();
+    }
+
+    private MemoryListFilters CreateFilters(string? currentFilterId)
+    {
+        var filters = new MemoryListFilters(currentFilterId);
+        filters.PropChanged += (_, _) => RaiseItemsChanged();
+        return filters;
     }
 
     public override void UpdateSearchText(string oldSearch, string newSearch) => RaiseItemsChanged();
@@ -80,36 +102,36 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
                 NotifyChanged();
             })
             {
-                Name = "快速记为新记忆",
+                Name = UiStrings.MemoriesQuickSaveName,
                 Icon = IconCatalog.NewSession,
                 Result = CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已记入长期记忆「{UserMemory.DeriveShortTitle(capturedText, 18)}」",
+                    Message = UiStrings.FallbackSavedMemoryToast(UserMemory.DeriveShortTitle(capturedText, 18)),
                     Result = CommandResult.KeepOpen(),
                 }),
             };
 
             items.Add(new ListItem(quickSaveCmd)
             {
-                Section = "快速记入",
-                Title = $"快速记为新记忆：{IconCatalog.FormatShortTitle(capturedText, 30)}",
-                Subtitle = "Enter 零延迟入库并清空继续录入 · Ctrl+L 转入完整表单配置分类与置顶",
+                Section = UiStrings.MemoriesSectionQuickSave,
+                Title = UiStrings.MemoriesQuickSaveTitle(IconCatalog.FormatShortTitle(capturedText, 30)),
+                Subtitle = UiStrings.MemoriesQuickSaveSub,
                 Icon = IconCatalog.NewSession,
                 Tags =
                 [
-                    IconCatalog.CreateSemanticTag("速记", IconCatalog.MemoryAccent, IconCatalog.PinnedBackground),
+                    IconCatalog.CreateSemanticTag(UiStrings.MemoriesQuickTag, IconCatalog.MemoryAccent, IconCatalog.PinnedBackground),
                 ],
                 Details = new Details
                 {
-                    Title = "零表单快速记忆",
-                    Body = $"**拟保存正文**\n\n{capturedText}\n\n按 `Enter` 立即本地入库（零 Token 消耗）；按 `Ctrl+L` 带入草稿至表单设置分类、关键词与常驻置顶。",
+                    Title = UiStrings.MemoriesZeroFormTitle,
+                    Body = UiStrings.MemoriesZeroFormBody(capturedText),
                     Size = ContentSize.Small,
                 },
                 MoreCommands =
                 [
                     new CommandContextItem(newFormPage)
                     {
-                        Title = "转入完整表单编辑分类与置顶",
+                        Title = UiStrings.MemoriesToFormAction,
                         Icon = IconCatalog.Edit,
                         RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
                     },
@@ -149,18 +171,18 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
     {
         var global = _services.SettingsManager.GetSnapshot();
         var body = global.EnableLongTermMemory
-            ? "直接在上方搜索框输入任意偏好、项目栈或长期约束并按 `Enter` 即可零延迟入库；也可按 `Enter` 打开完整表单或导入 JSON 备份。"
-            : "> **[提示]** 全局长期记忆当前已在扩展设置中关闭。您仍可整理记忆库，启用后将自动参与会话上下文召回。";
+            ? UiStrings.MemoriesEmptyBodyEnabled
+            : UiStrings.MemoriesEmptyBodyDisabled;
 
         return new ListItem(newFormPage)
         {
-            Section = "开始使用",
-            Title = "新建第一条长期记忆",
-            Subtitle = "也可直接在上方输入框打字回车速记，或在提问页使用 /mem <内容>",
+            Section = UiStrings.MemoriesSectionStart,
+            Title = UiStrings.MemoriesCreateFirstTitle,
+            Subtitle = UiStrings.MemoriesCreateFirstSub,
             Icon = IconCatalog.NewSession,
             Details = new Details
             {
-                Title = "AI 长期记忆库（纯本地 SQLite + FTS5）",
+                Title = UiStrings.MemoriesLocalEngineTitle,
                 Body = body,
                 Size = ContentSize.Small,
             },
@@ -174,10 +196,10 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         var editPage = new EditMemoryFormPage(_services, captured, onSaved: NotifyChanged);
 
         var section = !captured.IsEnabled
-            ? "已停用"
+            ? UiStrings.TagDisabled
             : captured.IsPinned
-                ? "常驻必注入（置顶）"
-                : "按需召回（已启用）";
+                ? UiStrings.MemoriesSectionPinned
+                : UiStrings.MemoriesSectionEnabled;
 
         var catLabel = MemoryCategories.GetShortLabel(captured.Category);
         var tags = new List<ITag>(3);
@@ -187,13 +209,13 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         }
         else if (captured.IsPinned)
         {
-            tags.Add(IconCatalog.CreateSemanticTag("常驻", IconCatalog.MemoryAccent, IconCatalog.PinnedBackground, IconCatalog.Pin));
+            tags.Add(IconCatalog.CreateSemanticTag(UiStrings.MemoriesAlwaysOnTag, IconCatalog.MemoryAccent, IconCatalog.PinnedBackground, IconCatalog.Pin));
         }
 
         tags.Add(CreateCategoryTag(captured.Category, catLabel));
         if (tags.Count < 3 && captured.UseCount > 0)
         {
-            tags.Add(new Tag($"命中 {captured.UseCount} 次"));
+            tags.Add(new Tag(UiStrings.MemoriesHitCount(captured.UseCount)));
         }
 
         var subParts = new List<string>(3)
@@ -203,7 +225,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         };
         if (captured.UseCount > 0)
         {
-            subParts.Add($"命中 {captured.UseCount} 次");
+            subParts.Add(UiStrings.MemoriesHitCount(captured.UseCount));
         }
 
         var togglePinCmd = new AnonymousCommand(() =>
@@ -213,11 +235,11 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
             NotifyChanged();
         })
         {
-            Name = captured.IsPinned ? "取消常驻置顶" : "设为常驻必注入",
+            Name = captured.IsPinned ? UiStrings.MemoriesUnpinName : UiStrings.MemoriesPinName,
             Icon = captured.IsPinned ? IconCatalog.Unpin : IconCatalog.Pin,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = captured.IsPinned ? "已取消常驻置顶（转为按需召回）" : "已设为常驻置顶（每次对话优先注入）",
+                Message = captured.IsPinned ? UiStrings.MemoriesUnpinnedToast : UiStrings.MemoriesPinnedToast,
                 Result = CommandResult.KeepOpen(),
             }),
         };
@@ -229,11 +251,11 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
             NotifyChanged();
         })
         {
-            Name = captured.IsEnabled ? "停用此记忆" : "启用此记忆",
+            Name = captured.IsEnabled ? UiStrings.MemoriesDisableName : UiStrings.MemoriesEnableName,
             Icon = IconCatalog.ToggleEnabled,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = captured.IsEnabled ? "已停用此条记忆" : "已启用此条记忆",
+                Message = captured.IsEnabled ? UiStrings.MemoriesDisabledToast : UiStrings.MemoriesEnabledToast,
                 Result = CommandResult.KeepOpen(),
             }),
         };
@@ -243,23 +265,23 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
             ClipboardHelper.SetText($"{captured.Title}\n{captured.Content}");
         })
         {
-            Name = "复制记忆内容",
+            Name = UiStrings.MemoriesCopyName,
             Icon = IconCatalog.Copy,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = "已复制记忆内容到剪贴板",
+                Message = UiStrings.MemoriesCopiedToast,
                 Result = CommandResult.KeepOpen(),
             }),
         };
 
         var deleteCmd = new AnonymousCommand(null)
         {
-            Name = "删除此记忆",
+            Name = UiStrings.MemoriesDeleteName,
             Icon = IconCatalog.Delete,
             Result = CommandResult.Confirm(new ConfirmationArgs
             {
-                Title = $"确认删除长期记忆「{IconCatalog.FormatShortTitle(captured.Title, 20)}」？",
-                Description = "删除后将不再参与未来会话的上下文召回，此操作不可撤销。",
+                Title = UiStrings.MemoriesDeleteConfirmTitle(IconCatalog.FormatShortTitle(captured.Title, 20)),
+                Description = UiStrings.MemoriesDeleteConfirmDesc,
                 IsPrimaryCommandCritical = true,
                 PrimaryCommand = new AnonymousCommand(() =>
                 {
@@ -268,10 +290,10 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
                     NotifyChanged();
                 })
                 {
-                    Name = "确认删除",
+                    Name = UiStrings.CommonConfirmDelete,
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = $"已删除记忆「{IconCatalog.FormatShortTitle(captured.Title, 18)}」",
+                        Message = UiStrings.MemoriesDeletedToast(IconCatalog.FormatShortTitle(captured.Title, 18)),
                         Result = CommandResult.KeepOpen(),
                     }),
                 },
@@ -282,31 +304,31 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         {
             new CommandContextItem(editPage)
             {
-                Title = "编辑记忆详情",
+                Title = UiStrings.MemoriesEditAction,
                 Icon = IconCatalog.Edit,
                 RequestedShortcut = KeyboardShortcuts.EditItem,
             },
             new CommandContextItem(newFormPage)
             {
-                Title = "新建长期记忆（表单）",
+                Title = UiStrings.MemoriesNewFormAction,
                 Icon = IconCatalog.NewSession,
                 RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
             },
             new CommandContextItem(togglePinCmd)
             {
-                Title = captured.IsPinned ? "取消常驻置顶" : "设为常驻置顶（必注入）",
+                Title = captured.IsPinned ? UiStrings.MemoriesUnpinName : UiStrings.MemoriesPinTitle,
                 Icon = captured.IsPinned ? IconCatalog.Unpin : IconCatalog.Pin,
                 RequestedShortcut = KeyboardShortcuts.TogglePin,
             },
             new CommandContextItem(toggleEnableCmd)
             {
-                Title = captured.IsEnabled ? "停用此记忆" : "启用此记忆",
+                Title = captured.IsEnabled ? UiStrings.MemoriesDisableName : UiStrings.MemoriesEnableName,
                 Icon = IconCatalog.ToggleEnabled,
                 RequestedShortcut = KeyboardShortcuts.ToggleEnable,
             },
             new CommandContextItem(copyCmd)
             {
-                Title = "复制记忆正文",
+                Title = UiStrings.MemoriesCopyTitle,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             },
@@ -320,7 +342,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
             {
                 more.Add(new CommandContextItem(_services.PageRegistry.GetOrCreate(sourceSession.Id))
                 {
-                    Title = $"打开来源会话：{IconCatalog.FormatShortTitle(sourceSession.Title, 16)}",
+                    Title = UiStrings.CommonOpenSourceSession(IconCatalog.FormatShortTitle(sourceSession.Title, 16)),
                     Icon = IconCatalog.Sessions,
                 });
             }
@@ -331,7 +353,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         more.Add(new Separator());
         more.Add(new CommandContextItem(deleteCmd)
         {
-            Title = "彻底删除此记忆",
+            Title = UiStrings.MemoriesDeleteTitle,
             Icon = IconCatalog.Delete,
             IsCritical = true,
             RequestedShortcut = KeyboardShortcuts.DeleteSession,
@@ -341,17 +363,17 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         {
             new DetailsElement
             {
-                Key = "状态与分类",
+                Key = UiStrings.MemoriesStatusCategoryKey,
                 Data = new DetailsTags { Tags = [.. tags] },
             },
             new DetailsElement
             {
-                Key = "召回命中",
+                Key = UiStrings.MemoriesRecallHitsKey,
                 Data = new DetailsLink
                 {
                     Text = captured.UseCount > 0 && captured.LastUsedAtUtc.HasValue
-                        ? $"已命中 {captured.UseCount} 次 · 最近 {MarkdownConversationFormatter.FormatRelativeTime(captured.LastUsedAtUtc.Value)}"
-                        : "尚未被对话召回",
+                        ? UiStrings.MemoriesRecallHitsValue(captured.UseCount, MarkdownConversationFormatter.FormatRelativeTime(captured.LastUsedAtUtc.Value))
+                        : UiStrings.MemoriesRecallNever,
                 },
             },
         };
@@ -360,7 +382,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         {
             metadata.Add(new DetailsElement
             {
-                Key = "检索关键词",
+                Key = UiStrings.MemoriesKeywordsKey,
                 Data = new DetailsLink { Text = captured.Keywords },
             });
         }
@@ -369,14 +391,14 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         {
             metadata.Add(new DetailsElement
             {
-                Key = "来源会话",
+                Key = UiStrings.CommonSourceSessionKey,
                 Data = new DetailsLink { Text = sourceSession.Title },
             });
         }
 
         metadata.Add(new DetailsElement
         {
-            Key = "最近更新",
+            Key = UiStrings.CommonLastUpdated,
             Data = new DetailsLink { Text = MarkdownConversationFormatter.FormatAbsoluteTime(captured.UpdatedAtUtc) },
         });
 
@@ -407,18 +429,18 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
             ClipboardHelper.SetText(path);
         })
         {
-            Name = "导出记忆库 JSON 备份",
+            Name = UiStrings.MemoriesExportName,
             Icon = IconCatalog.Export,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"已导出记忆库 JSON 备份至 {_services.ExportService.ExportDirectory}（路径已复制）",
+                Message = UiStrings.MemoriesExportedToast(_services.ExportService.ExportDirectory),
                 Result = CommandResult.KeepOpen(),
             }),
         };
 
         var importCmd = new AnonymousCommand(RunImportMemoriesJson)
         {
-            Name = "从 JSON 备份导入记忆",
+            Name = UiStrings.MemoriesImportName,
             Icon = IconCatalog.Import,
             Result = CommandResult.KeepOpen(),
         };
@@ -427,14 +449,14 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         [
             new CommandContextItem(exportCmd)
             {
-                Title = "导出记忆库为 JSON 备份",
-                Subtitle = $"保存至 {_services.ExportService.ExportDirectory}",
+                Title = UiStrings.MemoriesExportTitle,
+                Subtitle = UiStrings.CmdExportSaveToSub(_services.ExportService.ExportDirectory),
                 Icon = IconCatalog.Export,
             },
             new CommandContextItem(importCmd)
             {
-                Title = "从 JSON 备份导入记忆（自动去重）",
-                Subtitle = "选择本地 Memories_*.json 文件合并导入",
+                Title = UiStrings.MemoriesImportTitle,
+                Subtitle = UiStrings.MemoriesImportSub,
                 Icon = IconCatalog.Import,
             },
         ];
@@ -442,7 +464,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
 
     private void RunImportMemoriesJson()
     {
-        var filePath = NativeFilePicker.PickJsonFile("选择长期记忆 JSON 备份文件");
+        var filePath = NativeFilePicker.PickJsonFile(UiStrings.MemoriesImportDialogTitle);
         if (string.IsNullOrWhiteSpace(filePath))
         {
             return;
@@ -456,7 +478,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
             {
                 new ToastStatusMessage(new StatusMessage
                 {
-                    Message = "未在所选 JSON 文件中解析到有效记忆条目",
+                    Message = UiStrings.MemoriesImportNoneFound,
                     State = MessageState.Warning,
                 }).Show();
                 return;
@@ -467,7 +489,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
             NotifyChanged();
             new ToastStatusMessage(new StatusMessage
             {
-                Message = $"导入完成：新增 {added} 条记忆，跳过重复 {skipped} 条",
+                Message = UiStrings.MemoriesImportDoneToast(added, skipped),
                 State = MessageState.Success,
             }).Show();
         }
@@ -475,7 +497,7 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         {
             new ToastStatusMessage(new StatusMessage
             {
-                Message = $"导入记忆失败：{ex.Message}",
+                Message = UiStrings.MemoriesImportFailedToast(ex.Message),
                 State = MessageState.Error,
             }).Show();
         }
@@ -506,24 +528,24 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
 
     private sealed partial class MemoryListFilters : Filters
     {
-        public MemoryListFilters()
+        public MemoryListFilters(string? initialFilterId = null)
         {
-            CurrentFilterId = "all";
+            CurrentFilterId = string.IsNullOrWhiteSpace(initialFilterId) ? "all" : initialFilterId;
         }
 
         public override IFilterItem[] GetFilters() =>
         [
-            new Filter { Id = "all", Name = "全部记忆", Icon = IconCatalog.Memory },
-            new Filter { Id = "enabled", Name = "已启用", Icon = IconCatalog.CheckMark },
-            new Filter { Id = "pinned", Name = "常驻置顶", Icon = IconCatalog.Pin },
-            new Separator("按分类筛选"),
-            new Filter { Id = "cat:preference", Name = "偏好", Icon = IconCatalog.CategoryTag },
-            new Filter { Id = "cat:profile", Name = "个人背景", Icon = IconCatalog.CategoryTag },
-            new Filter { Id = "cat:project", Name = "项目与技术栈", Icon = IconCatalog.CategoryTag },
-            new Filter { Id = "cat:rule", Name = "长期约束", Icon = IconCatalog.CategoryTag },
-            new Filter { Id = "cat:fact", Name = "事实笔记", Icon = IconCatalog.CategoryTag },
-            new Separator("其他状态"),
-            new Filter { Id = "disabled", Name = "已停用", Icon = IconCatalog.ToggleEnabled },
+            new Filter { Id = "all", Name = UiStrings.MemoriesFilterAll, Icon = IconCatalog.Memory },
+            new Filter { Id = "enabled", Name = UiStrings.MemoriesFilterEnabled, Icon = IconCatalog.CheckMark },
+            new Filter { Id = "pinned", Name = UiStrings.MemoriesFilterPinned, Icon = IconCatalog.Pin },
+            new Separator(UiStrings.MemoriesFilterByCategory),
+            new Filter { Id = "cat:preference", Name = MemoryCategories.GetShortLabel(MemoryCategories.Preference), Icon = IconCatalog.CategoryTag },
+            new Filter { Id = "cat:profile", Name = MemoryCategories.GetDisplayName(MemoryCategories.Profile), Icon = IconCatalog.CategoryTag },
+            new Filter { Id = "cat:project", Name = MemoryCategories.GetDisplayName(MemoryCategories.Project), Icon = IconCatalog.CategoryTag },
+            new Filter { Id = "cat:rule", Name = MemoryCategories.GetDisplayName(MemoryCategories.Rule), Icon = IconCatalog.CategoryTag },
+            new Filter { Id = "cat:fact", Name = MemoryCategories.GetDisplayName(MemoryCategories.Fact), Icon = IconCatalog.CategoryTag },
+            new Separator(UiStrings.MemoriesFilterOther),
+            new Filter { Id = "disabled", Name = UiStrings.TagDisabled, Icon = IconCatalog.ToggleEnabled },
         ];
     }
 }

@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -181,10 +182,10 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteString("version", "1.5");
             w.WriteStartArray("body");
 
-            // Section 1 title: 活跃度
+            // Section 1 title
             w.WriteStartObject();
             w.WriteString("type", "TextBlock");
-            w.WriteString("text", "活跃度");
+            w.WriteString("text", CoreStrings.CardActivityTitle);
             w.WriteString("size", "medium");
             w.WriteString("weight", "bolder");
             w.WriteBoolean("wrap", false);
@@ -204,33 +205,33 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteStartArray("columns");
 
             var peakLabel = !string.IsNullOrWhiteSpace(overview.PeakDayDate) && overview.PeakDayDate.Length >= 10
-                ? $"峰值 Token 数 ({FormatShortMonthDay(overview.PeakDayDate)})"
-                : "峰值 Token 数";
+                ? CoreStrings.CardKpiPeakTokensWithDate(FormatShortMonthDay(overview.PeakDayDate))
+                : CoreStrings.CardKpiPeakTokens;
 
             WriteActivityKpiColumn(
                 w,
-                TokenUsageReportFormatter.FormatChineseTokens(overview.TotalTokens, spaceBeforeUnit: true),
-                "累计 Token 数",
+                TokenUsageReportFormatter.FormatLocalizedTokens(overview.TotalTokens, spaceBeforeUnit: true),
+                CoreStrings.CardKpiTotalTokens,
                 separator: false);
             WriteActivityKpiColumn(
                 w,
-                TokenUsageReportFormatter.FormatChineseTokens(overview.PeakDayTokens, spaceBeforeUnit: true),
+                TokenUsageReportFormatter.FormatLocalizedTokens(overview.PeakDayTokens, spaceBeforeUnit: true),
                 peakLabel,
                 separator: true);
             WriteActivityKpiColumn(
                 w,
-                TokenUsageReportFormatter.FormatChineseDuration(overview.TotalElapsedMs),
-                "累计使用时长",
+                TokenUsageReportFormatter.FormatLocalizedDuration(overview.TotalElapsedMs),
+                CoreStrings.CardKpiTotalDuration,
                 separator: true);
             WriteActivityKpiColumn(
                 w,
-                string.Create(CultureInfo.InvariantCulture, $"{overview.CurrentStreakDays} 天"),
-                "当前连续天数",
+                CoreStrings.TokenDaysCount(overview.CurrentStreakDays),
+                CoreStrings.CardKpiCurrentStreak,
                 separator: true);
             WriteActivityKpiColumn(
                 w,
-                string.Create(CultureInfo.InvariantCulture, $"{overview.LongestStreakDays} 天"),
-                "最长连续天数",
+                CoreStrings.TokenDaysCount(overview.LongestStreakDays),
+                CoreStrings.CardKpiLongestStreak,
                 separator: true);
 
             if (showEstimatedCost)
@@ -238,7 +239,7 @@ public static class TokenUsageDashboardCardBuilder
                 WriteActivityKpiColumn(
                     w,
                     TokenUsageReportFormatter.FormatUsd(allTimeEstimatedCostUsd),
-                    "估算总费用",
+                    CoreStrings.CardKpiAllTimeCost,
                     separator: true);
             }
 
@@ -247,7 +248,7 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteEndArray(); // Container.items
             w.WriteEndObject(); // Container
 
-            // Section 2 header bar: "Token 活动" (left) + [每日] [每周] [累计] (right)
+            // Section 2 header bar
             w.WriteStartObject();
             w.WriteString("type", "ColumnSet");
             w.WriteString("spacing", "medium");
@@ -260,7 +261,7 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteStartArray("items");
             w.WriteStartObject();
             w.WriteString("type", "TextBlock");
-            w.WriteString("text", "Token 活动");
+            w.WriteString("text", CoreStrings.CardTokenActivityHeader);
             w.WriteString("size", "medium");
             w.WriteString("weight", "bolder");
             w.WriteBoolean("wrap", false);
@@ -277,9 +278,9 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteString("type", "ActionSet");
             w.WriteStartArray("actions");
 
-            WriteSubmitAction(w, "每日", activeMode == TokenActivityMode.Daily, "activityMode", "daily");
-            WriteSubmitAction(w, "每周", activeMode == TokenActivityMode.Weekly, "activityMode", "weekly");
-            WriteSubmitAction(w, "累计", activeMode == TokenActivityMode.Cumulative, "activityMode", "cumulative");
+            WriteSubmitAction(w, CoreStrings.CardModeDaily, activeMode == TokenActivityMode.Daily, "activityMode", "daily");
+            WriteSubmitAction(w, CoreStrings.CardModeWeekly, activeMode == TokenActivityMode.Weekly, "activityMode", "weekly");
+            WriteSubmitAction(w, CoreStrings.CardModeCumulative, activeMode == TokenActivityMode.Cumulative, "activityMode", "cumulative");
 
             w.WriteEndArray(); // actions
             w.WriteEndObject(); // ActionSet
@@ -325,7 +326,7 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteStartArray("items");
             w.WriteStartObject();
             w.WriteString("type", "TextBlock");
-            w.WriteString("text", "用量趋势");
+            w.WriteString("text", CoreStrings.CardUsageTrendTitle);
             w.WriteString("size", "medium");
             w.WriteString("weight", "bolder");
             w.WriteBoolean("wrap", false);
@@ -342,8 +343,8 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteString("type", "ActionSet");
             w.WriteStartArray("actions");
 
-            WriteSubmitAction(w, "近 7 日", activeWindow == TokenTrendWindow.Last7Days, "trendWindow", "7d");
-            WriteSubmitAction(w, "近 30 日", activeWindow == TokenTrendWindow.Last30Days, "trendWindow", "30d");
+            WriteSubmitAction(w, CoreStrings.CardWindow7Days, activeWindow == TokenTrendWindow.Last7Days, "trendWindow", "7d");
+            WriteSubmitAction(w, CoreStrings.CardWindow30Days, activeWindow == TokenTrendWindow.Last30Days, "trendWindow", "30d");
 
             w.WriteEndArray(); // actions
             w.WriteEndObject(); // ActionSet
@@ -360,13 +361,13 @@ public static class TokenUsageDashboardCardBuilder
                 kpi.HasPreviousPeriodData,
                 kpi.TotalTokens);
 
-            var totalValue = TokenUsageReportFormatter.FormatChineseTokens(kpi.TotalTokens);
+            var totalValue = TokenUsageReportFormatter.FormatLocalizedTokens(kpi.TotalTokens);
             var (totalDeltaText, totalDeltaDir) = TokenUsageReportFormatter.FormatDeltaPercent(
                 kpi.TotalTokensDeltaPct,
                 kpi.HasPreviousPeriodData,
                 kpi.TotalTokens);
 
-            var avgValue = TokenUsageReportFormatter.FormatChineseTokens(kpi.DailyAverageTokens);
+            var avgValue = TokenUsageReportFormatter.FormatLocalizedTokens(kpi.DailyAverageTokens);
             var (avgDeltaText, avgDeltaDir) = TokenUsageReportFormatter.FormatDeltaPercent(
                 kpi.DailyAvgDeltaPct,
                 kpi.HasPreviousPeriodData,
@@ -377,15 +378,15 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteString("spacing", "small");
             w.WriteStartArray("columns");
 
-            WriteTrendKpiCardColumn(w, cacheValue, "Cache 命中率", cacheDeltaText, cacheDeltaDir);
-            WriteTrendKpiCardColumn(w, totalValue, "Token 总数", totalDeltaText, totalDeltaDir);
-            WriteTrendKpiCardColumn(w, avgValue, "日均 Token", avgDeltaText, avgDeltaDir);
+            WriteTrendKpiCardColumn(w, cacheValue, CoreStrings.CardKpiCacheHitRate, cacheDeltaText, cacheDeltaDir);
+            WriteTrendKpiCardColumn(w, totalValue, CoreStrings.CardKpiWindowTokens, totalDeltaText, totalDeltaDir);
+            WriteTrendKpiCardColumn(w, avgValue, CoreStrings.CardKpiDailyAvg, avgDeltaText, avgDeltaDir);
 
             if (showEstimatedCost)
             {
-                var costLabel = activeWindow == TokenTrendWindow.Last30Days ? "近 30 日估算" : "近 7 日估算";
+                var costLabel = CoreStrings.CardKpiPeriodCost(activeWindow == TokenTrendWindow.Last30Days);
                 var costValue = TokenUsageReportFormatter.FormatUsd(windowEstimatedCostUsd);
-                var costNote = windowEstimatedCostUsd.HasValue ? "USD 参考" : "暂无单价";
+                var costNote = windowEstimatedCostUsd.HasValue ? CoreStrings.CardCostUsdRef : CoreStrings.CardCostNoPricing;
                 WriteTrendKpiCardColumn(w, costValue, costLabel, costNote, deltaDirection: 0);
             }
 
@@ -440,7 +441,7 @@ public static class TokenUsageDashboardCardBuilder
                     }
                     else
                     {
-                        WriteSubmitAction(w, "全部显示", isActive: false, "selectAllModels", "all");
+                        WriteSubmitAction(w, CoreStrings.CardSelectAllModels, isActive: false, "selectAllModels", "all");
                     }
                 }
 
@@ -468,7 +469,7 @@ public static class TokenUsageDashboardCardBuilder
 
             w.WriteStartObject();
             w.WriteString("type", "TextBlock");
-            w.WriteString("text", "活跃度");
+            w.WriteString("text", CoreStrings.CardActivityTitle);
             w.WriteString("size", "medium");
             w.WriteString("weight", "bolder");
             w.WriteEndObject();
@@ -483,11 +484,11 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteStartObject();
             w.WriteString("type", "ColumnSet");
             w.WriteStartArray("columns");
-            WriteActivityKpiColumn(w, "0", "累计 Token 数", separator: false);
-            WriteActivityKpiColumn(w, "0", "峰值 Token 数", separator: true);
-            WriteActivityKpiColumn(w, "0 分钟", "累计使用时长", separator: true);
-            WriteActivityKpiColumn(w, "0 天", "当前连续天数", separator: true);
-            WriteActivityKpiColumn(w, "0 天", "最长连续天数", separator: true);
+            WriteActivityKpiColumn(w, "0", CoreStrings.CardKpiTotalTokens, separator: false);
+            WriteActivityKpiColumn(w, "0", CoreStrings.CardKpiPeakTokens, separator: true);
+            WriteActivityKpiColumn(w, CoreStrings.TokenDurationZero, CoreStrings.CardKpiTotalDuration, separator: true);
+            WriteActivityKpiColumn(w, CoreStrings.TokenDaysCount(0), CoreStrings.CardKpiCurrentStreak, separator: true);
+            WriteActivityKpiColumn(w, CoreStrings.TokenDaysCount(0), CoreStrings.CardKpiLongestStreak, separator: true);
             w.WriteEndArray();
             w.WriteEndObject();
             w.WriteEndArray();
@@ -502,13 +503,13 @@ public static class TokenUsageDashboardCardBuilder
             w.WriteStartArray("items");
             w.WriteStartObject();
             w.WriteString("type", "TextBlock");
-            w.WriteString("text", "暂无全插件 Token 用量记录");
+            w.WriteString("text", CoreStrings.CardEmptyTitle);
             w.WriteString("size", "medium");
             w.WriteString("weight", "bolder");
             w.WriteEndObject();
             w.WriteStartObject();
             w.WriteString("type", "TextBlock");
-            w.WriteString("text", "发起对话、上下文压缩、记忆提炼或待办提取后，所有模型的 Token 消耗与缓存命中数据将自动按日归集到独立账本（删除历史会话不会丢失统计）。");
+            w.WriteString("text", CoreStrings.CardEmptyBody);
             w.WriteBoolean("isSubtle", true);
             w.WriteBoolean("wrap", true);
             w.WriteString("spacing", "small");

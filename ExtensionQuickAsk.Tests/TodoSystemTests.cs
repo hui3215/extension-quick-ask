@@ -238,7 +238,8 @@ public sealed class TodoSystemTests : IDisposable
             CallCount++;
             await Task.Delay(5, cancellationToken);
             string text;
-            if (request.SystemPrompt?.Contains("待办（Todo）提取助手", StringComparison.Ordinal) == true)
+            if (request.SystemPrompt?.Contains("待办（Todo）提取助手", StringComparison.Ordinal) == true ||
+                request.SystemPrompt?.Contains("Todo extraction assistant", StringComparison.OrdinalIgnoreCase) == true)
             {
                 text = aiExtractJson;
             }

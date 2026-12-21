@@ -261,6 +261,7 @@ public sealed class WebSearchServiceTests : IDisposable
     [Fact]
     public async Task TestEngineAsync_ReportsSuccessAndHitCount()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var service = new WebSearchService(_ => new HttpClient(new StubHandler((_, _) =>
             new HttpResponseMessage(HttpStatusCode.OK)
             {

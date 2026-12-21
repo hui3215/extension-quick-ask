@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -13,71 +14,71 @@ public sealed record ActiveToolResolution(
 
 public static class AiToolRegistry
 {
-    public static readonly IReadOnlyList<AiToolDescriptor> AllTools =
+    public static IReadOnlyList<AiToolDescriptor> AllTools =>
     [
         new(
             ToolId: WebSearchAiToolExecutor.WebSearchToolName,
-            DisplayName: "联网搜索 · web_search",
-            ShortName: "联网搜索",
+            DisplayName: CoreStrings.ToolDisplayName(WebSearchAiToolExecutor.WebSearchToolName),
+            ShortName: CoreStrings.ToolShortName(WebSearchAiToolExecutor.WebSearchToolName),
             GroupId: AiToolGroupIds.Web,
             GroupDisplayName: AiToolGroupIds.GetDisplayName(AiToolGroupIds.Web),
-            Subtitle: "检索互联网实时资讯、最新技术文档与公开事实",
-            Description: "当问题涉及实时动态、最新框架版本、新闻事件或需要外部事实核查时，由 AI 自动发起互联网搜索，并返回标题、URL 与摘要列表。支持免 Key（Auto / Bing RSS / DuckDuckGo）及 Tavily / Brave / Serper / 博查 / 自建 SearXNG。",
+            Subtitle: CoreStrings.ToolSubtitle(WebSearchAiToolExecutor.WebSearchToolName),
+            Description: CoreStrings.ToolDescription(WebSearchAiToolExecutor.WebSearchToolName),
             DefaultEnabled: true,
             IsReadOnly: true,
             Definition: FindDefinition(WebSearchAiToolExecutor.ToolDefinitions, WebSearchAiToolExecutor.WebSearchToolName)),
         new(
             ToolId: WebSearchAiToolExecutor.FetchWebPageToolName,
-            DisplayName: "网页正文读取 · fetch_webpage",
-            ShortName: "网页读取",
+            DisplayName: CoreStrings.ToolDisplayName(WebSearchAiToolExecutor.FetchWebPageToolName),
+            ShortName: CoreStrings.ToolShortName(WebSearchAiToolExecutor.FetchWebPageToolName),
             GroupId: AiToolGroupIds.Web,
             GroupDisplayName: AiToolGroupIds.GetDisplayName(AiToolGroupIds.Web),
-            Subtitle: "抓取并提取指定 http/https 网页的纯文本正文",
-            Description: "适合在 web_search 返回候选链接后精读关键文档或文章正文，或读取用户贴出的具体链接。默认开启内网/本机 SSRF 安全拦截并限制单次提取字符上限。",
+            Subtitle: CoreStrings.ToolSubtitle(WebSearchAiToolExecutor.FetchWebPageToolName),
+            Description: CoreStrings.ToolDescription(WebSearchAiToolExecutor.FetchWebPageToolName),
             DefaultEnabled: true,
             IsReadOnly: true,
             Definition: FindDefinition(WebSearchAiToolExecutor.ToolDefinitions, WebSearchAiToolExecutor.FetchWebPageToolName)),
         new(
             ToolId: TodoAiToolExecutor.CreateTodoToolName,
-            DisplayName: "创建待办 · create_todo",
-            ShortName: "创建待办",
+            DisplayName: CoreStrings.ToolDisplayName(TodoAiToolExecutor.CreateTodoToolName),
+            ShortName: CoreStrings.ToolShortName(TodoAiToolExecutor.CreateTodoToolName),
             GroupId: AiToolGroupIds.Todo,
             GroupDisplayName: AiToolGroupIds.GetDisplayName(AiToolGroupIds.Todo),
-            Subtitle: "在对话中直接创建本地待办事项与到期提醒",
-            Description: "允许 AI 在自然对话中识别用户的任务安排，直接向本地 SQLite 待办清单写入新任务（支持标题、备注、优先级、分类、截止时间与桌面提醒）。",
+            Subtitle: CoreStrings.ToolSubtitle(TodoAiToolExecutor.CreateTodoToolName),
+            Description: CoreStrings.ToolDescription(TodoAiToolExecutor.CreateTodoToolName),
             DefaultEnabled: true,
             IsReadOnly: false,
             Definition: FindDefinition(TodoAiToolExecutor.ToolDefinitions, TodoAiToolExecutor.CreateTodoToolName)),
         new(
             ToolId: TodoAiToolExecutor.SearchTodosToolName,
-            DisplayName: "检索待办 · search_todos",
-            ShortName: "检索待办",
+            DisplayName: CoreStrings.ToolDisplayName(TodoAiToolExecutor.SearchTodosToolName),
+            ShortName: CoreStrings.ToolShortName(TodoAiToolExecutor.SearchTodosToolName),
             GroupId: AiToolGroupIds.Todo,
             GroupDisplayName: AiToolGroupIds.GetDisplayName(AiToolGroupIds.Todo),
-            Subtitle: "查询、筛选与统计本地待办清单（只读）",
-            Description: "允许 AI 按关键词、状态、优先级或今日/逾期视图查询你的本地待办事项及汇总计数，不会修改任何待办数据。",
+            Subtitle: CoreStrings.ToolSubtitle(TodoAiToolExecutor.SearchTodosToolName),
+            Description: CoreStrings.ToolDescription(TodoAiToolExecutor.SearchTodosToolName),
             DefaultEnabled: true,
             IsReadOnly: true,
             Definition: FindDefinition(TodoAiToolExecutor.ToolDefinitions, TodoAiToolExecutor.SearchTodosToolName)),
         new(
             ToolId: TodoAiToolExecutor.CompleteTodoToolName,
-            DisplayName: "完成待办 · complete_todo",
-            ShortName: "完成待办",
+            DisplayName: CoreStrings.ToolDisplayName(TodoAiToolExecutor.CompleteTodoToolName),
+            ShortName: CoreStrings.ToolShortName(TodoAiToolExecutor.CompleteTodoToolName),
             GroupId: AiToolGroupIds.Todo,
             GroupDisplayName: AiToolGroupIds.GetDisplayName(AiToolGroupIds.Todo),
-            Subtitle: "将指定待办标记为已完成或重新打开",
-            Description: "允许 AI 根据 todo_id 或标题关键词将本地待办勾选完成（或恢复未完成）。可在配置中关闭关键词模糊匹配以要求必须通过精确 todo_id 操作。",
+            Subtitle: CoreStrings.ToolSubtitle(TodoAiToolExecutor.CompleteTodoToolName),
+            Description: CoreStrings.ToolDescription(TodoAiToolExecutor.CompleteTodoToolName),
             DefaultEnabled: true,
             IsReadOnly: false,
             Definition: FindDefinition(TodoAiToolExecutor.ToolDefinitions, TodoAiToolExecutor.CompleteTodoToolName)),
         new(
             ToolId: TodoAiToolExecutor.UpdateTodoToolName,
-            DisplayName: "修改待办 · update_todo",
-            ShortName: "修改待办",
+            DisplayName: CoreStrings.ToolDisplayName(TodoAiToolExecutor.UpdateTodoToolName),
+            ShortName: CoreStrings.ToolShortName(TodoAiToolExecutor.UpdateTodoToolName),
             GroupId: AiToolGroupIds.Todo,
             GroupDisplayName: AiToolGroupIds.GetDisplayName(AiToolGroupIds.Todo),
-            Subtitle: "修改已有待办的标题、备注、优先级、状态与时间",
-            Description: "允许 AI 更新本地已有待办的任意字段（标题、备注、优先级、状态、分类、截止/提醒时间）。可在配置中关闭模糊匹配以提高防误改安全性。",
+            Subtitle: CoreStrings.ToolSubtitle(TodoAiToolExecutor.UpdateTodoToolName),
+            Description: CoreStrings.ToolDescription(TodoAiToolExecutor.UpdateTodoToolName),
             DefaultEnabled: true,
             IsReadOnly: false,
             Definition: FindDefinition(TodoAiToolExecutor.ToolDefinitions, TodoAiToolExecutor.UpdateTodoToolName)),
@@ -228,38 +229,33 @@ public static class AiToolRegistry
             {
                 var opt = WebSearchToolOptions.Parse(config.ConfigJson);
                 var engine = WebSearchEngineMetadata.GetShortName(settings.WebSearchEngine);
-                return $"引擎：{engine} · 返回 {settings.WebSearchMaxResults} 条 · 时效：{WebSearchToolOptions.FormatTimeRangeLabel(opt.DefaultTimeRange)}";
+                return CoreStrings.ToolSummaryWebSearch(engine, settings.WebSearchMaxResults, WebSearchToolOptions.FormatTimeRangeLabel(opt.DefaultTimeRange));
             }
 
             case WebSearchAiToolExecutor.FetchWebPageToolName:
             {
                 var opt = FetchWebPageToolOptions.Parse(config.ConfigJson);
-                var guard = opt.BlockPrivateNetwork ? "内网拦截已开启" : "内网拦截已关闭";
-                return string.Create(CultureInfo.InvariantCulture, $"上限 {opt.DefaultMaxChars:N0} 字 · 超时 {opt.TimeoutSeconds}s · {guard}");
+                return CoreStrings.ToolSummaryFetchWebPage(opt.DefaultMaxChars, opt.TimeoutSeconds, opt.BlockPrivateNetwork);
             }
 
             case TodoAiToolExecutor.CreateTodoToolName:
             {
                 var opt = CreateTodoToolOptions.Parse(config.ConfigJson);
                 var prio = TodoMetadata.GetPriorityDisplayName(TodoMetadata.ParsePriority(opt.DefaultPriority));
-                var catPart = string.IsNullOrWhiteSpace(opt.DefaultCategory) ? string.Empty : $" · 默认 #{opt.DefaultCategory}";
-                var remPart = opt.AutoRemindOnExplicitTime ? " · 自动设提醒" : " · 不自动设提醒";
-                return $"默认优先级：{prio}{catPart}{remPart}";
+                return CoreStrings.ToolSummaryCreateTodo(prio, opt.DefaultCategory, opt.AutoRemindOnExplicitTime);
             }
 
             case TodoAiToolExecutor.SearchTodosToolName:
             {
                 var opt = SearchTodosToolOptions.Parse(config.ConfigJson);
-                return $"默认视图：{SearchTodosToolOptions.FormatFilterLabel(opt.DefaultFilter)} · 上限 {opt.DefaultLimit} 条";
+                return CoreStrings.ToolSummarySearchTodos(SearchTodosToolOptions.FormatFilterLabel(opt.DefaultFilter), opt.DefaultLimit);
             }
 
             case TodoAiToolExecutor.CompleteTodoToolName:
             case TodoAiToolExecutor.UpdateTodoToolName:
             {
                 var opt = TodoMatchToolOptions.Parse(config.ConfigJson);
-                return opt.AllowFuzzyQueryMatch
-                    ? "支持 todo_id 与标题关键词模糊匹配"
-                    : "严格模式：仅允许通过精确 todo_id 操作";
+                return CoreStrings.ToolSummaryTodoMatch(opt.AllowFuzzyQueryMatch);
             }
 
             default:

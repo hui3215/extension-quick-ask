@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -38,8 +39,8 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         _onSaved = onSaved;
 
         Id = $"quickask.provider.config.{_providerId}";
-        Name = isNewCustomProvider ? $"添加 {initialConfig.DisplayName}" : $"配置 {initialConfig.DisplayName}";
-        Title = isNewCustomProvider ? $"新增服务商 · {initialConfig.DisplayName}" : $"配置 · {initialConfig.DisplayName}";
+        Name = isNewCustomProvider ? UiStrings.ProvFormAddName(initialConfig.DisplayName) : UiStrings.ProvFormConfigName(initialConfig.DisplayName);
+        Title = isNewCustomProvider ? UiStrings.ProvFormAddTitle(initialConfig.DisplayName) : UiStrings.ProvFormConfigTitle(initialConfig.DisplayName);
         Icon = IconCatalog.GetProviderIcon(initialConfig);
         AccentColor = IconCatalog.GetProviderAccentColor(initialConfig);
 
@@ -57,8 +58,8 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         {
             list.Add(new CommandContextItem(new ProviderModelsPage(_services, _providerId, () => RebuildForm(null)))
             {
-                Title = "管理模型列表",
-                Subtitle = "管理启用状态、上下文窗口、推理等级、价格与自动拉取",
+                Title = UiStrings.ProvFormManageModelsTitle,
+                Subtitle = UiStrings.ProvFormManageModelsSubtitle,
                 Icon = IconCatalog.ModelList,
                 RequestedShortcut = KeyboardShortcuts.SwitchModel,
             });
@@ -66,13 +67,13 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
 
         list.Add(new CommandContextItem(new AnonymousCommand(RunRefreshCatalogAsync)
         {
-            Name = "刷新模型目录",
+            Name = UiStrings.ProvRefreshCatalogTitle,
             Icon = IconCatalog.Regenerate,
             Result = CommandResult.KeepOpen(),
         })
         {
-            Title = "刷新模型目录",
-            Subtitle = $"强制拉取最新远程模型目录（当前 v{_services.ModelCatalog.CurrentCatalog.CatalogVersion}）",
+            Title = UiStrings.ProvRefreshCatalogTitle,
+            Subtitle = UiStrings.ProvFormRefreshCatalogSubtitle(_services.ModelCatalog.CurrentCatalog.CatalogVersion),
             Icon = IconCatalog.Regenerate,
             RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
         });
@@ -81,12 +82,12 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         {
             list.Add(new CommandContextItem(new AnonymousCommand(null)
             {
-                Name = "删除自定义服务商",
+                Name = UiStrings.ProvDeleteCustomName,
                 Icon = IconCatalog.Delete,
                 Result = CommandResult.Confirm(new ConfirmationArgs
                 {
-                    Title = $"确认删除自定义服务商「{cfg.DisplayName}」？",
-                    Description = "删除后将移除该服务商配置与密钥，已有历史会话记录不受影响。",
+                    Title = UiStrings.ProvDeleteCustomConfirmTitle(cfg.DisplayName),
+                    Description = UiStrings.ProvFormDeleteConfirmDesc,
                     IsPrimaryCommandCritical = true,
                     PrimaryCommand = new AnonymousCommand(() =>
                     {
@@ -95,17 +96,17 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                         _onSaved?.Invoke();
                     })
                     {
-                        Name = "确认删除",
+                        Name = UiStrings.ProvConfirmDelete,
                         Result = CommandResult.ShowToast(new ToastArgs
                         {
-                            Message = $"已删除自定义服务商「{cfg.DisplayName}」",
+                            Message = UiStrings.ProvDeletedCustomToast(cfg.DisplayName),
                             Result = CommandResult.GoBack(),
                         }),
                     },
                 }),
             })
             {
-                Title = "删除此自定义服务商",
+                Title = UiStrings.ProvDeleteCustomItemTitle,
                 Icon = IconCatalog.Delete,
                 IsCritical = true,
                 RequestedShortcut = KeyboardShortcuts.DeleteSession,
@@ -126,7 +127,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         IsLoading = true;
         var status = new StatusMessage
         {
-            Message = "正在刷新远程模型目录…",
+            Message = UiStrings.ProvRefreshingCatalogStatus,
             State = MessageState.Info,
             Progress = new ProgressState { IsIndeterminate = true },
         };
@@ -143,7 +144,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
 
                 if (result.Success)
                 {
-                    RebuildForm($"> 模型目录状态：{result.Message}");
+                    RebuildForm(UiStrings.ProvFormCatalogFeedback(result.Message));
                 }
 
                 new ToastStatusMessage(new StatusMessage
@@ -158,7 +159,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 IsLoading = false;
                 new ToastStatusMessage(new StatusMessage
                 {
-                    Message = $"刷新模型目录失败：{ex.Message}",
+                    Message = UiStrings.ProvFormRefreshFailedToast(ex.Message),
                     State = MessageState.Error,
                 }).Show();
             }
@@ -169,7 +170,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
     {
         _isSavedOnce = true;
         var cfg = _services.Repository.GetProviderConfig(_providerId);
-        Title = $"配置 · {cfg.DisplayName}";
+        Title = UiStrings.ProvFormConfigTitle(cfg.DisplayName);
         _statusBanner.Body = BuildStatusMarkdown(_services, cfg, feedbackMarkdown, isUnsavedCustom: false);
         _form = new ProviderConfigForm(_services, cfg, isNewCustomProvider: false, OnStatusUpdated, RebuildForm);
         Commands = BuildCommands(cfg, isUnsavedCustom: false);
@@ -180,18 +181,18 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
     private static string BuildStatusMarkdown(AppServices services, ProviderConfig cfg, string? feedback, bool isUnsavedCustom)
     {
         var keyInfo = cfg.HasApiKey
-            ? $"已通过 Windows DPAPI 安全加密保存（`{cfg.ApiKeyHint ?? "••••"}`）"
-            : "尚未保存 API Key（本地 Ollama 等免密钥接口可留空）";
-        var aliasInfo = string.IsNullOrWhiteSpace(cfg.Alias) ? string.Empty : $" · 快捷别名：`@{cfg.Alias}`";
+            ? UiStrings.ProvFormKeySavedDpapi(cfg.ApiKeyHint ?? "••••")
+            : UiStrings.ProvFormKeyNotSavedHint;
+        var aliasInfo = string.IsNullOrWhiteSpace(cfg.Alias) ? string.Empty : UiStrings.ProvFormAliasInfo(cfg.Alias);
         var normalizedProtocol = ProviderProtocols.Normalize(cfg.Protocol, cfg.ProviderId);
         var effectiveProtocol = ProviderProtocols.ResolveEffectiveProtocol(cfg.Protocol, cfg.BaseUrl, cfg.ProviderId);
         var formatTitle = ProviderProtocols.GetDisplayName(normalizedProtocol, cfg.ProviderId);
         var autoDetectedHint = !string.Equals(effectiveProtocol, normalizedProtocol, StringComparison.Ordinal)
-            ? $"（当前 Base URL 将自动路由为 **{ProviderProtocols.GetShortLabel(effectiveProtocol, cfg.ProviderId)}**）"
+            ? UiStrings.ProvFormAutoDetectedHint(ProviderProtocols.GetShortLabel(effectiveProtocol, cfg.ProviderId))
             : string.Empty;
         var endpointPreview = ProviderProtocols.ResolveEndpointPreview(cfg.Protocol, cfg.BaseUrl, cfg.DefaultModel, cfg.ProviderId);
         var revisionNote = effectiveProtocol == ProviderProtocols.GeminiInteractions
-            ? "（自动附带 `Api-Revision: 2026-05-20`）"
+            ? UiStrings.ProvFormRevisionNote
             : string.Empty;
         var globalSnapshot = services.SettingsManager.GetSnapshot();
         Uri.TryCreate(cfg.BaseUrl?.Trim(), UriKind.Absolute, out var targetUri);
@@ -201,14 +202,25 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         var enabledCount = resolvedModels.Count(m => m.IsEnabled);
         var defaultResolved = resolvedModels.FirstOrDefault(m => m.IsDefault);
         var deprecatedHint = defaultResolved?.IsDeprecated == true
-            ? $"\n- **弃用提醒**：当前默认模型 `{cfg.DefaultModel}` 已被标为弃用{(string.IsNullOrWhiteSpace(defaultResolved.DeprecatedNote) ? string.Empty : $"（{defaultResolved.DeprecatedNote}）")}"
+            ? UiStrings.ProvFormDeprecatedHint(cfg.DefaultModel, defaultResolved.DeprecatedNote)
             : string.Empty;
         var catalogVer = services.ModelCatalog.CurrentCatalog.CatalogVersion;
         var hint = isUnsavedCustom
-            ? "保存后即可在极速提问台、模型列表与 `@别名` 中直接使用"
-            : $"按 `Ctrl+M` 管理模型列表（已启用 {enabledCount}/{resolvedModels.Count}） · 按 `Ctrl+R` 刷新模型目录（v{catalogVer}）";
+            ? UiStrings.ProvFormUnsavedHint
+            : UiStrings.ProvFormSavedHint(enabledCount, resolvedModels.Count, catalogVer);
 
-        var baseText = $"### {cfg.DisplayName}\n\n- **密钥状态**：{keyInfo}\n- **API 格式**：{formatTitle}{autoDetectedHint}\n- **请求端点**：`POST {endpointPreview}`{revisionNote}\n- **网络代理**：{proxyInfo.DisplayLabel}\n- **默认模型**：`{cfg.DefaultModel}`{aliasInfo}{deprecatedHint}\n- {hint}";
+        var baseText = UiStrings.ProvFormStatusMarkdown(
+            cfg.DisplayName,
+            keyInfo,
+            formatTitle,
+            autoDetectedHint,
+            endpointPreview,
+            revisionNote,
+            proxyInfo.DisplayLabel,
+            cfg.DefaultModel,
+            aliasInfo,
+            deprecatedHint,
+            hint);
         if (!string.IsNullOrWhiteSpace(feedback))
         {
             baseText += $"\n\n{feedback}";
@@ -240,12 +252,12 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
 
             var cfg = initialConfig;
             var keyPlaceholder = cfg.HasApiKey
-                ? $"已加密保存 ({cfg.ApiKeyHint ?? "••••"})，留空保持不变；输入新密钥将覆盖"
-                : "请输入 API Key（DPAPI 加密存储；本地 Ollama 可留空）";
+                ? UiStrings.ProvFormKeyPlaceholderSaved(cfg.ApiKeyHint ?? "••••")
+                : UiStrings.ProvFormKeyPlaceholderEmpty;
 
             var headersText = FormatHeadersText(cfg.CustomHeaders);
             var normalizedProtocol = ProviderProtocols.Normalize(cfg.Protocol, cfg.ProviderId);
-            var baseUrlPlaceholder = $"例如：{ProviderProtocols.GetBaseUrlPlaceholder(normalizedProtocol, cfg.ProviderId)}";
+            var baseUrlPlaceholder = UiStrings.ProvFormBaseUrlPlaceholder(ProviderProtocols.GetBaseUrlPlaceholder(normalizedProtocol, cfg.ProviderId));
             var protocolChoicesJson = string.Join(
                 ",\n",
                 ProviderProtocols.AllFormats.Select(opt =>
@@ -256,20 +268,20 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                         {
                             "type": "Input.Text",
                             "id": "displayName",
-                            "label": "服务商显示名称",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormDisplayNameLabel)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.DisplayName)}}",
                             "isRequired": true,
-                            "errorMessage": "显示名称不能为空"
+                            "errorMessage": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormDisplayNameRequired)}}"
                         },
                   """
                 : string.Empty;
 
             var clearKeyAction = !isNewCustomProvider && cfg.HasApiKey
-                ? """
+                ? $$"""
                         ,
                         {
                             "type": "Action.Submit",
-                            "title": "清除已保存密钥",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormClearKeyTitle)}}",
                             "style": "destructive",
                             "data": { "action": "clearKey" }
                         }
@@ -285,7 +297,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                         {
                             "type": "Input.Toggle",
                             "id": "enabled",
-                            "title": "启用此 AI 服务商",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormEnableToggle)}}",
                             "valueOn": "true",
                             "valueOff": "false",
                             "value": "{{(cfg.Enabled ? "true" : "false")}}"
@@ -294,7 +306,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                         {
                             "type": "Input.ChoiceSet",
                             "id": "protocol",
-                            "label": "API 格式（决定请求端点、请求头与消息协议）",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormProtocolLabel)}}",
                             "style": "compact",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(normalizedProtocol)}}",
                             "choices": [
@@ -304,46 +316,46 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                         {
                             "type": "Input.Text",
                             "id": "apiKey",
-                            "label": "API Key（DPAPI 加密保存，绝不明文回显）",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormApiKeyLabel)}}",
                             "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(keyPlaceholder)}}",
                             "style": "password"
                         },
                         {
                             "type": "Input.Text",
                             "id": "baseUrl",
-                            "label": "Base URL（填基础地址即可，将按所选 API 格式自动拼接路径）",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormBaseUrlLabel)}}",
                             "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(baseUrlPlaceholder)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.BaseUrl)}}",
                             "isRequired": true,
-                            "errorMessage": "Base URL 不能为空"
+                            "errorMessage": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormBaseUrlRequired)}}"
                         },
                         {
                             "type": "Input.Text",
                             "id": "proxyUrl",
-                            "label": "网络代理（可选，留空自动使用全局/系统代理；填 direct 强制直连）",
-                            "placeholder": "例如：http://127.0.0.1:7890 或 127.0.0.1:7897 或 socks5://127.0.0.1:7891",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormProxyLabel)}}",
+                            "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormProxyPlaceholder)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.ProxyUrl)}}"
                         },
                         {
                             "type": "Input.Text",
                             "id": "defaultModel",
-                            "label": "默认模型名",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormDefaultModelLabel)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.DefaultModel)}}",
                             "isRequired": true,
-                            "errorMessage": "默认模型名不能为空"
+                            "errorMessage": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormDefaultModelRequired)}}"
                         },
                         {
                             "type": "Input.Text",
                             "id": "alias",
-                            "label": "快捷 @别名（可选，例如 ollama / or / sf，输入 @别名 即可直达）",
-                            "placeholder": "留空仅使用默认名称",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormAliasLabel)}}",
+                            "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormAliasPlaceholder)}}",
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(cfg.Alias)}}"
                         },
                         {
                             "type": "Input.Text",
                             "id": "customHeaders",
-                            "label": "自定义 HTTP Headers（可选，每行一条 Key: Value）",
-                            "placeholder": "例如：\nHTTP-Referer: https://example.com\nX-Title: QuickAsk",
+                            "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormHeadersLabel)}}",
+                            "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvFormHeadersPlaceholder)}}",
                             "isMultiline": true,
                             "value": "{{AdaptiveCardHelpers.EscapeJsonString(headersText)}}"
                         }
@@ -351,13 +363,13 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                     "actions": [
                         {
                             "type": "Action.Submit",
-                            "title": "{{(isNewCustomProvider ? "保存并添加服务商" : "保存配置")}}",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(isNewCustomProvider ? UiStrings.ProvFormSaveNewButton : UiStrings.ProvFormSaveButton)}}",
                             "style": "positive",
                             "data": { "action": "save" }
                         },
                         {
                             "type": "Action.Submit",
-                            "title": "测试 API 连通性",
+                            "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.ProvTestConnTitle)}}",
                             "data": { "action": "test" }
                         }{{clearKeyAction}}
                     ]
@@ -388,10 +400,10 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                 existing.ApiKeyHint = null;
                 _services.Repository.SaveProviderConfig(existing);
                 _services.InvalidateQuickAskMetadataCache();
-                _onRebuildForm("> [已清除] 本地保存的加密 API Key 已移除。");
+                _onRebuildForm(UiStrings.ProvFormClearedKeyBanner);
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已清除 {existing.DisplayName} 的 API Key",
+                    Message = UiStrings.ProvFormClearedKeyToast(existing.DisplayName),
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -402,7 +414,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
             {
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"代理地址格式无效：{updated.ProxyUrl}（示例：http://127.0.0.1:7890 或 127.0.0.1:7897 或 direct）",
+                    Message = UiStrings.ProvFormInvalidProxyToast(updated.ProxyUrl),
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -417,10 +429,10 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
 
                 _services.Repository.SaveProviderConfig(updated);
                 _services.InvalidateQuickAskMetadataCache();
-                _onRebuildForm("> [已保存] 配置已安全保存（API Key 已通过 DPAPI 加密持久化）。");
+                _onRebuildForm(UiStrings.ProvFormSavedBanner);
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"{updated.DisplayName} 配置已保存",
+                    Message = UiStrings.ProvFormSavedToast(updated.DisplayName),
                     Result = _isNewCustom ? CommandResult.GoBack() : CommandResult.KeepOpen(),
                 });
             }
@@ -433,7 +445,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
 
                 var formatLabel = ProviderProtocols.GetShortLabel(updated.Protocol, updated.ProviderId);
                 _onStatusUpdated(
-                    BuildStatusMarkdown(_services, updated, $"> 正在使用 **{formatLabel}** 格式测试 `{updated.DefaultModel}` 连通性，请稍候…", _isNewCustom),
+                    BuildStatusMarkdown(_services, updated, UiStrings.ProvFormTestingBanner(formatLabel, updated.DefaultModel), _isNewCustom),
                     true);
                 _ = Task.Run(async () =>
                 {
@@ -448,8 +460,8 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                             cts.Token).ConfigureAwait(false);
 
                         var feedback = result.Success
-                            ? $"> **[连通性测试通过]** {result.Message}"
-                            : $"> **[连通性测试失败]** {result.Message}";
+                            ? UiStrings.ProvFormTestPassedBanner(result.Message)
+                            : UiStrings.ProvFormTestFailedBanner(result.Message);
                         _onStatusUpdated(BuildStatusMarkdown(_services, updated, feedback, _isNewCustom), false);
                         new ToastStatusMessage(new StatusMessage
                         {
@@ -460,11 +472,11 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
                     catch (Exception ex)
                     {
                         _onStatusUpdated(
-                            BuildStatusMarkdown(_services, updated, $"> **[连通性测试异常]** {ex.Message}", _isNewCustom),
+                            BuildStatusMarkdown(_services, updated, UiStrings.ProvFormTestExceptionBanner(ex.Message), _isNewCustom),
                             false);
                         new ToastStatusMessage(new StatusMessage
                         {
-                            Message = $"连通性测试异常：{ex.Message}",
+                            Message = UiStrings.ProvFormTestExceptionToast(ex.Message),
                             State = MessageState.Error,
                         }).Show();
                     }

@@ -136,6 +136,7 @@ public sealed class QuickPromptParserTests
     [Fact]
     public void WebSearchSlashDirective_ParsesAndCombinesWithProviders()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var p1 = QuickPromptParser.Parse("/web .NET 10 新特性");
         Assert.True(p1.ForceWebSearch);
         Assert.Equal("/web", p1.PresetKey);

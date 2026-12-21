@@ -28,6 +28,7 @@ public sealed class WebSearchAiToolTests : IDisposable
     [Fact]
     public async Task WebSearchAiToolExecutor_ExecutesWebSearchAndFetchWebPage_AndBlocksSsrf()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var searchService = new WebSearchService(_ => new HttpClient(new StubHandler((_, _) =>
             new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -103,6 +104,7 @@ public sealed class WebSearchAiToolTests : IDisposable
     [Fact]
     public async Task ChatTaskManager_MultiTurnWebSearchAndFetchLoop_WorksEndToEnd()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var searchService = new WebSearchService(_ => new HttpClient(new StubHandler((_, _) =>
             new HttpResponseMessage(HttpStatusCode.OK)
             {

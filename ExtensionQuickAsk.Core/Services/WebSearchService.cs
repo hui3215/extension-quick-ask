@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
@@ -89,7 +90,7 @@ public sealed partial class WebSearchService
         var engineShort = WebSearchEngineMetadata.GetShortName(engineId);
         if (string.IsNullOrWhiteSpace(trimmedQuery))
         {
-            return new WebSearchResponse(false, string.Empty, engineId, engineShort, [], ErrorMessage: "搜索关键词不能为空。");
+            return new WebSearchResponse(false, string.Empty, engineId, engineShort, [], ErrorMessage: CoreStrings.WebSearchQueryEmpty);
         }
 
         var normalizedReq = new WebSearchQuery(
@@ -132,7 +133,7 @@ public sealed partial class WebSearchService
                 engineId,
                 engineShort,
                 [],
-                ErrorMessage: $"[{engineShort}] 搜索请求超时（{DefaultTimeoutSeconds} 秒），请检查网络连接或 HTTP 代理配置。",
+                ErrorMessage: CoreStrings.WebSearchTimeout(engineShort, DefaultTimeoutSeconds),
                 ElapsedMs: sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
@@ -144,7 +145,7 @@ public sealed partial class WebSearchService
                 engineId,
                 engineShort,
                 [],
-                ErrorMessage: $"[{engineShort}] 搜索失败：{SanitizeMessage(ex.Message)}",
+                ErrorMessage: CoreStrings.WebSearchFailedWithReason(engineShort, SanitizeMessage(ex.Message)),
                 ElapsedMs: sw.ElapsedMilliseconds);
         }
     }
@@ -166,21 +167,21 @@ public sealed partial class WebSearchService
 
         if (!result.Success)
         {
-            return new ConnectionTestResult(false, result.ErrorMessage ?? "搜索测试失败。", result.ElapsedMs);
+            return new ConnectionTestResult(false, result.ErrorMessage ?? CoreStrings.WebSearchTestFailedFallback, result.ElapsedMs);
         }
 
         if (result.Results.Count == 0)
         {
             return new ConnectionTestResult(
                 false,
-                $"[{result.EngineDisplayName}] 接口已响应但未返回任何搜索结果（耗时 {result.ElapsedMs} ms）。",
+                CoreStrings.WebSearchTestEmpty(result.EngineDisplayName, result.ElapsedMs),
                 result.ElapsedMs,
                 200);
         }
 
         return new ConnectionTestResult(
             true,
-            $"搜索测试通过（{result.EngineDisplayName} · 命中 {result.Results.Count} 条 · 耗时 {result.ElapsedMs} ms）",
+            CoreStrings.WebSearchTestPassed(result.EngineDisplayName, result.Results.Count, result.ElapsedMs),
             result.ElapsedMs,
             200);
     }
@@ -209,8 +210,8 @@ public sealed partial class WebSearchService
         }
 
         var combinedError = !string.IsNullOrWhiteSpace(bingResult.ErrorMessage) && !string.IsNullOrWhiteSpace(ddgResult.ErrorMessage)
-            ? $"免 Key 搜索均未成功。Bing：{bingResult.ErrorMessage}；DuckDuckGo：{ddgResult.ErrorMessage}"
-            : ddgResult.ErrorMessage ?? bingResult.ErrorMessage ?? "未检索到相关网页结果。";
+            ? CoreStrings.WebSearchAutoBothFailed(bingResult.ErrorMessage, ddgResult.ErrorMessage)
+            : ddgResult.ErrorMessage ?? bingResult.ErrorMessage ?? CoreStrings.WebSearchNoResults;
 
         return new WebSearchResponse(
             false,
@@ -240,7 +241,7 @@ public sealed partial class WebSearchService
         using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
-            return Fail(request.Query, WebSearchEngineIds.Bing, $"HTTP {(int)resp.StatusCode}，请检查网络或代理设置。");
+            return Fail(request.Query, WebSearchEngineIds.Bing, CoreStrings.WebSearchHttpErrorCheckProxy((int)resp.StatusCode));
         }
 
         var xmlText = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -275,24 +276,24 @@ public sealed partial class WebSearchService
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         req.Headers.TryAddWithoutValidation("User-Agent", BrowserUserAgent);
         req.Headers.TryAddWithoutValidation("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8");
-        req.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+        req.Headers.TryAddWithoutValidation("Accept-Language", AppLocalization.IsZh ? "zh-CN,zh;q=0.9,en;q=0.8" : "en-US,en;q=0.9");
 
         using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseContentRead, ct).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.Accepted)
         {
-            return Fail(request.Query, WebSearchEngineIds.DuckDuckGo, "DuckDuckGo 触发频率/人机校验限制（HTTP 202），建议稍后重试或切换其他搜索引擎。");
+            return Fail(request.Query, WebSearchEngineIds.DuckDuckGo, CoreStrings.WebSearchDdgRateLimited);
         }
 
         if (!resp.IsSuccessStatusCode)
         {
-            return Fail(request.Query, WebSearchEngineIds.DuckDuckGo, $"HTTP {(int)resp.StatusCode}，请检查网络或代理设置。");
+            return Fail(request.Query, WebSearchEngineIds.DuckDuckGo, CoreStrings.WebSearchHttpErrorCheckProxy((int)resp.StatusCode));
         }
 
         var html = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (html.Contains("anomaly-modal", StringComparison.OrdinalIgnoreCase) ||
             html.Contains("bots use DuckDuckGo", StringComparison.OrdinalIgnoreCase))
         {
-            return Fail(request.Query, WebSearchEngineIds.DuckDuckGo, "DuckDuckGo 返回了人机验证页面，建议切换 Bing RSS 或专业搜索 API。");
+            return Fail(request.Query, WebSearchEngineIds.DuckDuckGo, CoreStrings.WebSearchDdgChallenge);
         }
 
         var parsed = ParseDuckDuckGoHtml(html, request.MaxResults);
@@ -490,7 +491,7 @@ public sealed partial class WebSearchService
         var rawBase = configuredBaseUrl?.Trim() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(rawBase) || !Uri.TryCreate(rawBase, UriKind.Absolute, out _))
         {
-            return Fail(request.Query, WebSearchEngineIds.SearXng, "未配置有效的 SearXNG 实例地址，请前往「联网搜索引擎配置」填写实例 URL（例如 http://127.0.0.1:8080）。");
+            return Fail(request.Query, WebSearchEngineIds.SearXng, CoreStrings.WebSearchMissingSearXngUrl);
         }
 
         var trimmed = rawBase.TrimEnd('/');
@@ -865,7 +866,7 @@ public sealed partial class WebSearchService
     private static WebSearchResponse MissingKeyError(string query, string engineId)
     {
         var name = WebSearchEngineMetadata.GetShortName(engineId);
-        return Fail(query, engineId, $"尚未配置 {name} API Key，请前往「模型与 API 配置 → 联网搜索引擎配置」填写密钥，或切换回免 Key 引擎（Auto / Bing RSS）。");
+        return Fail(query, engineId, CoreStrings.WebSearchMissingApiKey(name));
     }
 
     private static WebSearchResponse Fail(string query, string engineId, string message) =>
@@ -989,13 +990,7 @@ public sealed partial class WebSearchService
     private static string FormatApiHttpError(int statusCode, string rawBody)
     {
         var detail = ExtractErrorSnippet(rawBody);
-        var suffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
-        return statusCode switch
-        {
-            401 or 403 => $"API Key 认证失败或无权访问（HTTP {statusCode}），请检查搜索引擎密钥配置。{suffix}",
-            429 => $"请求频率受限或额度已耗尽（HTTP 429），请稍后重试或切换其他搜索引擎。{suffix}",
-            _ => $"搜索接口返回 HTTP {statusCode}。{suffix}",
-        };
+        return CoreStrings.WebSearchApiHttpError(statusCode, detail);
     }
 
     private static string ExtractErrorSnippet(string rawBody)

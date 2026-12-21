@@ -99,6 +99,7 @@ public sealed class AiToolRegistryTests : IDisposable
     [Fact]
     public async Task PerToolOptions_AreAppliedByTodoAndWebExecutors()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var fixedNow = new DateTimeOffset(2026, 12, 13, 10, 0, 0, TimeSpan.FromHours(8));
 
         // 1. create_todo options: default priority = urgent, default category = 研发, autoRemind = false
@@ -218,6 +219,7 @@ public sealed class AiToolRegistryTests : IDisposable
     [Fact]
     public async Task ChatTaskManager_FiltersDisabledTools_TrimsPromptHint_AndBlocksDisabledExecution()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         // Disable fetch_webpage & create_todo in SQLite
         _repo.SetAiToolEnabled(WebSearchAiToolExecutor.FetchWebPageToolName, false);
         _repo.SetAiToolEnabled(TodoAiToolExecutor.CreateTodoToolName, false);

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.RegularExpressions;
+using ExtensionQuickAsk.Core.Localization;
 using Microsoft.Win32;
 
 namespace ExtensionQuickAsk.Core.Utilities;
@@ -189,24 +190,24 @@ public static class NetworkSafetyHelper
     {
         if (uri is null || !uri.IsAbsoluteUri)
         {
-            return RemoteUriValidationResult.Blocked("安全限制：目标链接格式无效。");
+            return RemoteUriValidationResult.Blocked(CoreStrings.SsrfInvalidUri);
         }
 
         if (uri.Scheme is not ("http" or "https"))
         {
-            return RemoteUriValidationResult.Blocked("安全限制：仅允许访问 http/https 链接。");
+            return RemoteUriValidationResult.Blocked(CoreStrings.SsrfHttpOnly);
         }
 
         if (IsPrivateOrLocalUri(uri))
         {
-            return RemoteUriValidationResult.Blocked("安全限制：禁止访问本机或内网/保留网段地址。");
+            return RemoteUriValidationResult.Blocked(CoreStrings.SsrfPrivateNetwork);
         }
 
         var host = NormalizeHost(uri);
         if (TryParseIpLiteral(host, out var literalIp))
         {
             return IsPrivateOrLocalIp(literalIp)
-                ? RemoteUriValidationResult.Blocked("安全限制：禁止访问本机或内网/保留网段地址。")
+                ? RemoteUriValidationResult.Blocked(CoreStrings.SsrfPrivateNetwork)
                 : RemoteUriValidationResult.Safe;
         }
 
@@ -227,13 +228,13 @@ public static class NetworkSafetyHelper
             if (resolvedIps is null || resolvedIps.Length == 0)
             {
                 return failClosedOnDnsError
-                    ? RemoteUriValidationResult.Blocked("安全限制：目标域名未解析到有效公网地址，已拒绝访问。")
+                    ? RemoteUriValidationResult.Blocked(CoreStrings.SsrfNoPublicIp)
                     : RemoteUriValidationResult.Safe;
             }
 
             if (resolvedIps.Any(IsPrivateOrLocalIp))
             {
-                return RemoteUriValidationResult.Blocked("安全限制：目标域名解析到本机或内网地址，已拒绝访问。");
+                return RemoteUriValidationResult.Blocked(CoreStrings.SsrfResolvedPrivateIp);
             }
 
             return RemoteUriValidationResult.Safe;
@@ -245,18 +246,18 @@ public static class NetworkSafetyHelper
         catch (OperationCanceledException)
         {
             return failClosedOnDnsError
-                ? RemoteUriValidationResult.Blocked("安全限制：目标域名解析超时，已拒绝访问。")
+                ? RemoteUriValidationResult.Blocked(CoreStrings.SsrfDnsTimeout)
                 : RemoteUriValidationResult.Safe;
         }
         catch (SocketException)
         {
             return failClosedOnDnsError
-                ? RemoteUriValidationResult.Blocked("安全限制：无法解析目标域名，已拒绝访问。")
+                ? RemoteUriValidationResult.Blocked(CoreStrings.SsrfDnsFailed)
                 : RemoteUriValidationResult.Safe;
         }
         catch (ArgumentException)
         {
-            return RemoteUriValidationResult.Blocked("安全限制：目标主机名格式无效。");
+            return RemoteUriValidationResult.Blocked(CoreStrings.SsrfInvalidHost);
         }
     }
 
@@ -298,8 +299,8 @@ public static class NetworkSafetyHelper
             if (!currentUri.IsAbsoluteUri || currentUri.Scheme is not ("http" or "https"))
             {
                 throw new NetworkSafetyException(hop == 0
-                    ? "安全限制：仅允许访问 http/https 链接。"
-                    : "安全限制：重定向目标仅允许 http/https 协议，已拦截。");
+                    ? CoreStrings.SsrfHttpOnly
+                    : CoreStrings.SsrfRedirectSchemeBlocked);
             }
 
             if (validatePrivateNetwork)
@@ -314,8 +315,8 @@ public static class NetworkSafetyHelper
                 if (!validation.IsSafe)
                 {
                     var message = hop == 0
-                        ? validation.Reason ?? "安全限制：禁止访问本机或内网/保留网段地址。"
-                        : "安全限制：目标链接重定向到了本机或内网地址，已拦截。";
+                        ? validation.Reason ?? CoreStrings.SsrfPrivateNetwork
+                        : CoreStrings.SsrfRedirectPrivateBlocked;
                     throw new NetworkSafetyException(message);
                 }
             }
@@ -356,7 +357,7 @@ public static class NetworkSafetyHelper
                             cancellationToken: cancellationToken).ConfigureAwait(false);
                         if (!finalValidation.IsSafe)
                         {
-                            throw new NetworkSafetyException("安全限制：目标链接重定向到了本机或内网地址，已拦截。");
+                            throw new NetworkSafetyException(CoreStrings.SsrfRedirectPrivateBlocked);
                         }
                     }
 
@@ -376,14 +377,12 @@ public static class NetworkSafetyHelper
 
             if (hop >= effectiveMaxRedirects)
             {
-                throw new NetworkSafetyException(string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"安全限制：重定向次数超过上限（{effectiveMaxRedirects} 次），已中止请求。"));
+                throw new NetworkSafetyException(CoreStrings.SsrfTooManyRedirects(effectiveMaxRedirects));
             }
 
             if (!Uri.TryCreate(currentUri, location, out var nextUri) || !nextUri.IsAbsoluteUri)
             {
-                throw new NetworkSafetyException("安全限制：重定向目标地址无效，已拦截。");
+                throw new NetworkSafetyException(CoreStrings.SsrfInvalidRedirectTarget);
             }
 
             if (statusCode == HttpStatusCode.SeeOther ||
@@ -716,7 +715,7 @@ public static class NetworkProxyResolver
             return new EffectiveProxyInfo(
                 ProxyResolutionMode.Direct,
                 null,
-                "本地地址直连",
+                CoreStrings.ProxyLabelLocalDirect,
                 "force-direct");
         }
 
@@ -726,7 +725,7 @@ public static class NetworkProxyResolver
             {
                 if (throwOnInvalid)
                 {
-                    throw new ArgumentException($"服务商代理地址格式无效：{providerProxyUrl}（示例：http://127.0.0.1:7890 或 127.0.0.1:7897 或 direct）。");
+                    throw new ArgumentException(CoreStrings.InvalidProviderProxyFormat(providerProxyUrl));
                 }
             }
             else if (forceDirect)
@@ -734,7 +733,7 @@ public static class NetworkProxyResolver
                 return new EffectiveProxyInfo(
                     ProxyResolutionMode.ForceDirect,
                     null,
-                    "服务商独立设置：强制直连",
+                    CoreStrings.ProxyLabelProviderForceDirect,
                     "force-direct");
             }
             else if (provUri is not null)
@@ -742,7 +741,7 @@ public static class NetworkProxyResolver
                 return new EffectiveProxyInfo(
                     ProxyResolutionMode.ProviderProxy,
                     provUri,
-                    $"独立代理：{FormatSafeProxyDisplay(provUri)}",
+                    CoreStrings.ProxyLabelProviderProxy(FormatSafeProxyDisplay(provUri)),
                     $"explicit:{provUri.AbsoluteUri}");
             }
         }
@@ -753,7 +752,7 @@ public static class NetworkProxyResolver
             {
                 if (throwOnInvalid)
                 {
-                    throw new ArgumentException($"HTTP 代理地址格式无效：{globalProxyUrl}（示例：http://127.0.0.1:7890 或 127.0.0.1:7897）。");
+                    throw new ArgumentException(CoreStrings.InvalidGlobalProxyFormat(globalProxyUrl));
                 }
             }
             else if (forceDirect)
@@ -761,7 +760,7 @@ public static class NetworkProxyResolver
                 return new EffectiveProxyInfo(
                     ProxyResolutionMode.ForceDirect,
                     null,
-                    "全局设置：强制直连",
+                    CoreStrings.ProxyLabelGlobalForceDirect,
                     "force-direct");
             }
             else if (globalUri is not null)
@@ -769,7 +768,7 @@ public static class NetworkProxyResolver
                 return new EffectiveProxyInfo(
                     ProxyResolutionMode.GlobalProxy,
                     globalUri,
-                    $"全局代理：{FormatSafeProxyDisplay(globalUri)}",
+                    CoreStrings.ProxyLabelGlobalProxy(FormatSafeProxyDisplay(globalUri)),
                     $"explicit:{globalUri.AbsoluteUri}");
             }
         }
@@ -780,14 +779,14 @@ public static class NetworkProxyResolver
             return new EffectiveProxyInfo(
                 ProxyResolutionMode.SystemProxy,
                 systemProxy,
-                $"系统代理：{FormatSafeProxyDisplay(systemProxy)}",
+                CoreStrings.ProxyLabelSystemProxy(FormatSafeProxyDisplay(systemProxy)),
                 $"system:{systemProxy.AbsoluteUri}");
         }
 
         return new EffectiveProxyInfo(
             ProxyResolutionMode.Direct,
             null,
-            "直连（未配置代理且未检测到系统代理）",
+            CoreStrings.ProxyLabelDirectDefault,
             "system-direct");
     }
 

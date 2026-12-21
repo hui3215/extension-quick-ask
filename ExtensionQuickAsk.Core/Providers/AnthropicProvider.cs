@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Utilities;
 
@@ -74,10 +75,9 @@ public sealed class AnthropicProvider : AiProviderBase
                         }
 
                         var detail = ExtractServerErrorMessage(errBody);
-                        var detailSuffix = string.IsNullOrWhiteSpace(detail) ? string.Empty : $" 详情：{detail}";
                         response.Dispose();
                         response = null;
-                        throw new AiProviderException($"[{config.DisplayName}] 请求参数错误 (400)，请检查模型名称（{request.Model}）或请求参数。{detailSuffix}", 400);
+                        throw new AiProviderException(CoreStrings.ProviderHttpStatusError(400, config.DisplayName, request.Model, detail), 400);
                     }
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -208,8 +208,8 @@ public sealed class AnthropicProvider : AiProviderBase
                 var body = await resp.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
                 var models = OpenAiCompatibleProvider.ParseOpenAiModelList(body);
                 return models.Count > 0
-                    ? new ModelFetchResult(true, models, $"已自动获取 {models.Count} 个模型")
-                    : new ModelFetchResult(false, [], $"[{config.DisplayName}] 未返回可用模型列表。");
+                    ? new ModelFetchResult(true, models, CoreStrings.ProviderFetchedModels(models.Count))
+                    : new ModelFetchResult(false, [], CoreStrings.ProviderNoModelsReturned(config.DisplayName));
             }
             finally
             {
@@ -569,7 +569,7 @@ public sealed class AnthropicProvider : AiProviderBase
             if (string.Equals(type, "error", StringComparison.Ordinal))
             {
                 var detail = ExtractServerErrorMessage(json);
-                throw new AiProviderException($"[Anthropic] 流式返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+                throw new AiProviderException(CoreStrings.AnthropicStreamError(detail));
             }
 
             if (string.Equals(type, "message_start", StringComparison.Ordinal) &&
@@ -731,7 +731,7 @@ public sealed class AnthropicProvider : AiProviderBase
             if (root.TryGetProperty("error", out var errObj) && errObj.ValueKind != JsonValueKind.Null)
             {
                 var detail = ExtractServerErrorMessage(json);
-                throw new AiProviderException($"[Anthropic] 接口返回错误：{(string.IsNullOrWhiteSpace(detail) ? "未知错误" : detail)}");
+                throw new AiProviderException(CoreStrings.AnthropicApiError(detail));
             }
 
             if (root.TryGetProperty("usage", out var nonStreamUsage) && nonStreamUsage.ValueKind == JsonValueKind.Object)

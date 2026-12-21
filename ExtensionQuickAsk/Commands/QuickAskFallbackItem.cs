@@ -4,9 +4,11 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Core.Storage;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Pages;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -217,24 +219,59 @@ internal sealed partial class QuickAskHotpathCache : IDisposable
     }
 }
 
-internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
+internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDisposable
 {
     private readonly AppServices _services;
+    private string _lastQuery = string.Empty;
+    private bool _disposed;
 
     public QuickAskFallbackItem(AppServices services)
-        : base("向 AI 快速提问", "com.quickask.aichat.fallback.ask")
+        : base(UiStrings.FallbackDisplayTitle, "com.quickask.aichat.fallback.ask")
     {
         _services = services;
         Title = string.Empty;
-        Subtitle = "输入任意问题一键发起 AI 对话";
+        Subtitle = UiStrings.FallbackDefaultSubtitle;
         Icon = IconCatalog.QuickAsk;
+        AppLocalization.LanguageChanged += OnLanguageChanged;
     }
+
+    public override string DisplayTitle => UiStrings.FallbackDisplayTitle;
 
     public void InvalidateCache() => _services.InvalidateQuickAskMetadataCache();
 
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        AppLocalization.LanguageChanged -= OnLanguageChanged;
+    }
+
+    private void OnLanguageChanged(AppLanguage _)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        OnPropertyChanged(nameof(DisplayTitle));
+        if (string.IsNullOrWhiteSpace(_lastQuery))
+        {
+            Subtitle = UiStrings.FallbackDefaultSubtitle;
+        }
+        else
+        {
+            UpdateQuery(_lastQuery);
+        }
+    }
+
     public override void UpdateQuery(string query)
     {
-        var trimmed = query?.Trim() ?? string.Empty;
+        _lastQuery = query ?? string.Empty;
+        var trimmed = _lastQuery.Trim();
         if (string.IsNullOrWhiteSpace(trimmed))
         {
             Title = string.Empty;
@@ -251,8 +288,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
         if (parsed.ActionKind == QuickActionKind.OpenMemories)
         {
             var counts = snapshot.MemoryCounts;
-            Title = "打开 AI 长期记忆库 · Memory";
-            Subtitle = $"共 {counts.Total} 条记忆 · {counts.Enabled} 条已启用 · {counts.Pinned} 条常驻";
+            Title = UiStrings.FallbackOpenMemoriesTitle;
+            Subtitle = UiStrings.TopMemoriesCounts(counts.Total, counts.Enabled, counts.Pinned);
             Icon = IconCatalog.Memory;
             Command = new MemoriesListPage(_services);
             MoreCommands = [];
@@ -263,8 +300,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
         {
             var memContent = parsed.CleanPrompt;
             var memTitle = UserMemory.DeriveShortTitle(memContent);
-            Title = $"记入长期记忆：{IconCatalog.FormatShortTitle(memContent, 30)}";
-            Subtitle = "Enter 零延迟本地落库（不耗 Token） · Ctrl+L 编辑分类与常驻置顶";
+            Title = UiStrings.FallbackSaveMemoryTitle(IconCatalog.FormatShortTitle(memContent, 30));
+            Subtitle = UiStrings.FallbackSaveMemorySubtitle;
             Icon = IconCatalog.Memory;
             Command = new AnonymousCommand(() =>
             {
@@ -279,11 +316,11 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
                 _services.TaskManager.NotifyMemoriesChanged();
             })
             {
-                Name = "记入长期记忆",
+                Name = UiStrings.FallbackSaveMemoryName,
                 Icon = IconCatalog.Memory,
                 Result = CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已记入长期记忆「{IconCatalog.FormatShortTitle(memTitle, 18)}」",
+                    Message = UiStrings.FallbackSavedMemoryToast(IconCatalog.FormatShortTitle(memTitle, 18)),
                     Result = CommandResult.Dismiss(),
                 }),
             };
@@ -291,13 +328,13 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
             [
                 new CommandContextItem(new EditMemoryFormPage(_services, existingMemory: null, initialDraftContent: memContent))
                 {
-                    Title = "在表单中完善分类、关键词与置顶",
+                    Title = UiStrings.FallbackEditMemoryForm,
                     Icon = IconCatalog.Edit,
                     RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
                 },
                 new CommandContextItem(new MemoriesListPage(_services))
                 {
-                    Title = "打开 AI 长期记忆库",
+                    Title = UiStrings.FallbackOpenMemoriesShort,
                     Icon = IconCatalog.Memory,
                 },
             ];
@@ -307,8 +344,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
         if (parsed.ActionKind == QuickActionKind.OpenTodos)
         {
             var counts = snapshot.TodoCounts;
-            Title = "打开 AI 待办清单 · Todo";
-            Subtitle = $"待完成 {counts.OpenCount} · 今日到期 {counts.DueTodayCount} · 逾期 {counts.OverdueCount}";
+            Title = UiStrings.FallbackOpenTodosTitle;
+            Subtitle = UiStrings.TopTodosCounts(counts.OpenCount, counts.DueTodayCount, counts.OverdueCount);
             Icon = IconCatalog.TodoList;
             Command = new TodoListPage(_services);
             MoreCommands = [];
@@ -329,8 +366,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
                 previewParts.Add(parsedTodo.DueDisplayLabel);
             }
 
-            Title = $"新建待办：{IconCatalog.FormatShortTitle(parsedTodo.Title, 30)}";
-            Subtitle = $"{string.Join(" · ", previewParts)} · Enter 立即入库 · Ctrl+L 完整表单";
+            Title = UiStrings.FallbackNewTodoTitle(IconCatalog.FormatShortTitle(parsedTodo.Title, 30));
+            Subtitle = UiStrings.FallbackNewTodoSubtitle(string.Join(" · ", previewParts));
             Icon = IconCatalog.TodoList;
             Command = new AnonymousCommand(() =>
             {
@@ -338,11 +375,11 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
                 _services.TaskManager.NotifyTodosChanged();
             })
             {
-                Name = "新建待办",
+                Name = UiStrings.FallbackNewTodoName,
                 Icon = IconCatalog.TodoList,
                 Result = CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已新建待办「{IconCatalog.FormatShortTitle(parsedTodo.Title, 18)}」",
+                    Message = UiStrings.FallbackCreatedTodoToast(IconCatalog.FormatShortTitle(parsedTodo.Title, 18)),
                     Result = CommandResult.Dismiss(),
                 }),
             };
@@ -350,13 +387,13 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
             [
                 new CommandContextItem(new EditTodoFormPage(_services, existingTodo: null, initialDraft: parsedTodo))
                 {
-                    Title = "在表单中完善备注与提醒时间",
+                    Title = UiStrings.FallbackEditTodoForm,
                     Icon = IconCatalog.Edit,
                     RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
                 },
                 new CommandContextItem(new TodoListPage(_services))
                 {
-                    Title = "打开 AI 待办清单",
+                    Title = UiStrings.FallbackOpenTodosShort,
                     Icon = IconCatalog.TodoList,
                 },
             ];
@@ -376,15 +413,15 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
         var titlePrefix = !string.IsNullOrWhiteSpace(parsed.PresetTitle)
             ? $"[{parsed.PresetTitle}] "
             : parsed.ForceAttachClipboard
-                ? "[剪贴板] "
+                ? UiStrings.FallbackClipboardPrefix
                 : string.Empty;
-        var displayPrompt = string.IsNullOrWhiteSpace(actualPrompt) ? "分析当前剪贴板内容" : actualPrompt;
+        var displayPrompt = string.IsNullOrWhiteSpace(actualPrompt) ? UiStrings.FallbackAnalyzeClipboard : actualPrompt;
 
         var webHint = parsed.ForceWebSearch
-            ? $" · 联网：{WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)}"
+            ? UiStrings.FallbackWebHint(WebSearchEngineMetadata.GetShortName(global.WebSearchEngine))
             : string.Empty;
-        Title = $"向 AI 提问：{titlePrefix}{IconCatalog.FormatShortTitle(displayPrompt, 30)}";
-        Subtitle = $"{providerShort} · {model}{webHint} · Enter 立即回答 · Ctrl+Enter 附带剪贴板";
+        Title = UiStrings.FallbackAskTitle(titlePrefix, IconCatalog.FormatShortTitle(displayPrompt, 30));
+        Subtitle = UiStrings.FallbackAskSubtitle(providerShort, model, webHint);
         Icon = parsed.ForceWebSearch ? IconCatalog.WebSearch : IconCatalog.GetModelIcon(cfg, model);
 
         // CreateForDeferredPrompt subscribes to ZERO events until actually opened (GetContent),
@@ -414,8 +451,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
 
             more.Add(new CommandContextItem(clipPage)
             {
-                Title = "结合剪贴板内容提问",
-                Subtitle = "自动附带当前剪贴板文本或截图一起发送",
+                Title = UiStrings.FallbackAskWithClipboardTitle,
+                Subtitle = UiStrings.FallbackAskWithClipboardSubtitle,
                 Icon = IconCatalog.Clipboard,
                 RequestedShortcut = KeyboardShortcuts.SecondaryAction,
             });
@@ -423,7 +460,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem
 
         more.Add(new CommandContextItem(new SwitchModelPage(_services, sessionId: null))
         {
-            Title = "快速切换默认 AI 模型",
+            Title = UiStrings.TopSwitchDefaultModelTitle,
             Icon = IconCatalog.SwitchModel,
             RequestedShortcut = KeyboardShortcuts.SwitchModel,
         });

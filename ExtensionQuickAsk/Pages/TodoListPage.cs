@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -15,7 +16,7 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
     public const string CommandId = "quickask.cmd.todos";
 
     private readonly AppServices _services;
-    private readonly TodoListFilters _filters;
+    private TodoListFilters _filters;
     private readonly Action? _onTodosMutated;
     private readonly bool _subscribed;
     private bool _disposed;
@@ -26,21 +27,42 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         _onTodosMutated = onTodosMutated;
         _subscribed = subscribeLiveEvents;
         Id = CommandId;
-        Name = "AI 待办清单";
-        Title = "AI 待办清单 · Todo";
+        Name = UiStrings.TodoPageName;
+        Title = UiStrings.TopTodosTitle;
         Icon = IconCatalog.TodoList;
         AccentColor = IconCatalog.TodoAccent;
-        PlaceholderText = "输入快速新建（支持 !高 #工作 @明天 14:00）· Enter 勾选完成 · Ctrl+Enter AI 拆解";
+        PlaceholderText = UiStrings.TodoPlaceholder;
         ShowDetails = true;
 
-        _filters = new TodoListFilters();
-        _filters.PropChanged += (_, _) => RaiseItemsChanged();
+        _filters = CreateFilters("open");
         Filters = _filters;
 
         if (_subscribed)
         {
             _services.TaskManager.TodosChanged += OnTodosChanged;
         }
+    }
+
+    internal void RefreshLocalizedChrome()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Name = UiStrings.TodoPageName;
+        Title = UiStrings.TopTodosTitle;
+        PlaceholderText = UiStrings.TodoPlaceholder;
+        _filters = CreateFilters(_filters.CurrentFilterId);
+        Filters = _filters;
+        RaiseItemsChanged();
+    }
+
+    private TodoListFilters CreateFilters(string? currentFilterId)
+    {
+        var filters = new TodoListFilters(currentFilterId);
+        filters.PropChanged += (_, _) => RaiseItemsChanged();
+        return filters;
     }
 
     public override void UpdateSearchText(string oldSearch, string newSearch) => RaiseItemsChanged();
@@ -99,6 +121,7 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
                 entry.Section,
                 nowLocal,
                 nowUtc,
+                todayEndUtc,
                 newBlankForm,
                 filteredListForCopy,
                 openTodosForPlan,
@@ -156,11 +179,11 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             NotifyChanged();
         })
         {
-            Name = "快速新建待办",
+            Name = UiStrings.LauncherQuickAddTodoName,
             Icon = IconCatalog.NewSession,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"已新建待办「{IconCatalog.FormatShortTitle(parsed.Title, 18)}」",
+                Message = UiStrings.FallbackCreatedTodoToast(IconCatalog.FormatShortTitle(parsed.Title, 18)),
                 Result = CommandResult.KeepOpen(),
             }),
         };
@@ -172,34 +195,34 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         });
 
         var previewSb = new StringBuilder();
-        previewSb.Append("**标题**：").Append(parsed.Title).Append("\n\n");
-        previewSb.Append("**优先级**：").Append(TodoMetadata.GetPriorityDisplayName(parsed.Priority));
+        previewSb.Append(UiStrings.TodoPreviewTitleLabel).Append(parsed.Title).Append("\n\n");
+        previewSb.Append(UiStrings.TodoPreviewPriorityLabel).Append(TodoMetadata.GetPriorityDisplayName(parsed.Priority));
         if (!string.IsNullOrWhiteSpace(parsed.Category))
         {
-            previewSb.Append(" · **分类**：`#").Append(parsed.Category).Append('`');
+            previewSb.Append(UiStrings.TodoPreviewCategoryPrefix).Append(parsed.Category).Append('`');
         }
 
         if (parsed.DueAtUtc.HasValue)
         {
-            previewSb.Append("\n\n**截止**：").Append(TodoQuickInputParser.FormatEditableDateTime(parsed.DueAtUtc));
+            previewSb.Append(UiStrings.TodoPreviewDueLabel).Append(TodoQuickInputParser.FormatEditableDateTime(parsed.DueAtUtc));
             if (parsed.RemindAtUtc.HasValue)
             {
-                previewSb.Append("（同时开启本地到期提醒）");
+                previewSb.Append(UiStrings.TodoPreviewRemindHint);
             }
         }
 
-        previewSb.Append("\n\n> 按 `Enter` 立即落库并清空继续录入下一条；按 `Ctrl+L` 带入草稿至完整表单补充备注。");
+        previewSb.Append(UiStrings.TodoPreviewFooterHint);
 
         return new ListItem(quickAddCmd)
         {
-            Section = "快速新建",
-            Title = $"快速新建待办：{IconCatalog.FormatShortTitle(parsed.Title, 32)}",
-            Subtitle = "Enter 立即创建并继续录入 · 支持 !高 !紧急 #标签 @今天 @明天 14:00 · Ctrl+L 完整表单",
+            Section = UiStrings.TodoSectionQuickCreate,
+            Title = UiStrings.TodoQuickCreateTitle(IconCatalog.FormatShortTitle(parsed.Title, 32)),
+            Subtitle = UiStrings.TodoQuickCreateSub,
             Icon = IconCatalog.NewSession,
             Tags = [.. tags],
             Details = new Details
             {
-                Title = "自然速记实时预览",
+                Title = UiStrings.TodoQuickPreviewDetailsTitle,
                 Body = previewSb.ToString(),
                 Size = ContentSize.Small,
             },
@@ -207,7 +230,7 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             [
                 new CommandContextItem(draftFormPage)
                 {
-                    Title = "转入完整表单补充备注与提醒",
+                    Title = UiStrings.LauncherEditTodoFormAction,
                     Icon = IconCatalog.Edit,
                     RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
                 },
@@ -219,24 +242,24 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
     {
         var filterLabel = _filters.CurrentFilterId switch
         {
-            "today_overdue" => "今日与逾期",
-            "high" => "高优先级",
-            "in_progress" => "进行中",
-            "completed" => "已完成",
-            "all" => "全部",
-            _ => "未完成",
+            "today_overdue" => UiStrings.TodoFilterTodayOverdue,
+            "high" => UiStrings.TodoFilterHigh,
+            "in_progress" => UiStrings.TodoFilterInProgress,
+            "completed" => UiStrings.TodoFilterCompleted,
+            "all" => UiStrings.TodoFilterAllShort,
+            _ => UiStrings.TodoFilterOpen,
         };
 
         return new ListItem(newFormPage)
         {
-            Section = "开始使用",
-            Title = $"「{filterLabel}」视图暂无待办事项",
-            Subtitle = "直接在上方搜索框输入并回车速记（如：写周报 !高 #工作 @明天 14:00），或按 Enter 打开新建表单",
+            Section = UiStrings.MemoriesSectionStart,
+            Title = UiStrings.TodoEmptyViewTitle(filterLabel),
+            Subtitle = UiStrings.TodoEmptyViewSub,
             Icon = IconCatalog.NewSession,
             Details = new Details
             {
-                Title = "AI 赋能待办清单（纯键盘流）",
-                Body = "- **零表单速记**：直接打字支持 `!高` / `!紧急` / `!p1`、`#工作`、`@明天 14:00`\n- **AI 拆解**：选中待办按 `Ctrl+Enter` 让 AI 生成分步执行方案\n- **对话提取**：任意 AI 会话中按 `Ctrl+Shift+L` 一键提取行动项",
+                Title = UiStrings.TodoEmptyDetailsTitle,
+                Body = UiStrings.TodoEmptyDetailsBody,
                 Size = ContentSize.Small,
             },
         };
@@ -247,6 +270,7 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         string sectionName,
         DateTimeOffset nowLocal,
         long nowUtc,
+        long todayEndUtc,
         EditTodoFormPage newBlankForm,
         List<TodoItem> filteredTodos,
         List<TodoItem> openTodosForPlan,
@@ -255,11 +279,12 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         var captured = todo;
         var isCompleted = captured.Status == TodoStatus.Completed;
         var isOverdue = captured.IsOpen && captured.DueAtUtc.HasValue && captured.DueAtUtc.Value < nowUtc;
+        var isDueToday = captured.IsOpen && captured.DueAtUtc.HasValue && captured.DueAtUtc.Value >= nowUtc && captured.DueAtUtc.Value <= todayEndUtc;
 
         var tags = new List<ITag>(3);
         if (captured.Status == TodoStatus.InProgress)
         {
-            tags.Add(IconCatalog.CreateSemanticTag("进行中", IconCatalog.StreamingColor, IconCatalog.StreamingBackground, IconCatalog.ContinuePlay));
+            tags.Add(IconCatalog.CreateSemanticTag(UiStrings.TodoFilterInProgress, IconCatalog.StreamingColor, IconCatalog.StreamingBackground, IconCatalog.ContinuePlay));
         }
         else if (!isCompleted && captured.Priority >= TodoPriority.High)
         {
@@ -276,12 +301,12 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         {
             var dueFg = isOverdue
                 ? IconCatalog.ErrorColor
-                : dueBadge.StartsWith('今')
+                : isDueToday
                     ? IconCatalog.PausedColor
                     : IconCatalog.MutedColor;
             var dueBg = isOverdue
                 ? IconCatalog.ErrorBackground
-                : dueBadge.StartsWith('今')
+                : isDueToday
                     ? IconCatalog.PausedBackground
                     : IconCatalog.MutedBackground;
             tags.Add(IconCatalog.CreateSemanticTag(dueBadge, dueFg, dueBg, captured.RemindAtUtc.HasValue && !captured.IsReminded ? IconCatalog.ReminderBell : IconCatalog.Calendar));
@@ -316,13 +341,13 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             NotifyChanged();
         })
         {
-            Name = isCompleted ? "恢复为未完成" : "勾选完成",
+            Name = isCompleted ? UiStrings.TodoToggleRestoreName : UiStrings.TodoToggleDoneName,
             Icon = isCompleted ? IconCatalog.TodoUnchecked : IconCatalog.TodoChecked,
             Result = CommandResult.ShowToast(new ToastArgs
             {
                 Message = isCompleted
-                    ? $"已恢复待办「{IconCatalog.FormatShortTitle(captured.Title, 18)}」"
-                    : $"已完成「{IconCatalog.FormatShortTitle(captured.Title, 18)}」",
+                    ? UiStrings.TodoRestoredToast(IconCatalog.FormatShortTitle(captured.Title, 18))
+                    : UiStrings.TodoCompletedToast(IconCatalog.FormatShortTitle(captured.Title, 18)),
                 Result = CommandResult.KeepOpen(),
             }),
         };
@@ -336,6 +361,7 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         var editPage = new EditTodoFormPage(_services, captured, initialDraft: null, onSaved: NotifyChanged);
 
         var nextPriority = TodoMetadata.NextPriority(captured.Priority);
+        var nextPriorityLabel = TodoMetadata.GetPriorityDisplayName(nextPriority);
         var cyclePriorityCmd = new AnonymousCommand(() =>
         {
             _services.Repository.SetTodoPriority(captured.Id, nextPriority);
@@ -343,11 +369,11 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             NotifyChanged();
         })
         {
-            Name = $"切换优先级为{TodoMetadata.GetPriorityDisplayName(nextPriority)}",
+            Name = UiStrings.TodoCyclePriorityName(nextPriorityLabel),
             Icon = IconCatalog.PriorityFlag,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"优先级已切换为：{TodoMetadata.GetPriorityDisplayName(nextPriority)}",
+                Message = UiStrings.TodoPriorityChangedToast(nextPriorityLabel),
                 Result = CommandResult.KeepOpen(),
             }),
         };
@@ -360,11 +386,11 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             NotifyChanged();
         })
         {
-            Name = captured.Status == TodoStatus.InProgress ? "取消进行中标记" : "标记为进行中",
+            Name = captured.Status == TodoStatus.InProgress ? UiStrings.TodoUnmarkInProgressName : UiStrings.TodoMarkInProgressName,
             Icon = IconCatalog.ContinuePlay,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = captured.Status == TodoStatus.InProgress ? "已恢复为待办状态" : "已标记为进行中",
+                Message = captured.Status == TodoStatus.InProgress ? UiStrings.TodoBackToPendingToast : UiStrings.TodoMarkedInProgressToast,
                 Result = CommandResult.KeepOpen(),
             }),
         };
@@ -375,38 +401,38 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             ClipboardHelper.SetText(md);
         })
         {
-            Name = "复制此待办为 Markdown",
+            Name = UiStrings.TodoCopySingleName,
             Icon = IconCatalog.Copy,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = "已复制待办条目为 Markdown Checklist",
+                Message = UiStrings.TodoCopiedSingleToast,
                 Result = CommandResult.KeepOpen(),
             }),
         };
 
         var copyAllFilteredCmd = new AnonymousCommand(() =>
         {
-            var md = TodoExtractorService.FormatChecklistMarkdown(filteredTodos, "AI 待办清单");
+            var md = TodoExtractorService.FormatChecklistMarkdown(filteredTodos, UiStrings.TodoPageName);
             ClipboardHelper.SetText(md);
         })
         {
-            Name = $"复制当前筛选清单（{filteredTodos.Count} 条）",
+            Name = UiStrings.TodoCopyFilteredName(filteredTodos.Count),
             Icon = IconCatalog.Copy,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"已复制 {filteredTodos.Count} 条待办为 Markdown Checklist",
+                Message = UiStrings.TodoCopiedFilteredToast(filteredTodos.Count),
                 Result = CommandResult.KeepOpen(),
             }),
         };
 
         var deleteCmd = new AnonymousCommand(null)
         {
-            Name = "删除待办",
+            Name = UiStrings.TodoDeleteName,
             Icon = IconCatalog.Delete,
             Result = CommandResult.Confirm(new ConfirmationArgs
             {
-                Title = $"确认删除待办「{IconCatalog.FormatShortTitle(captured.Title, 20)}」？",
-                Description = "此操作不可撤销。",
+                Title = UiStrings.TodoDeleteConfirmTitle(IconCatalog.FormatShortTitle(captured.Title, 20)),
+                Description = UiStrings.CommonIrreversible,
                 IsPrimaryCommandCritical = true,
                 PrimaryCommand = new AnonymousCommand(() =>
                 {
@@ -415,10 +441,10 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
                     NotifyChanged();
                 })
                 {
-                    Name = "确认删除",
+                    Name = UiStrings.CommonConfirmDelete,
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = $"已删除待办「{IconCatalog.FormatShortTitle(captured.Title, 18)}」",
+                        Message = UiStrings.TodoDeletedToast(IconCatalog.FormatShortTitle(captured.Title, 18)),
                         Result = CommandResult.KeepOpen(),
                     }),
                 },
@@ -429,44 +455,44 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         {
             new CommandContextItem(aiBreakdownPage)
             {
-                Title = "让 AI 拆解 / 协助完成此待办",
-                Subtitle = "携带标题、备注与长期记忆开启新 AI 对话生成执行步骤",
+                Title = UiStrings.TodoAiBreakdownTitle,
+                Subtitle = UiStrings.TodoAiBreakdownSub,
                 Icon = IconCatalog.AiSparkle,
                 RequestedShortcut = KeyboardShortcuts.SecondaryAction,
             },
             new CommandContextItem(editPage)
             {
-                Title = "编辑待办详情、备注与提醒",
+                Title = UiStrings.TodoEditAction,
                 Icon = IconCatalog.Edit,
                 RequestedShortcut = KeyboardShortcuts.EditItem,
             },
             new CommandContextItem(newBlankForm)
             {
-                Title = "新建待办事项（表单）",
+                Title = UiStrings.TodoNewFormAction,
                 Icon = IconCatalog.NewSession,
                 RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
             },
             new CommandContextItem(cyclePriorityCmd)
             {
-                Title = $"轮换优先级（→ {TodoMetadata.GetPriorityDisplayName(nextPriority)}）",
+                Title = UiStrings.TodoCyclePriorityTitle(nextPriorityLabel),
                 Icon = IconCatalog.PriorityFlag,
                 RequestedShortcut = KeyboardShortcuts.TogglePin,
             },
             new CommandContextItem(toggleInProgressCmd)
             {
-                Title = captured.Status == TodoStatus.InProgress ? "切回待办状态" : "标记为进行中",
+                Title = captured.Status == TodoStatus.InProgress ? UiStrings.TodoBackToPendingTitle : UiStrings.TodoMarkInProgressName,
                 Icon = IconCatalog.ContinuePlay,
                 RequestedShortcut = KeyboardShortcuts.ToggleEnable,
             },
             new CommandContextItem(copySingleCmd)
             {
-                Title = "复制此待办（Markdown）",
+                Title = UiStrings.TodoCopySingleTitle,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             },
             new CommandContextItem(copyAllFilteredCmd)
             {
-                Title = $"复制当前筛选清单（共 {filteredTodos.Count} 条）",
+                Title = UiStrings.TodoCopyFilteredTitle(filteredTodos.Count),
                 Icon = IconCatalog.Copy,
             },
         };
@@ -479,7 +505,7 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             {
                 more.Add(new CommandContextItem(_services.PageRegistry.GetOrCreate(sourceSession.Id))
                 {
-                    Title = $"打开来源会话：{IconCatalog.FormatShortTitle(sourceSession.Title, 16)}",
+                    Title = UiStrings.CommonOpenSourceSession(IconCatalog.FormatShortTitle(sourceSession.Title, 16)),
                     Icon = IconCatalog.Sessions,
                 });
             }
@@ -494,8 +520,8 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             more.Add(new Separator());
             more.Add(new CommandContextItem(aiPlanPage)
             {
-                Title = $"让 AI 规划今日待办优先级（{openTodosForPlan.Count} 项未完成）",
-                Subtitle = "按紧急度、截止时间与依赖生成今日 Top 3 聚焦计划",
+                Title = UiStrings.TodoAiDailyPlanTitle(openTodosForPlan.Count),
+                Subtitle = UiStrings.TodoAiDailyPlanSub,
                 Icon = IconCatalog.AiSparkle,
             });
         }
@@ -504,12 +530,12 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         {
             var clearCompletedCmd = new AnonymousCommand(null)
             {
-                Name = "一键清理已完成项",
+                Name = UiStrings.TodoClearCompletedName,
                 Icon = IconCatalog.ClearMessages,
                 Result = CommandResult.Confirm(new ConfirmationArgs
                 {
-                    Title = $"确认清理全部 {completedCount} 条已完成待办？",
-                    Description = "仅删除状态为已完成的待办记录，未完成与进行中任务不受影响。",
+                    Title = UiStrings.TodoClearCompletedConfirmTitle(completedCount),
+                    Description = UiStrings.TodoClearCompletedConfirmDesc,
                     IsPrimaryCommandCritical = true,
                     PrimaryCommand = new AnonymousCommand(() =>
                     {
@@ -519,10 +545,10 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
                         _ = removed;
                     })
                     {
-                        Name = $"确认清理 ({completedCount})",
+                        Name = UiStrings.TodoClearCompletedConfirmPrimary(completedCount),
                         Result = CommandResult.ShowToast(new ToastArgs
                         {
-                            Message = $"已清理 {completedCount} 条已完成待办",
+                            Message = UiStrings.TodoClearedCompletedToast(completedCount),
                             Result = CommandResult.KeepOpen(),
                         }),
                     },
@@ -530,7 +556,7 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
             };
             more.Add(new CommandContextItem(clearCompletedCmd)
             {
-                Title = $"一键清理已完成项（{completedCount} 条）",
+                Title = UiStrings.TodoClearCompletedTitle(completedCount),
                 Icon = IconCatalog.ClearMessages,
             });
         }
@@ -538,52 +564,52 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         more.Add(new Separator());
         more.Add(new CommandContextItem(deleteCmd)
         {
-            Title = "彻底删除此待办",
+            Title = UiStrings.TodoDeleteTitle,
             Icon = IconCatalog.Delete,
             IsCritical = true,
             RequestedShortcut = KeyboardShortcuts.DeleteSession,
         });
 
         var detailsBody = string.IsNullOrWhiteSpace(captured.Notes)
-            ? "*暂无补充备注。按 `Ctrl+Enter` 让 AI 拆解此待办并生成可执行步骤，或按 `Ctrl+E` 编辑备注。*"
+            ? UiStrings.TodoNoNotesHint
             : captured.Notes;
 
         var metadata = new List<IDetailsElement>
         {
             new DetailsElement
             {
-                Key = "状态与优先级",
+                Key = UiStrings.TodoStatusPriorityKey,
                 Data = new DetailsLink { Text = $"{TodoMetadata.GetStatusDisplayName(captured.Status)} · {TodoMetadata.GetPriorityDisplayName(captured.Priority)}" },
             },
         };
         if (!string.IsNullOrWhiteSpace(captured.Category))
         {
-            metadata.Add(new DetailsElement { Key = "分类", Data = new DetailsLink { Text = $"#{captured.Category}" } });
+            metadata.Add(new DetailsElement { Key = UiStrings.EditMemoryCategoryLabel, Data = new DetailsLink { Text = $"#{captured.Category}" } });
         }
 
         if (captured.DueAtUtc.HasValue)
         {
             metadata.Add(new DetailsElement
             {
-                Key = "截止时间",
-                Data = new DetailsLink { Text = $"{TodoQuickInputParser.FormatEditableDateTime(captured.DueAtUtc)}（{dueBadge}）" },
+                Key = UiStrings.TodoDueTimeKey,
+                Data = new DetailsLink { Text = $"{TodoQuickInputParser.FormatEditableDateTime(captured.DueAtUtc)} ({dueBadge})" },
             });
         }
 
         if (captured.RemindAtUtc.HasValue)
         {
-            var remindText = $"{TodoQuickInputParser.FormatEditableDateTime(captured.RemindAtUtc)}{(captured.IsReminded ? " · 已提醒" : " · 待提醒")}";
-            metadata.Add(new DetailsElement { Key = "桌面提醒", Data = new DetailsLink { Text = remindText } });
+            var remindText = $"{TodoQuickInputParser.FormatEditableDateTime(captured.RemindAtUtc)}{(captured.IsReminded ? UiStrings.TodoRemindedSuffix : UiStrings.TodoRemindPendingSuffix)}";
+            metadata.Add(new DetailsElement { Key = UiStrings.TodoReminderKey, Data = new DetailsLink { Text = remindText } });
         }
 
         if (sourceSession is not null)
         {
-            metadata.Add(new DetailsElement { Key = "来源会话", Data = new DetailsLink { Text = sourceSession.Title } });
+            metadata.Add(new DetailsElement { Key = UiStrings.CommonSourceSessionKey, Data = new DetailsLink { Text = sourceSession.Title } });
         }
 
         metadata.Add(new DetailsElement
         {
-            Key = isCompleted && captured.CompletedAtUtc.HasValue ? "完成时间" : "创建时间",
+            Key = isCompleted && captured.CompletedAtUtc.HasValue ? UiStrings.TodoCompletedAtKey : UiStrings.TodoCreatedAtKey,
             Data = new DetailsLink { Text = MarkdownConversationFormatter.FormatAbsoluteTime(isCompleted && captured.CompletedAtUtc.HasValue ? captured.CompletedAtUtc.Value : captured.CreatedAtUtc) },
         });
 
@@ -613,33 +639,33 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
     {
         if (todo.Status == TodoStatus.Completed)
         {
-            return (4, "已完成");
+            return (4, UiStrings.TodoFilterCompleted);
         }
 
         if (todo.DueAtUtc.HasValue && todo.DueAtUtc.Value < nowUtc)
         {
-            return (0, "已逾期");
+            return (0, UiStrings.TodoSectionOverdue);
         }
 
         if (todo.DueAtUtc.HasValue && todo.DueAtUtc.Value <= todayEndUtc)
         {
-            return (1, "今日到期");
+            return (1, UiStrings.TodoSectionDueToday);
         }
 
         if (todo.Status == TodoStatus.InProgress)
         {
-            return (2, "进行中");
+            return (2, UiStrings.TodoFilterInProgress);
         }
 
-        return (3, "待办");
+        return (3, UiStrings.TodoSectionPending);
     }
 
     private static Tag CreatePriorityTag(TodoPriority priority) => priority switch
     {
-        TodoPriority.Urgent => IconCatalog.CreateSemanticTag("紧急", IconCatalog.ErrorColor, IconCatalog.ErrorBackground, IconCatalog.PriorityFlag),
-        TodoPriority.High => IconCatalog.CreateSemanticTag("高优", IconCatalog.PausedColor, IconCatalog.PausedBackground, IconCatalog.PriorityFlag),
-        TodoPriority.Low => IconCatalog.CreateSemanticTag("低优", IconCatalog.MutedColor, IconCatalog.MutedBackground),
-        _ => new Tag("中优"),
+        TodoPriority.Urgent => IconCatalog.CreateSemanticTag(UiStrings.TodoPriorityShortUrgent, IconCatalog.ErrorColor, IconCatalog.ErrorBackground, IconCatalog.PriorityFlag),
+        TodoPriority.High => IconCatalog.CreateSemanticTag(UiStrings.TodoPriorityShortHigh, IconCatalog.PausedColor, IconCatalog.PausedBackground, IconCatalog.PriorityFlag),
+        TodoPriority.Low => IconCatalog.CreateSemanticTag(UiStrings.TodoPriorityShortLow, IconCatalog.MutedColor, IconCatalog.MutedBackground),
+        _ => new Tag(UiStrings.TodoPriorityShortMedium),
     };
 
     private void NotifyChanged()
@@ -658,19 +684,19 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
 
     private sealed partial class TodoListFilters : Filters
     {
-        public TodoListFilters()
+        public TodoListFilters(string? initialFilterId = null)
         {
-            CurrentFilterId = "open";
+            CurrentFilterId = string.IsNullOrWhiteSpace(initialFilterId) ? "open" : initialFilterId;
         }
 
         public override IFilterItem[] GetFilters() =>
         [
-            new Filter { Id = "open", Name = "未完成", Icon = IconCatalog.TodoUnchecked },
-            new Filter { Id = "today_overdue", Name = "今日与逾期", Icon = IconCatalog.Calendar },
-            new Filter { Id = "high", Name = "高优先级", Icon = IconCatalog.PriorityFlag },
-            new Filter { Id = "in_progress", Name = "进行中", Icon = IconCatalog.ContinuePlay },
-            new Filter { Id = "completed", Name = "已完成", Icon = IconCatalog.TodoChecked },
-            new Filter { Id = "all", Name = "全部待办", Icon = IconCatalog.TodoList },
+            new Filter { Id = "open", Name = UiStrings.TodoFilterOpen, Icon = IconCatalog.TodoUnchecked },
+            new Filter { Id = "today_overdue", Name = UiStrings.TodoFilterTodayOverdue, Icon = IconCatalog.Calendar },
+            new Filter { Id = "high", Name = UiStrings.TodoFilterHigh, Icon = IconCatalog.PriorityFlag },
+            new Filter { Id = "in_progress", Name = UiStrings.TodoFilterInProgress, Icon = IconCatalog.ContinuePlay },
+            new Filter { Id = "completed", Name = UiStrings.TodoFilterCompleted, Icon = IconCatalog.TodoChecked },
+            new Filter { Id = "all", Name = UiStrings.TodoFilterAll, Icon = IconCatalog.TodoList },
         ];
     }
 }

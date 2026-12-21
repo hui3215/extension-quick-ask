@@ -1,5 +1,6 @@
 using System.Text.Json;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -37,7 +38,7 @@ public static class ContextWindowBuilder
 {
     public const int DefaultMaxImageHistoryTurns = 2;
 
-    public const string OmittedImagePlaceholder = "[历史图片已省略以节省上下文]";
+    public static string OmittedImagePlaceholder => CoreStrings.OmittedImagePlaceholder;
 
     public static ContextWindowBuildResult BuildRequest(
         ChatSession session,
@@ -289,7 +290,7 @@ public static class ContextWindowBuilder
             var tailSnippet = partial.Length > 120 ? partial[^120..] : partial;
             messages.Add(new AiChatMessage(
                 ChatMessageRole.User,
-                $"请从你刚才中断的位置紧接着继续输出剩余内容，不要重复已经输出过的文字，也不要加开场白。中断处末尾片段：\n```\n{tailSnippet}\n```"));
+                CoreStrings.BuildContinuationUserPrompt(tailSnippet)));
         }
 
         var effectiveContextWindow = baseResult.Stats.ModelContextWindowTokens;
@@ -412,7 +413,7 @@ public static class ContextWindowBuilder
                 totalImageTokens += persistedTokens;
                 retainedImageMessages++;
             }
-            else if (!msg.Content.Contains(OmittedImagePlaceholder, StringComparison.Ordinal))
+            else if (!ContainsOmittedImagePlaceholder(msg.Content))
             {
                 totalChars += OmittedImagePlaceholder.Length + 2;
             }
@@ -481,16 +482,21 @@ public static class ContextWindowBuilder
         };
     }
 
+    private static bool ContainsOmittedImagePlaceholder(string content) =>
+        content.Contains(CoreStrings.OmittedImagePlaceholderZh, StringComparison.Ordinal) ||
+        content.Contains(CoreStrings.OmittedImagePlaceholderEn, StringComparison.Ordinal);
+
     private static string AppendOmittedImagePlaceholder(string content)
     {
-        if (content.Contains(OmittedImagePlaceholder, StringComparison.Ordinal))
+        if (ContainsOmittedImagePlaceholder(content))
         {
             return content;
         }
 
+        var placeholder = OmittedImagePlaceholder;
         return string.IsNullOrWhiteSpace(content)
-            ? OmittedImagePlaceholder
-            : $"{content.TrimEnd()}\n\n{OmittedImagePlaceholder}";
+            ? placeholder
+            : $"{content.TrimEnd()}\n\n{placeholder}";
     }
 
     private static bool HasPersistedImageMetadata(string? attachmentsJson)
@@ -655,7 +661,7 @@ public static class ContextWindowBuilder
 
         if (summaries.Count > 0)
         {
-            sections.Add("【历史对话前情摘要（供延续上下文参考）】\n" + string.Join("\n\n", summaries));
+            sections.Add(CoreStrings.ContextHistorySummaryHeader + "\n" + string.Join("\n\n", summaries));
         }
 
         return sections.Count == 0 ? null : string.Join("\n\n---\n\n", sections);

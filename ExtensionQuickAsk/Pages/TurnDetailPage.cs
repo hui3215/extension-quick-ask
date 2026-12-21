@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -25,8 +26,8 @@ internal sealed partial class TurnDetailPage : ContentPage
         _turnIndex = turnIndex;
 
         Id = $"quickask.turn.{sessionId}.{turnIndex}";
-        Name = $"查看第 {turnIndex} 轮完整回答";
-        Title = $"第 {turnIndex} 轮完整对话";
+        Name = UiStrings.TurnDetailName(turnIndex);
+        Title = UiStrings.TurnDetailTitle(turnIndex);
         Icon = IconCatalog.History;
 
         // Do not subscribe to MermaidRenderer in constructor: SessionHistoryPage constructs many
@@ -41,7 +42,7 @@ internal sealed partial class TurnDetailPage : ContentPage
         {
             Commands = [];
             Details = null;
-            return [new MarkdownContent("该历史轮次已不存在。")];
+            return [new MarkdownContent(UiStrings.TurnDetailMissingMd)];
         }
 
         AccentColor = IconCatalog.GetProviderAccentColor(turn.AssistantMessage?.ProviderId ?? session.ProviderId);
@@ -59,9 +60,9 @@ internal sealed partial class TurnDetailPage : ContentPage
 
         if (!string.IsNullOrWhiteSpace(assistantText))
         {
-            commands.Add(new CommandContextItem(new CopyTurnTextCommand(_services, assistantText, $"已复制第 {_turnIndex} 轮完整回复"))
+            commands.Add(new CommandContextItem(new CopyTurnTextCommand(_services, assistantText, UiStrings.HistoryCopyTurnReplyToast(_turnIndex)))
             {
-                Title = "复制本轮完整回复",
+                Title = UiStrings.TurnDetailCopyFullReply,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             });
@@ -69,18 +70,18 @@ internal sealed partial class TurnDetailPage : ContentPage
             var blocks = MarkdownConversationFormatter.ExtractAllCodeBlocks(assistantText);
             if (blocks.Count > 0)
             {
-                commands.Add(new CommandContextItem(new CopyTurnTextCommand(_services, blocks[^1].Code, $"已复制第 {_turnIndex} 轮代码块"))
+                commands.Add(new CommandContextItem(new CopyTurnTextCommand(_services, blocks[^1].Code, UiStrings.HistoryCopyTurnCodeToast(_turnIndex)))
                 {
-                    Title = "复制本轮最后一个代码块",
+                    Title = UiStrings.TurnDetailCopyLastCode,
                     Icon = IconCatalog.CodeBlock,
                     RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
                 });
 
                 if (blocks.Count >= 2)
                 {
-                    commands.Add(new CommandContextItem(new CodeBlockPickerPage(_services, assistantText, $"第 {_turnIndex} 轮"))
+                    commands.Add(new CommandContextItem(new CodeBlockPickerPage(_services, assistantText, UiStrings.CommonTurnNumber(_turnIndex)))
                     {
-                        Title = $"选择本轮代码块复制（共 {blocks.Count} 段）",
+                        Title = UiStrings.TurnDetailPickCode(blocks.Count),
                         Icon = IconCatalog.CodeBlock,
                         RequestedShortcut = KeyboardShortcuts.PickCodeBlock,
                     });
@@ -90,10 +91,10 @@ internal sealed partial class TurnDetailPage : ContentPage
 
         if (_renderedImages.Count > 0)
         {
-            commands.Add(new CommandContextItem(new ImageGalleryPickerPage(_services, _renderedImages, $"第 {_turnIndex} 轮"))
+            commands.Add(new CommandContextItem(new ImageGalleryPickerPage(_services, _renderedImages, UiStrings.CommonTurnNumber(_turnIndex)))
             {
-                Title = $"查看与操作本轮图片（共 {_renderedImages.Count} 张）",
-                Subtitle = "大图预览、系统看图器打开、复制图片到剪贴板或定位缓存目录",
+                Title = UiStrings.TurnDetailPickImages(_renderedImages.Count),
+                Subtitle = UiStrings.CmdPickImagesSub,
                 Icon = IconCatalog.AttachImage,
                 RequestedShortcut = KeyboardShortcuts.PickImage,
             });
@@ -101,7 +102,7 @@ internal sealed partial class TurnDetailPage : ContentPage
 
         if (hasReasoning)
         {
-            var label = _collapseReasoning ? "展开本轮思考过程" : "收起本轮思考过程";
+            var label = _collapseReasoning ? UiStrings.TurnDetailExpandReasoning : UiStrings.TurnDetailCollapseReasoning;
             commands.Add(new CommandContextItem(new AnonymousCommand(() =>
             {
                 _collapseReasoning = !_collapseReasoning;
@@ -126,16 +127,16 @@ internal sealed partial class TurnDetailPage : ContentPage
 
         if (!string.IsNullOrWhiteSpace(userText))
         {
-            commands.Add(new CommandContextItem(new CopyTurnTextCommand(_services, userText, $"已复制第 {_turnIndex} 轮提问内容"))
+            commands.Add(new CommandContextItem(new CopyTurnTextCommand(_services, userText, UiStrings.TurnDetailCopiedPromptToast(_turnIndex)))
             {
-                Title = "复制本轮提问",
+                Title = UiStrings.TurnDetailCopyPrompt,
                 Icon = IconCatalog.Copy,
             });
         }
 
         commands.Add(new CommandContextItem(_services.PageRegistry.GetOrCreate(_sessionId))
         {
-            Title = "回到该会话最新对话",
+            Title = UiStrings.TurnDetailBackToLatest,
             Icon = IconCatalog.Sessions,
         });
 
@@ -145,12 +146,12 @@ internal sealed partial class TurnDetailPage : ContentPage
         var model = turn.AssistantMessage?.Model ?? session.Model;
         var tags = new List<ITag>
         {
-            new Tag($"第 {_turnIndex} 轮"),
+            new Tag(UiStrings.CommonTurnNumber(_turnIndex)),
             IconCatalog.CreateModelTag(providerId, model),
         };
         if (hasReasoning)
         {
-            tags.Add(new Tag("含思考")
+            tags.Add(new Tag(UiStrings.CommonHasReasoningTag)
             {
                 Icon = IconCatalog.ReasoningCapability,
                 Foreground = IconCatalog.PinnedColor,
@@ -162,18 +163,18 @@ internal sealed partial class TurnDetailPage : ContentPage
         {
             Title = session.Title,
             HeroImage = IconCatalog.GetModelIcon(providerId, model),
-            Body = $"第 **{_turnIndex}** 轮历史问答精读。按 `Ctrl+Shift+C` 复制回复，`Ctrl+Shift+K` 复制代码块。",
+            Body = UiStrings.TurnDetailBodyHint(_turnIndex),
             Size = ContentSize.Small,
             Metadata =
             [
                 new DetailsElement
                 {
-                    Key = "轮次与模型",
+                    Key = UiStrings.TurnDetailTurnModelKey,
                     Data = new DetailsTags { Tags = [.. tags] },
                 },
                 new DetailsElement
                 {
-                    Key = "时间",
+                    Key = UiStrings.CommonTime,
                     Data = new DetailsLink { Text = MarkdownConversationFormatter.FormatAbsoluteTime(turn.CreatedAtUtc) },
                 },
             ],
@@ -310,7 +311,7 @@ internal sealed partial class TurnDetailPage : ContentPage
             _services = services;
             _text = text;
             _message = message;
-            Name = "复制内容";
+            Name = UiStrings.CommonCopyContent;
             Icon = IconCatalog.Copy;
         }
 

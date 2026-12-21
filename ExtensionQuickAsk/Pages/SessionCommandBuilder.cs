@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -41,25 +42,25 @@ internal static partial class SessionCommandBuilder
                 refreshPage();
             })
             {
-                Name = "停止生成",
+                Name = UiStrings.CmdStopGen,
                 Icon = IconCatalog.Stop,
                 Result = CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = "已停止生成并保留已输出片段",
+                    Message = UiStrings.CmdStopGenToast,
                     Result = CommandResult.KeepOpen(),
                 }),
             })
             {
-                Title = "停止生成",
-                Subtitle = "立即中止当前流式请求并保留已生成内容",
+                Title = UiStrings.CmdStopGen,
+                Subtitle = UiStrings.CmdStopGenSub,
                 RequestedShortcut = KeyboardShortcuts.StopGeneration,
             });
 
             // Secondary (Ctrl+Enter): Interrupt & follow up directly
             list.Add(new CommandContextItem(quickFollowUpPage)
             {
-                Title = "打断并继续追问",
-                Subtitle = "直接输入新追问，发送时自动停止当前流式回复",
+                Title = UiStrings.CmdInterruptFollowUp,
+                Subtitle = UiStrings.CmdInterruptFollowUpSub,
                 Icon = IconCatalog.FollowUp,
             });
         }
@@ -73,23 +74,23 @@ internal static partial class SessionCommandBuilder
                 refreshPage();
             })
             {
-                Name = "继续生成",
+                Name = UiStrings.CmdContinueGen,
                 Icon = IconCatalog.ContinuePlay,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "继续生成",
+                Title = UiStrings.CmdContinueGen,
                 Subtitle = effectiveStatus == SessionRunStatus.Error
-                    ? "从上次中断处自动衔接已生成内容继续输出"
-                    : "从已暂停处自动衔接上下文继续输出",
+                    ? UiStrings.CmdContinueGenErrorSub
+                    : UiStrings.CmdContinueGenPausedSub,
                 RequestedShortcut = KeyboardShortcuts.ContinueGeneration,
             });
 
             // Secondary (Ctrl+Enter): Quick follow-up
             list.Add(new CommandContextItem(quickFollowUpPage)
             {
-                Title = "继续追问",
-                Subtitle = "打开极速追问台（右侧同步对照上轮答案）",
+                Title = UiStrings.QuickFollowUpName,
+                Subtitle = UiStrings.CmdQuickFollowUpSubBrief,
                 Icon = IconCatalog.FollowUp,
             });
         }
@@ -98,16 +99,16 @@ internal static partial class SessionCommandBuilder
             // Primary (Enter): Quick follow-up (zero-tab DynamicListPage)
             list.Add(new CommandContextItem(quickFollowUpPage)
             {
-                Title = "继续追问",
-                Subtitle = "打开极速追问台（支持上轮答案对照、快捷意图与剪贴板）",
+                Title = UiStrings.QuickFollowUpName,
+                Subtitle = UiStrings.CmdQuickFollowUpSubFull,
                 Icon = IconCatalog.FollowUp,
             });
 
             // Secondary (Ctrl+Enter): Copy latest full reply
             list.Add(new CommandContextItem(copyFullReplyCmd)
             {
-                Title = "复制完整回复",
-                Subtitle = "复制最新一条 AI 回复的完整 Markdown",
+                Title = UiStrings.CmdCopyFullReply,
+                Subtitle = UiStrings.CmdCopyFullReplySub,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             });
@@ -118,8 +119,8 @@ internal static partial class SessionCommandBuilder
         {
             list.Add(new CommandContextItem(copyFullReplyCmd)
             {
-                Title = "复制完整回复",
-                Subtitle = "复制最新一条 AI 回复的完整 Markdown",
+                Title = UiStrings.CmdCopyFullReply,
+                Subtitle = UiStrings.CmdCopyFullReplySub,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             });
@@ -128,8 +129,8 @@ internal static partial class SessionCommandBuilder
         // Copy last code block (Ctrl+Shift+K)
         list.Add(new CommandContextItem(copyLastCodeCmd)
         {
-            Title = "复制最后一个代码块",
-            Subtitle = "提取最新回复中的最后一个代码块或 Mermaid 源码",
+            Title = UiStrings.CmdCopyLastCode,
+            Subtitle = UiStrings.CmdCopyLastCodeSub,
             Icon = IconCatalog.CodeBlock,
             RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
         });
@@ -146,8 +147,8 @@ internal static partial class SessionCommandBuilder
         {
             list.Add(new CommandContextItem(new CodeBlockPickerPage(services, latestReplyText, session.Title))
             {
-                Title = $"选择代码块复制（共 {codeBlocks.Count} 段）",
-                Subtitle = "按语言/关键词筛选并预览每一段代码，回车即复制",
+                Title = UiStrings.CmdPickCodeBlock(codeBlocks.Count),
+                Subtitle = UiStrings.CmdPickCodeBlockSub,
                 Icon = IconCatalog.CodeBlock,
                 RequestedShortcut = KeyboardShortcuts.PickCodeBlock,
             });
@@ -158,8 +159,8 @@ internal static partial class SessionCommandBuilder
         {
             list.Add(new CommandContextItem(new ImageGalleryPickerPage(services, renderedImages, session.Title))
             {
-                Title = $"查看与操作图片（共 {renderedImages.Count} 张）",
-                Subtitle = "大图预览、系统看图器打开、复制图片到剪贴板或定位缓存目录",
+                Title = UiStrings.CmdPickImages(renderedImages.Count),
+                Subtitle = UiStrings.CmdPickImagesSub,
                 Icon = IconCatalog.AttachImage,
                 RequestedShortcut = KeyboardShortcuts.PickImage,
             });
@@ -168,8 +169,8 @@ internal static partial class SessionCommandBuilder
         // Multiline & attachment follow-up form (Ctrl+L)
         list.Add(new CommandContextItem(new FollowUpFormPage(services, session.Id, refreshPage))
         {
-            Title = "多行 / 附件追问",
-            Subtitle = "粘贴多行代码或附加本地文件与图片追问",
+            Title = UiStrings.FollowUpFormName,
+            Subtitle = UiStrings.CmdMultilineFollowUpSub,
             Icon = IconCatalog.AttachFile,
             RequestedShortcut = KeyboardShortcuts.ToggleMultilineForm,
         });
@@ -185,8 +186,8 @@ internal static partial class SessionCommandBuilder
 
             list.Add(new CommandContextItem(editLastCmd)
             {
-                Title = "编辑上一条提问并重发",
-                Subtitle = "修改上轮提问内容并替换该轮回复，不污染上下文",
+                Title = UiStrings.CmdEditLastPrompt,
+                Subtitle = UiStrings.CmdEditLastPromptSub,
                 Icon = IconCatalog.Edit,
                 RequestedShortcut = KeyboardShortcuts.EditItem,
             });
@@ -195,7 +196,7 @@ internal static partial class SessionCommandBuilder
         // Toggle reasoning chain expand/collapse (Ctrl+Shift+T)
         if (hasReasoningContent && onToggleReasoning is not null)
         {
-            var toggleLabel = isReasoningCollapsed ? "展开深度思考过程" : "收起深度思考过程";
+            var toggleLabel = isReasoningCollapsed ? UiStrings.CmdExpandReasoning : UiStrings.CmdCollapseReasoning;
             list.Add(new CommandContextItem(new AnonymousCommand(onToggleReasoning)
             {
                 Name = toggleLabel,
@@ -204,7 +205,7 @@ internal static partial class SessionCommandBuilder
             })
             {
                 Title = toggleLabel,
-                Subtitle = "切换当前会话推理链的显示与折叠状态",
+                Subtitle = UiStrings.CmdToggleReasoningSub,
                 RequestedShortcut = KeyboardShortcuts.ToggleReasoning,
             });
         }
@@ -218,13 +219,13 @@ internal static partial class SessionCommandBuilder
                 refreshPage();
             })
             {
-                Name = "重新生成上一条回复",
+                Name = UiStrings.CmdRegenerateLast,
                 Icon = IconCatalog.Regenerate,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "重新生成上一条回复",
-                Subtitle = "使用当前模型重新生成最后一轮回答",
+                Title = UiStrings.CmdRegenerateLast,
+                Subtitle = UiStrings.CmdRegenerateLastSub,
                 RequestedShortcut = KeyboardShortcuts.RegenerateOrRefresh,
             });
         }
@@ -233,8 +234,8 @@ internal static partial class SessionCommandBuilder
         var askCmd = newQuickAskCommand ?? new QuickAskLauncherPage(services);
         list.Add(new CommandContextItem(askCmd)
         {
-            Title = "发起新的快速提问",
-            Subtitle = "打开极速提问台（当前对话安全保留在后台与历史中）",
+            Title = UiStrings.CmdNewQuickAsk,
+            Subtitle = UiStrings.CmdNewQuickAskSub,
             Icon = IconCatalog.QuickAsk,
             RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
         });
@@ -244,8 +245,8 @@ internal static partial class SessionCommandBuilder
         // Switch model for this session (Ctrl+M)
         list.Add(new CommandContextItem(new SwitchModelPage(services, session.Id, filterProviderId: null, onSwitched: refreshPage))
         {
-            Title = "切换当前会话模型",
-            Subtitle = $"当前：{AiProviderMetadata.GetShortTagName(session.ProviderId)} / {session.Model}",
+            Title = UiStrings.CmdSwitchSessionModel,
+            Subtitle = UiStrings.CmdCurrentModelSub(AiProviderMetadata.GetShortTagName(session.ProviderId), session.Model),
             Icon = IconCatalog.SwitchModel,
             RequestedShortcut = KeyboardShortcuts.SwitchModel,
         });
@@ -253,8 +254,8 @@ internal static partial class SessionCommandBuilder
         // Browse all history (Ctrl+H)
         list.Add(new CommandContextItem(new SessionHistoryPage(services, session.Id))
         {
-            Title = $"浏览全部历史消息（共 {session.TurnCount} 轮）",
-            Subtitle = "倒序分页懒加载、关键词检索与单轮精读",
+            Title = UiStrings.CmdBrowseHistory(session.TurnCount),
+            Subtitle = UiStrings.CmdBrowseHistorySub,
             Icon = IconCatalog.History,
             RequestedShortcut = KeyboardShortcuts.OpenHistory,
         });
@@ -266,17 +267,17 @@ internal static partial class SessionCommandBuilder
             refreshPage();
         })
         {
-            Name = "从此处开启新上下文",
+            Name = UiStrings.CmdNewContext,
             Icon = IconCatalog.SplitContext,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = "已插入新上下文分割线（本地历史完整保留）",
+                Message = UiStrings.CmdNewContextToast,
                 Result = CommandResult.KeepOpen(),
             }),
         })
         {
-            Title = "从此处开启新上下文",
-            Subtitle = "重置发送给 AI 的历史记忆，完整保留本地记录",
+            Title = UiStrings.CmdNewContext,
+            Subtitle = UiStrings.CmdNewContextSub,
             RequestedShortcut = KeyboardShortcuts.NewContextDivider,
         });
 
@@ -287,7 +288,7 @@ internal static partial class SessionCommandBuilder
             {
                 var statusMsg = new StatusMessage
                 {
-                    Message = "正在调用模型压缩历史上下文为前情摘要…",
+                    Message = UiStrings.CmdCompressingStatus,
                     State = MessageState.Info,
                     Progress = new ProgressState { IsIndeterminate = true },
                 };
@@ -310,13 +311,13 @@ internal static partial class SessionCommandBuilder
                 });
             })
             {
-                Name = "压缩历史为摘要并开启新上下文",
+                Name = UiStrings.CmdCompressName,
                 Icon = IconCatalog.SplitContext,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "智能压缩历史并开启新上下文",
-                Subtitle = "提炼前情摘要作为新上下文起点，既省 Token 又不失忆",
+                Title = UiStrings.CmdCompressTitle,
+                Subtitle = UiStrings.CmdCompressSub,
                 RequestedShortcut = KeyboardShortcuts.CompressContext,
             });
         }
@@ -328,7 +329,7 @@ internal static partial class SessionCommandBuilder
             {
                 var statusMsg = new StatusMessage
                 {
-                    Message = "正在从当前对话提炼长期记忆…",
+                    Message = UiStrings.CmdExtractingMemoryStatus,
                     State = MessageState.Info,
                     Progress = new ProgressState { IsIndeterminate = true },
                 };
@@ -351,13 +352,13 @@ internal static partial class SessionCommandBuilder
                 });
             })
             {
-                Name = "从当前对话提炼记忆",
+                Name = UiStrings.CmdExtractMemory,
                 Icon = IconCatalog.Memory,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "从当前对话提炼记忆",
-                Subtitle = "AI 抽取稳定偏好、项目信息与约束并自动去重入库",
+                Title = UiStrings.CmdExtractMemory,
+                Subtitle = UiStrings.CmdExtractMemorySub,
                 RequestedShortcut = KeyboardShortcuts.ExtractMemory,
             });
 
@@ -366,7 +367,7 @@ internal static partial class SessionCommandBuilder
             {
                 var statusMsg = new StatusMessage
                 {
-                    Message = "正在从当前对话提取待办事项…",
+                    Message = UiStrings.CmdExtractingTodosStatus,
                     State = MessageState.Info,
                     Progress = new ProgressState { IsIndeterminate = true },
                 };
@@ -384,13 +385,13 @@ internal static partial class SessionCommandBuilder
                 });
             })
             {
-                Name = "从当前对话提取 Todo",
+                Name = UiStrings.CmdExtractTodos,
                 Icon = IconCatalog.TodoList,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "从当前对话提取 Todo",
-                Subtitle = "优先零消耗提取回复中的 - [ ] 清单，无列表时自动 AI 智能提取",
+                Title = UiStrings.CmdExtractTodos,
+                Subtitle = UiStrings.CmdExtractTodosSub,
                 RequestedShortcut = KeyboardShortcuts.ExtractTodo,
             });
 
@@ -398,7 +399,7 @@ internal static partial class SessionCommandBuilder
             {
                 var statusMsg = new StatusMessage
                 {
-                    Message = "正在调用 AI 智能提取对话中的行动项为 Todo…",
+                    Message = UiStrings.CmdAiExtractingTodosStatus,
                     State = MessageState.Info,
                     Progress = new ProgressState { IsIndeterminate = true },
                 };
@@ -416,13 +417,13 @@ internal static partial class SessionCommandBuilder
                 });
             })
             {
-                Name = "AI 智能提取行动项为 Todo",
+                Name = UiStrings.CmdAiExtractTodos,
                 Icon = IconCatalog.AiSparkle,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "AI 智能提取行动项为 Todo",
-                Subtitle = "始终通过模型识别隐含下一步行动、优先级与截止日期",
+                Title = UiStrings.CmdAiExtractTodos,
+                Subtitle = UiStrings.CmdAiExtractTodosSub,
             });
         }
 
@@ -433,17 +434,17 @@ internal static partial class SessionCommandBuilder
             refreshPage();
         })
         {
-            Name = session.UseMemory ? "本会话停用长期记忆" : "本会话启用长期记忆",
+            Name = session.UseMemory ? UiStrings.CmdDisableSessionMemory : UiStrings.CmdEnableSessionMemory,
             Icon = IconCatalog.Memory,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = session.UseMemory ? "已在本会话停用长期记忆注入" : "已在本会话启用长期记忆注入",
+                Message = session.UseMemory ? UiStrings.CmdDisableSessionMemoryToast : UiStrings.CmdEnableSessionMemoryToast,
                 Result = CommandResult.KeepOpen(),
             }),
         })
         {
-            Title = session.UseMemory ? "本会话停用长期记忆" : "本会话启用长期记忆",
-            Subtitle = session.UseMemory ? "当前会话已开启记忆召回，点击可临时隔离" : "当前会话已隔离历史记忆，点击重新开启",
+            Title = session.UseMemory ? UiStrings.CmdDisableSessionMemory : UiStrings.CmdEnableSessionMemory,
+            Subtitle = session.UseMemory ? UiStrings.CmdDisableSessionMemorySub : UiStrings.CmdEnableSessionMemorySub,
         });
 
         // Toggle web search tools for this session (Ctrl+Shift+W)
@@ -453,27 +454,27 @@ internal static partial class SessionCommandBuilder
             refreshPage();
         })
         {
-            Name = session.UseWebSearch ? "本会话停用联网搜索" : "本会话启用联网搜索",
+            Name = session.UseWebSearch ? UiStrings.CmdDisableSessionWeb : UiStrings.CmdEnableSessionWeb,
             Icon = IconCatalog.WebSearch,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = session.UseWebSearch ? "已在本会话停用联网搜索工具（/web 仍可单次触发）" : "已在本会话启用联网搜索工具（web_search / fetch_webpage）",
+                Message = session.UseWebSearch ? UiStrings.CmdDisableSessionWebToast : UiStrings.CmdEnableSessionWebToast,
                 Result = CommandResult.KeepOpen(),
             }),
         })
         {
-            Title = session.UseWebSearch ? "本会话停用联网搜索" : "本会话启用联网搜索",
+            Title = session.UseWebSearch ? UiStrings.CmdDisableSessionWeb : UiStrings.CmdEnableSessionWeb,
             Subtitle = session.UseWebSearch
-                ? $"当前会话允许 AI 联网检索（{WebSearchEngineMetadata.GetShortName(services.SettingsManager.GetSnapshot().WebSearchEngine)}）"
-                : "当前会话已禁用联网搜索，点击或按 Ctrl+Shift+W 重新开启",
+                ? UiStrings.CmdDisableSessionWebSub(WebSearchEngineMetadata.GetShortName(services.SettingsManager.GetSnapshot().WebSearchEngine))
+                : UiStrings.CmdEnableSessionWebSub,
             RequestedShortcut = KeyboardShortcuts.ToggleWebSearch,
         });
 
         // Rename / Archive (F2)
         list.Add(new CommandContextItem(new RenameSessionPage(services, session.Id, refreshPage))
         {
-            Title = session.IsTemporary ? "保存并重命名（归档）" : "重命名会话",
-            Subtitle = session.IsTemporary ? "将临时快速提问归档为正式会话" : $"当前标题：{session.Title}",
+            Title = session.IsTemporary ? UiStrings.CmdArchiveRename : UiStrings.CmdRenameSession,
+            Subtitle = session.IsTemporary ? UiStrings.CmdArchiveRenameSub : UiStrings.CmdCurrentTitleSub(session.Title),
             Icon = IconCatalog.Rename,
             RequestedShortcut = KeyboardShortcuts.Rename,
         });
@@ -485,32 +486,32 @@ internal static partial class SessionCommandBuilder
             refreshPage();
         })
         {
-            Name = session.IsPinned ? "取消置顶" : "置顶会话",
+            Name = session.IsPinned ? UiStrings.CmdUnpinSession : UiStrings.CmdPinSession,
             Icon = session.IsPinned ? IconCatalog.Unpin : IconCatalog.Pin,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = session.IsPinned ? "已取消置顶" : "已置顶该会话",
+                Message = session.IsPinned ? UiStrings.CmdUnpinnedToast : UiStrings.CmdPinnedToast,
                 Result = CommandResult.KeepOpen(),
             }),
         })
         {
-            Title = session.IsPinned ? "取消置顶" : "置顶会话",
+            Title = session.IsPinned ? UiStrings.CmdUnpinSession : UiStrings.CmdPinSession,
             RequestedShortcut = KeyboardShortcuts.TogglePin,
         });
 
         // Export to local .md file
         list.Add(new CommandContextItem(new ExportSessionCommand(services, session.Id, toClipboard: false))
         {
-            Title = "导出会话为本地 .md 文件",
-            Subtitle = $"保存至 {services.ExportService.ExportDirectory}",
+            Title = UiStrings.CmdExportMdFile,
+            Subtitle = UiStrings.CmdExportSaveToSub(services.ExportService.ExportDirectory),
             Icon = IconCatalog.Export,
         });
 
         // Copy full conversation Markdown
         list.Add(new CommandContextItem(new ExportSessionCommand(services, session.Id, toClipboard: true))
         {
-            Title = "复制完整会话 Markdown",
-            Subtitle = "复制全部历史对话到剪贴板",
+            Title = UiStrings.CmdCopyFullSessionMd,
+            Subtitle = UiStrings.CmdCopyFullSessionMdSub,
             Icon = IconCatalog.Copy,
         });
 
@@ -519,16 +520,16 @@ internal static partial class SessionCommandBuilder
         // Clear messages (keep session metadata) with Confirm
         list.Add(new CommandContextItem(CreateClearMessagesCommand(services, session, refreshPage))
         {
-            Title = "清空消息记录（保留配置）",
-            Subtitle = "清除本会话所有历史消息，保留标题与模型设置",
+            Title = UiStrings.CmdClearMessagesTitle,
+            Subtitle = UiStrings.CmdClearMessagesSub,
             Icon = IconCatalog.ClearMessages,
         });
 
         // Delete entire session with Confirm (Ctrl+Delete)
         list.Add(new CommandContextItem(CreateDeleteSessionCommand(services, session, onDeleted))
         {
-            Title = "彻底删除此会话",
-            Subtitle = "永久移除此会话及全部历史记录",
+            Title = UiStrings.CmdDeleteSessionTitle,
+            Subtitle = UiStrings.CmdDeleteSessionSub,
             Icon = IconCatalog.Delete,
             IsCritical = true,
             RequestedShortcut = KeyboardShortcuts.DeleteSession,
@@ -567,17 +568,17 @@ internal static partial class SessionCommandBuilder
     public static ICommand CreateClearMessagesCommand(AppServices services, ChatSession session, Action? afterClear = null)
     {
         var runningHint = services.TaskManager.IsSessionRunning(session.Id)
-            ? "\n\n注意：检测到该会话当前正在后台生成，确认后将先安全中止任务再清空记录。"
+            ? UiStrings.CmdClearRunningHint
             : string.Empty;
 
         return new AnonymousCommand(null)
         {
-            Name = "清空消息记录",
+            Name = UiStrings.CmdClearMessagesName,
             Icon = IconCatalog.ClearMessages,
             Result = CommandResult.Confirm(new ConfirmationArgs
             {
-                Title = $"确认清空「{session.Title}」的消息记录？",
-                Description = $"将清空该会话内的 {session.TurnCount} 轮对话记录，但保留会话标题与模型配置（{session.Model}）以便继续复用。{runningHint}",
+                Title = UiStrings.CmdClearConfirmTitle(session.Title),
+                Description = UiStrings.CmdClearConfirmDesc(session.TurnCount, session.Model, runningHint),
                 IsPrimaryCommandCritical = true,
                 PrimaryCommand = new AnonymousCommand(() =>
                 {
@@ -585,10 +586,10 @@ internal static partial class SessionCommandBuilder
                     afterClear?.Invoke();
                 })
                 {
-                    Name = "确认清空消息",
+                    Name = UiStrings.CmdClearConfirmPrimary,
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = $"已清空「{session.Title}」的消息记录",
+                        Message = UiStrings.CmdClearSuccessToast(session.Title),
                         Result = CommandResult.KeepOpen(),
                     }),
                 },
@@ -599,17 +600,17 @@ internal static partial class SessionCommandBuilder
     public static ICommand CreateDeleteSessionCommand(AppServices services, ChatSession session, Action? afterDelete = null, bool goBackAfterDelete = true)
     {
         var runningHint = services.TaskManager.IsSessionRunning(session.Id)
-            ? "\n\n注意：检测到该会话当前正在后台生成，确认后将先安全中止后台任务再彻底删除。"
+            ? UiStrings.CmdDeleteRunningHint
             : string.Empty;
 
         return new AnonymousCommand(null)
         {
-            Name = "彻底删除会话",
+            Name = UiStrings.CmdDeleteSessionName,
             Icon = IconCatalog.Delete,
             Result = CommandResult.Confirm(new ConfirmationArgs
             {
-                Title = $"确认彻底删除会话「{session.Title}」？",
-                Description = $"将永久移除该会话及其全部 {session.TurnCount} 轮历史消息，此操作不可撤销。{runningHint}",
+                Title = UiStrings.CmdDeleteConfirmTitle(session.Title),
+                Description = UiStrings.CmdDeleteConfirmDesc(session.TurnCount, runningHint),
                 IsPrimaryCommandCritical = true,
                 PrimaryCommand = new AnonymousCommand(() =>
                 {
@@ -619,10 +620,10 @@ internal static partial class SessionCommandBuilder
                     afterDelete?.Invoke();
                 })
                 {
-                    Name = "确认彻底删除",
+                    Name = UiStrings.CmdDeleteConfirmPrimary,
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = $"已删除会话「{session.Title}」",
+                        Message = UiStrings.CmdDeleteSuccessToast(session.Title),
                         Result = goBackAfterDelete ? CommandResult.GoBack() : CommandResult.KeepOpen(),
                     }),
                 },
@@ -641,7 +642,7 @@ internal static partial class SessionCommandBuilder
             _services = services;
             _sessionId = sessionId;
             _codeBlockOnly = codeBlockOnly;
-            Name = codeBlockOnly ? "复制最后一个代码块" : "复制完整回复";
+            Name = codeBlockOnly ? UiStrings.CmdCopyLastCode : UiStrings.CmdCopyFullReply;
             Icon = codeBlockOnly ? IconCatalog.CodeBlock : IconCatalog.Copy;
         }
 
@@ -658,7 +659,7 @@ internal static partial class SessionCommandBuilder
             {
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = "当前会话暂无可复制的 AI 回复",
+                    Message = UiStrings.CmdNoReplyToCopy,
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -670,7 +671,7 @@ internal static partial class SessionCommandBuilder
                 {
                     return CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = "最新一条回复中未检测到代码块",
+                        Message = UiStrings.CmdNoCodeBlockFound,
                         Result = CommandResult.KeepOpen(),
                     });
                 }
@@ -678,13 +679,13 @@ internal static partial class SessionCommandBuilder
                 return CopyTextWithSettingsFeedback(
                     _services,
                     code,
-                    $"已复制最后一个代码块（{code.Length} 字符）");
+                    UiStrings.CmdCopiedLastCodeToast(code.Length));
             }
 
             return CopyTextWithSettingsFeedback(
                 _services,
                 text,
-                $"已复制完整回复（{text.Length} 字符）");
+                UiStrings.CmdCopiedFullReplyToast(text.Length));
         }
     }
 
@@ -699,7 +700,7 @@ internal static partial class SessionCommandBuilder
             _services = services;
             _sessionId = sessionId;
             _toClipboard = toClipboard;
-            Name = toClipboard ? "复制会话 Markdown" : "导出为 .md 文件";
+            Name = toClipboard ? UiStrings.CmdExportCopyName : UiStrings.CmdExportFileName;
             Icon = toClipboard ? IconCatalog.Copy : IconCatalog.Export;
         }
 
@@ -710,7 +711,7 @@ internal static partial class SessionCommandBuilder
             {
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = "会话不存在或已被删除",
+                    Message = UiStrings.CmdSessionMissingToast,
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -722,7 +723,7 @@ internal static partial class SessionCommandBuilder
                 return CopyTextWithSettingsFeedback(
                     _services,
                     md,
-                    $"已复制完整会话 Markdown（共 {messages.Count} 条消息）");
+                    UiStrings.CmdExportCopiedToast(messages.Count));
             }
 
             try
@@ -731,7 +732,7 @@ internal static partial class SessionCommandBuilder
                 ClipboardHelper.SetText(path);
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已导出至：{path}（路径已复制）",
+                    Message = UiStrings.CmdExportSavedToast(path),
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -739,7 +740,7 @@ internal static partial class SessionCommandBuilder
             {
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"导出失败：{ex.Message}",
+                    Message = UiStrings.CmdExportFailedToast(ex.Message),
                     Result = CommandResult.KeepOpen(),
                 });
             }

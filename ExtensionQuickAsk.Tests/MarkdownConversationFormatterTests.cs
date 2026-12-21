@@ -22,6 +22,7 @@ public sealed class MarkdownConversationFormatterTests
     [Fact]
     public void CleanCanvas_OmitsInlineHeader_AndCollapsesCompletedReasoning()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var messages = new List<ChatMessage>
         {
             new() { Id = 1, SessionId = "s1", TurnIndex = 1, Role = ChatMessageRole.User, Content = "解释红黑树" },
@@ -57,6 +58,7 @@ public sealed class MarkdownConversationFormatterTests
     [Fact]
     public void StreamingReasoningOnly_RemainsVisible_UntilContentArrives()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var messages = new List<ChatMessage>
         {
             new() { Id = 1, SessionId = "s1", TurnIndex = 1, Role = ChatMessageRole.User, Content = "推导公式" },
@@ -101,6 +103,7 @@ public sealed class MarkdownConversationFormatterTests
     [Fact]
     public void ExpandedReasoningOption_RendersFullReasoningBody()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var messages = new List<ChatMessage>
         {
             new() { Id = 1, SessionId = "s1", TurnIndex = 1, Role = ChatMessageRole.User, Content = "解释" },
@@ -132,6 +135,7 @@ public sealed class MarkdownConversationFormatterTests
     [Fact]
     public void MermaidReady_HidesDuplicateSourceBlockByDefault()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var raw = "流程如下：\n\n```mermaid\ngraph TD\nA --> B\n```";
         var fakePath = Path.Combine(Path.GetTempPath(), "diagram_test.png");
         var rendered = MarkdownConversationFormatter.TransformMermaidBlocks(
@@ -147,6 +151,7 @@ public sealed class MarkdownConversationFormatterTests
     [Fact]
     public void SessionPreviewAndFollowUpContext_FormatLatestTurn()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var turn = new ChatTurn(
             TurnIndex: 2,
             UserMessage: new ChatMessage { Role = ChatMessageRole.User, Content = "什么是 Mica 材质？" },
@@ -207,6 +212,7 @@ public sealed class MarkdownConversationFormatterTests
     [Fact]
     public void FormatConversation_RendersContextSummaryBannerAndRealTokenSpeed()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var messages = new List<ChatMessage>
         {
             new()

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using ExtensionQuickAsk.Core.Charts;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -96,7 +97,7 @@ public sealed class TokenUsageChartRenderer
                 return ready;
             }
 
-            return new ChartCacheEntry(ChartRenderState.Failed, null, "Canvas 图表未生成有效的 PNG 字节流");
+            return new ChartCacheEntry(ChartRenderState.Failed, null, CoreStrings.ChartRenderInvalidPng);
         }
         catch (Exception ex)
         {
@@ -139,7 +140,7 @@ public sealed class TokenUsageChartRenderer
     {
         var input = string.Create(
             CultureInfo.InvariantCulture,
-            $"canvas_v1|{width}|{dpiScale:0.##}|{(isDark ? "d" : "l")}|{fingerprint}");
+            $"canvas_v1|{AppLocalization.CurrentLanguageTag}|{width}|{dpiScale:0.##}|{(isDark ? "d" : "l")}|{fingerprint}");
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
         return Convert.ToHexString(bytes)[..24].ToLowerInvariant();
     }

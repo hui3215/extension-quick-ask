@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -24,21 +25,21 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         _images = images;
 
         Id = $"quickask.imagepicker.{Guid.NewGuid():N}";
-        Name = "查看与操作图片";
-        Title = $"图片列表 · {IconCatalog.FormatShortTitle(contextTitle, 16)}（共 {_images.Count} 张）";
+        Name = UiStrings.ImagePickerName;
+        Title = UiStrings.ImagePickerTitle(IconCatalog.FormatShortTitle(contextTitle, 16), _images.Count);
         Icon = IconCatalog.AttachImage;
-        PlaceholderText = "按标题、文件名、域名或来源筛选；回车打开原图，Ctrl+Enter 复制…";
+        PlaceholderText = UiStrings.ImagePickerPlaceholder;
         ShowDetails = true;
         AccentColor = IconCatalog.StreamingColor;
 
         EmptyContent = new CommandItem(new AnonymousCommand(null)
         {
-            Name = "返回",
+            Name = UiStrings.CommonBack,
             Result = CommandResult.GoBack(),
         })
         {
-            Title = "未找到匹配的图片",
-            Subtitle = "清空筛选条件或按 Esc 返回对话",
+            Title = UiStrings.ImagePickerEmptyTitle,
+            Subtitle = UiStrings.CodePickerEmptySub,
             Icon = IconCatalog.AttachImage,
         };
     }
@@ -81,7 +82,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         var tags = new List<ITag>(4) { kindTag };
         if (image.LoadState == RemoteImageLoadState.Loading)
         {
-            tags.Add(new Tag("加载中")
+            tags.Add(new Tag(UiStrings.ImagePickerLoadingTag)
             {
                 Foreground = IconCatalog.StreamingColor,
                 Background = IconCatalog.StreamingBackground,
@@ -89,7 +90,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         }
         else if (image.LoadState == RemoteImageLoadState.Failed)
         {
-            tags.Add(new Tag("加载失败")
+            tags.Add(new Tag(UiStrings.ImagePickerFailedTag)
             {
                 Foreground = IconCatalog.ErrorColor,
                 Background = IconCatalog.ErrorBackground,
@@ -116,7 +117,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
 
         return new ListItem(primaryCmd)
         {
-            Section = $"共 {_images.Count} 张图片（按 Enter 打开原图）",
+            Section = UiStrings.ImagePickerSection(_images.Count),
             Title = $"#{image.Index} · {displayTitle}",
             Subtitle = subtitle,
             Icon = IconCatalog.AttachImage,
@@ -134,24 +135,24 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         {
             list.Add(new CommandContextItem(new CopyLocalImageCommand(_services, image.LocalFilePath!))
             {
-                Title = "复制图片到剪贴板",
-                Subtitle = "写入位图与文件格式，可直接 Ctrl+V 粘贴到聊天或文档",
+                Title = UiStrings.ImagePickerCopyToClipboard,
+                Subtitle = UiStrings.ImagePickerCopyToClipboardSub,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.SecondaryAction,
             });
 
             list.Add(new CommandContextItem(new CopyImageSourceCommand(_services, image, isLocal: string.IsNullOrWhiteSpace(image.CleanRemoteUrl)))
             {
-                Title = !string.IsNullOrWhiteSpace(image.CleanRemoteUrl) ? "复制图片原始链接" : "复制本地文件路径",
+                Title = !string.IsNullOrWhiteSpace(image.CleanRemoteUrl) ? UiStrings.ImagePickerCopyRemoteUrl : UiStrings.ImagePickerCopyLocalPath,
                 Icon = IconCatalog.Clipboard,
                 RequestedShortcut = KeyboardShortcuts.CopyFullReply,
             });
 
             if (!string.IsNullOrWhiteSpace(image.CleanRemoteUrl))
             {
-                list.Add(new CommandContextItem(new OpenRemoteImageCommand(image.CleanRemoteUrl, "浏览器打开原图"))
+                list.Add(new CommandContextItem(new OpenRemoteImageCommand(image.CleanRemoteUrl, UiStrings.ImagePickerOpenInBrowserShort))
                 {
-                    Title = "在浏览器中打开原图",
+                    Title = UiStrings.ImagePickerOpenInBrowser,
                     Subtitle = image.CleanRemoteUrl,
                     Icon = IconCatalog.WebSearch,
                 });
@@ -161,7 +162,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
             {
                 list.Add(new CommandContextItem(new RevealImageCommand(image.LocalFilePath!))
                 {
-                    Title = "在资源管理器中定位文件",
+                    Title = UiStrings.ImagePickerRevealInExplorer,
                     Subtitle = image.LocalFilePath!,
                     Icon = IconCatalog.AttachFile,
                 });
@@ -172,10 +173,10 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
             {
                 var dirTitle = image.SourceKind switch
                 {
-                    MarkdownImageSourceKind.MermaidDiagram => "打开 Mermaid 缓存目录",
-                    MarkdownImageSourceKind.DataUriCached => "打开图片缓存目录",
-                    MarkdownImageSourceKind.RemoteCached => "打开网络图片缓存目录",
-                    _ => "打开图片所在目录",
+                    MarkdownImageSourceKind.MermaidDiagram => UiStrings.ImagePickerOpenMermaidCache,
+                    MarkdownImageSourceKind.DataUriCached => UiStrings.ImagePickerOpenImageCache,
+                    MarkdownImageSourceKind.RemoteCached => UiStrings.ImagePickerOpenRemoteCache,
+                    _ => UiStrings.ImagePickerOpenContainingDir,
                 };
                 list.Add(new CommandContextItem(new OpenDirectoryCommand(targetDir, dirTitle))
                 {
@@ -191,15 +192,15 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
             {
                 list.Add(new CommandContextItem(new RetryRemoteImageCommand(_services, image.CleanRemoteUrl))
                 {
-                    Title = "重新加载图片",
-                    Subtitle = image.LoadError ?? "重新下载远程图片并缓存到本地",
+                    Title = UiStrings.ImagePickerRetryImage,
+                    Subtitle = image.LoadError ?? UiStrings.ImagePickerRetrySub,
                     Icon = IconCatalog.Regenerate,
                 });
             }
 
             list.Add(new CommandContextItem(new CopyImageSourceCommand(_services, image, isLocal: false))
             {
-                Title = "复制图片原始链接",
+                Title = UiStrings.ImagePickerCopyRemoteUrl,
                 Subtitle = image.CleanRemoteUrl ?? image.OriginalSource,
                 Icon = IconCatalog.Copy,
                 RequestedShortcut = KeyboardShortcuts.SecondaryAction,
@@ -209,17 +210,17 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
                 Uri.TryCreate(image.LinkHref, UriKind.Absolute, out var linkUri) &&
                 (linkUri.Scheme == Uri.UriSchemeHttp || linkUri.Scheme == Uri.UriSchemeHttps))
             {
-                list.Add(new CommandContextItem(new OpenRemoteImageCommand(linkUri.AbsoluteUri, "打开关联网页"))
+                list.Add(new CommandContextItem(new OpenRemoteImageCommand(linkUri.AbsoluteUri, UiStrings.ImagePickerOpenLinkedPageShort))
                 {
-                    Title = "在浏览器中打开关联链接",
+                    Title = UiStrings.ImagePickerOpenLinkedUrl,
                     Subtitle = linkUri.AbsoluteUri,
                     Icon = IconCatalog.WebSearch,
                 });
             }
 
-            list.Add(new CommandContextItem(new OpenDirectoryCommand(_services.DataUriImageCache.CacheDirectory, "打开本地图片缓存目录"))
+            list.Add(new CommandContextItem(new OpenDirectoryCommand(_services.DataUriImageCache.CacheDirectory, UiStrings.ImagePickerOpenLocalCacheDir))
             {
-                Title = "打开本地图片缓存目录",
+                Title = UiStrings.ImagePickerOpenLocalCacheDir,
                 Subtitle = _services.DataUriImageCache.CacheDirectory,
                 Icon = IconCatalog.Export,
             });
@@ -249,14 +250,14 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
             .Replace("]", "\\]", StringComparison.Ordinal);
 
         var body = isLocalBacked && !localExists
-            ? $"> *本地图片文件已不存在：`{image.LocalFilePath}`*"
+            ? UiStrings.ImagePickerMissingLocalMd(image.LocalFilePath!)
             : $"![{safeAlt}]({image.NormalizedMarkdownUri})";
 
         var metadata = new List<IDetailsElement>
         {
             new DetailsElement
             {
-                Key = "图片信息",
+                Key = UiStrings.ImagePickerInfoKey,
                 Data = new DetailsTags { Tags = [.. tags] },
             },
         };
@@ -269,7 +270,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
             var shortened = sourceDisplay.Length <= 120 ? sourceDisplay : sourceDisplay[..119] + "…";
             metadata.Add(new DetailsElement
             {
-                Key = isLocalBacked ? "本地路径" : "图片链接",
+                Key = isLocalBacked ? UiStrings.ImagePickerLocalPathKey : UiStrings.ImagePickerUrlKey,
                 Data = new DetailsLink { Text = shortened },
             });
         }
@@ -281,7 +282,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
                 : image.CleanRemoteUrl[..119] + "…";
             metadata.Add(new DetailsElement
             {
-                Key = "原始链接",
+                Key = UiStrings.ImagePickerOriginUrlKey,
                 Data = new DetailsLink { Text = remoteShort },
             });
         }
@@ -290,7 +291,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         {
             metadata.Add(new DetailsElement
             {
-                Key = "文件大小",
+                Key = UiStrings.ImagePickerFileSizeKey,
                 Data = new DetailsLink { Text = fileSizeText },
             });
         }
@@ -300,14 +301,14 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
             var hrefShort = image.LinkHref.Length <= 100 ? image.LinkHref : image.LinkHref[..99] + "…";
             metadata.Add(new DetailsElement
             {
-                Key = "关联链接",
+                Key = UiStrings.ImagePickerLinkHrefKey,
                 Data = new DetailsLink { Text = hrefShort },
             });
         }
 
         return new Details
         {
-            Title = $"图片 #{image.Index} · {displayTitle}",
+            Title = UiStrings.ImagePickerDetailsTitle(image.Index, displayTitle),
             Body = body,
             Size = ContentSize.Large,
             Metadata = [.. metadata],
@@ -322,7 +323,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
     {
         if (!string.IsNullOrWhiteSpace(image.LocalFilePath))
         {
-            var status = localExists ? (fileSizeText ?? "本地可用") : "文件已缺失";
+            var status = localExists ? (fileSizeText ?? UiStrings.ImagePickerLocalAvailable) : UiStrings.ImagePickerFileMissing;
             var fileName = Path.GetFileName(image.LocalFilePath);
             return $"{kindLabel} · {fileName} · {status}";
         }
@@ -331,8 +332,8 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         {
             var statusPrefix = image.LoadState switch
             {
-                RemoteImageLoadState.Loading => "加载中 · ",
-                RemoteImageLoadState.Failed => string.IsNullOrWhiteSpace(image.LoadError) ? "加载失败 · " : $"{image.LoadError} · ",
+                RemoteImageLoadState.Loading => UiStrings.ImagePickerLoadingPrefix,
+                RemoteImageLoadState.Failed => string.IsNullOrWhiteSpace(image.LoadError) ? UiStrings.ImagePickerFailedPrefix : $"{image.LoadError} · ",
                 _ => string.Empty,
             };
             var shortened = image.CleanRemoteUrl.Length <= 60
@@ -425,7 +426,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         public OpenLocalImageCommand(string localPath, string displayTitle)
         {
             _localPath = localPath;
-            Name = $"用系统看图器打开：{displayTitle}";
+            Name = UiStrings.ImagePickerOpenViewerCmd(displayTitle);
             Icon = IconCatalog.AttachImage;
         }
 
@@ -439,7 +440,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         public OpenRemoteImageCommand(string url, string displayTitle)
         {
             _url = url;
-            Name = $"在浏览器中打开：{displayTitle}";
+            Name = UiStrings.ImagePickerOpenBrowserCmd(displayTitle);
             Icon = IconCatalog.WebSearch;
         }
 
@@ -455,7 +456,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         {
             _services = services;
             _localPath = localPath;
-            Name = "复制图片到剪贴板";
+            Name = UiStrings.ImagePickerCopyToClipboard;
             Icon = IconCatalog.Copy;
         }
 
@@ -473,7 +474,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
             _services = services;
             _image = image;
             _preferRemoteUrl = !isLocal;
-            Name = isLocal ? "复制本地路径" : "复制图片链接";
+            Name = isLocal ? UiStrings.ImagePickerCopyLocalCmd : UiStrings.ImagePickerCopyUrlCmd;
             Icon = IconCatalog.Copy;
         }
 
@@ -489,7 +490,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         {
             _services = services;
             _url = url;
-            Name = "重新加载图片";
+            Name = UiStrings.ImagePickerRetryImage;
             Icon = IconCatalog.Regenerate;
         }
 
@@ -503,7 +504,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
         public RevealImageCommand(string localPath)
         {
             _localPath = localPath;
-            Name = "在资源管理器中定位文件";
+            Name = UiStrings.ImagePickerRevealInExplorer;
             Icon = IconCatalog.AttachFile;
         }
 

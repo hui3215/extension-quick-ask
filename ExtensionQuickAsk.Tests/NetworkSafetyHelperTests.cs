@@ -85,6 +85,7 @@ public sealed class NetworkSafetyHelperTests
     [Fact]
     public async Task ValidateSafeRemoteUriAsync_BlocksHostsResolvingToPrivateIp_AndAllowsPublicIp()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var rebindResult = await NetworkSafetyHelper.ValidateSafeRemoteUriAsync(
             new Uri("https://rebind.evil.test/data"),
             dnsResolver: (_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34"), IPAddress.Parse("10.0.0.5") }),
@@ -125,6 +126,7 @@ public sealed class NetworkSafetyHelperTests
     [Fact]
     public async Task SendWithSafeRedirectsAsync_Blocks302RedirectToLoopbackBeforeDispatchingSecondHop()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         var requestedUris = new List<string>();
         using var client = new HttpClient(new StubHandler(req =>
         {

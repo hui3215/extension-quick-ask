@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -76,27 +77,23 @@ public static partial class MarkdownConversationFormatter
               .Append(" · `").Append(statusBadge).Append('`')
               .Append("\n\n");
 
-            sb.Append("> **上下文**：当前携带 **").Append(contextStats.ActiveTurns).Append('/').Append(contextStats.MaxTurns)
-              .Append(" 轮**（约 ").Append(contextStats.EstimatedChars).Append(" 字 / ~")
-              .Append(contextStats.EstimatedTokens).Append(" tokens）");
+            sb.Append(CoreStrings.MdContextBanner(contextStats.ActiveTurns, contextStats.MaxTurns, contextStats.EstimatedChars, contextStats.EstimatedTokens));
 
             if (session.TurnCount > maxRenderedTurns)
             {
-                sb.Append(" · 仅显示最近 **").Append(maxRenderedTurns).Append(" 轮**（共 ")
-                  .Append(session.TurnCount).Append(" 轮，按 `Ctrl+H` 可分页检索全部历史）");
+                sb.Append(CoreStrings.MdTruncatedInlineSuffix(maxRenderedTurns, session.TurnCount));
             }
 
             sb.Append("\n\n---\n\n");
         }
         else if (session.TurnCount > maxRenderedTurns)
         {
-            sb.Append("> *已显示最近 ").Append(maxRenderedTurns).Append(" / ").Append(session.TurnCount)
-              .Append(" 轮对话 · 按 `Ctrl+H` 检索完整历史*\n\n");
+            sb.Append(CoreStrings.MdTruncatedCleanBanner(maxRenderedTurns, session.TurnCount));
         }
 
         if (recentMessages.Count == 0 && liveSnapshot is null)
         {
-            sb.Append("*会话已就绪，按 `Enter` 开始提问。*");
+            sb.Append(CoreStrings.MdSessionReadyPrompt);
             return sb.ToString();
         }
 
@@ -134,12 +131,12 @@ public static partial class MarkdownConversationFormatter
         {
             if (latestTurn?.UserMessage is not null)
             {
-                sb.Append("**提问**：").Append(TruncateText(latestTurn.UserMessage.Content, 160)).Append("\n\n---\n\n");
+                sb.Append(CoreStrings.MdPreviewQuestionLabel).Append(TruncateText(latestTurn.UserMessage.Content, 160)).Append("\n\n---\n\n");
             }
 
             var liveText = liveSnapshot.CurrentContent.Trim();
             var snippet = liveText.Length <= 520 ? liveText : "…" + liveText[^520..];
-            sb.Append("**实时生成中：**\n\n").Append(snippet);
+            sb.Append(CoreStrings.MdPreviewLiveStreamingHeader).Append(snippet);
             return sb.ToString();
         }
 
@@ -147,10 +144,10 @@ public static partial class MarkdownConversationFormatter
         {
             if (latestTurn?.UserMessage is not null)
             {
-                sb.Append("**提问**：").Append(TruncateText(latestTurn.UserMessage.Content, 160)).Append("\n\n");
+                sb.Append(CoreStrings.MdPreviewQuestionLabel).Append(TruncateText(latestTurn.UserMessage.Content, 160)).Append("\n\n");
             }
 
-            sb.Append("> **[最近一次错误]**\n>\n> ").Append(session.LastError);
+            sb.Append(CoreStrings.MdPreviewLatestErrorHeader).Append(session.LastError);
             return sb.ToString();
         }
 
@@ -158,7 +155,7 @@ public static partial class MarkdownConversationFormatter
         {
             if (latestTurn.UserMessage is not null)
             {
-                sb.Append("**问**：").Append(TruncateText(latestTurn.UserMessage.Content, 200)).Append("\n\n");
+                sb.Append(CoreStrings.MdPreviewShortQLabel).Append(TruncateText(latestTurn.UserMessage.Content, 200)).Append("\n\n");
             }
 
             if (latestTurn.AssistantMessage is not null)
@@ -170,7 +167,7 @@ public static partial class MarkdownConversationFormatter
                 }
                 else if (!string.IsNullOrWhiteSpace(latestTurn.AssistantMessage.ReasoningContent))
                 {
-                    sb.Append("---\n\n*深度思考中…*");
+                    sb.Append(CoreStrings.MdPreviewDeepThinking);
                 }
             }
 
@@ -182,7 +179,7 @@ public static partial class MarkdownConversationFormatter
             return session.LastMessagePreview;
         }
 
-        return "*该会话尚无对话内容，按 `Enter` 立即提问。*";
+        return CoreStrings.MdPreviewEmptySession;
     }
 
     public static string FormatFollowUpContextPreview(ChatSession session, ChatTurn? latestTurn, ChatRuntimeSnapshot? liveSnapshot)
@@ -196,18 +193,18 @@ public static partial class MarkdownConversationFormatter
 
         if (latestTurn?.UserMessage is not null)
         {
-            sb.Append("**上一轮提问**：").Append(TruncateText(latestTurn.UserMessage.Content, 140)).Append("\n\n");
+            sb.Append(CoreStrings.MdFollowUpPrevQuestion).Append(TruncateText(latestTurn.UserMessage.Content, 140)).Append("\n\n");
         }
 
         if (!string.IsNullOrWhiteSpace(reply))
         {
             var trimmed = reply.Trim();
             var excerpt = trimmed.Length <= 700 ? trimmed : "…\n\n" + trimmed[^700..];
-            sb.Append("---\n\n**上一轮回答参考：**\n\n").Append(excerpt);
+            sb.Append(CoreStrings.MdFollowUpPrevAnswerHeader).Append(excerpt);
         }
         else
         {
-            sb.Append("*当前暂无上一轮回复，直接输入问题开始本轮对话。*");
+            sb.Append(CoreStrings.MdFollowUpNoPrevReply);
         }
 
         return sb.ToString();
@@ -222,11 +219,11 @@ public static partial class MarkdownConversationFormatter
         Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null)
     {
         var sb = new StringBuilder(1024);
-        sb.Append("# ").Append(EscapeInline(session.Title)).Append(" — 第 ").Append(turn.TurnIndex).Append(" 轮\n\n");
-        sb.Append("> 时间：").Append(FormatAbsoluteTime(turn.CreatedAtUtc));
+        sb.Append(CoreStrings.MdTurnDetailHeading(EscapeInline(session.Title), turn.TurnIndex));
+        sb.Append(CoreStrings.MdTurnDetailTimePrefix).Append(FormatAbsoluteTime(turn.CreatedAtUtc));
         if (!string.IsNullOrWhiteSpace(turn.AssistantMessage?.Model))
         {
-            sb.Append(" · 模型：`").Append(turn.AssistantMessage.Model).Append('`');
+            sb.Append(CoreStrings.MdTurnDetailModelPrefix).Append(turn.AssistantMessage.Model).Append('`');
         }
 
         sb.Append("\n\n---\n\n");
@@ -238,7 +235,7 @@ public static partial class MarkdownConversationFormatter
                 MarkdownImageOptions.Default,
                 dataUriImageResolver,
                 remoteImageResolver);
-            sb.Append("## 提问\n\n").Append(normalizedUser).Append("\n\n---\n\n");
+            sb.Append(CoreStrings.MdTurnDetailQuestionHeading).Append(normalizedUser).Append("\n\n---\n\n");
         }
 
         if (turn.AssistantMessage is not null)
@@ -272,13 +269,13 @@ public static partial class MarkdownConversationFormatter
     {
         var sb = new StringBuilder(4096);
         sb.Append("# ").Append(session.Title).Append("\n\n");
-        sb.Append("- **服务商**：").Append(AiProviderMetadata.GetDefaultDisplayName(AiProviderMetadata.ParseProviderId(session.ProviderId))).Append('\n');
-        sb.Append("- **模型**：`").Append(session.Model).Append("`\n");
-        sb.Append("- **创建时间**：").Append(FormatAbsoluteTime(session.CreatedAtUtc)).Append('\n');
-        sb.Append("- **导出时间**：").Append(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append('\n');
+        sb.Append(CoreStrings.MdExportProviderPrefix).Append(AiProviderMetadata.GetDefaultDisplayName(AiProviderMetadata.ParseProviderId(session.ProviderId))).Append('\n');
+        sb.Append(CoreStrings.MdExportModelPrefix).Append(session.Model).Append("`\n");
+        sb.Append(CoreStrings.MdExportCreatedPrefix).Append(FormatAbsoluteTime(session.CreatedAtUtc)).Append('\n');
+        sb.Append(CoreStrings.MdExportExportedPrefix).Append(DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)).Append('\n');
         if (!string.IsNullOrWhiteSpace(session.SystemPrompt))
         {
-            sb.Append("- **System Prompt**：").Append(session.SystemPrompt.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal)).Append('\n');
+            sb.Append(CoreStrings.MdExportSystemPromptPrefix).Append(session.SystemPrompt.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal)).Append('\n');
         }
 
         sb.Append("\n---\n\n");
@@ -287,14 +284,13 @@ public static partial class MarkdownConversationFormatter
         {
             if (string.Equals(msg.Role, ChatMessageRole.SystemDivider, StringComparison.Ordinal))
             {
-                sb.Append("\n---\n\n> *[上下文重置分割线]*\n\n---\n\n");
+                sb.Append(CoreStrings.MdExportContextDivider);
                 continue;
             }
 
             if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.Ordinal))
             {
-                sb.Append("## 用户 (#").Append(msg.TurnIndex).Append(") · ")
-                  .Append(FormatAbsoluteTime(msg.CreatedAtUtc)).Append("\n\n")
+                sb.Append(CoreStrings.MdExportUserHeading(msg.TurnIndex, FormatAbsoluteTime(msg.CreatedAtUtc)))
                   .Append(msg.Content.Trim()).Append("\n\n");
             }
             else
@@ -341,15 +337,15 @@ public static partial class MarkdownConversationFormatter
             {
                 MermaidRenderState.Ready when !string.IsNullOrWhiteSpace(entry.ImageFilePath) =>
                     showSourceWhenRendered
-                        ? $"![Mermaid 图表]({new Uri(entry.ImageFilePath, UriKind.Absolute).AbsoluteUri}?--x-cmdpal-fit=fit&--x-cmdpal-maxwidth=680)\n\n" +
-                          $"> *Mermaid 图表已渲染（按 `Ctrl+Shift+K` 可复制源码）*\n\n" +
+                        ? $"![{CoreStrings.MermaidAltText}]({new Uri(entry.ImageFilePath, UriKind.Absolute).AbsoluteUri}?--x-cmdpal-fit=fit&--x-cmdpal-maxwidth=680)\n\n" +
+                          CoreStrings.MermaidRenderedWithSourceHint +
                           match.Value
-                        : $"![Mermaid 图表]({new Uri(entry.ImageFilePath, UriKind.Absolute).AbsoluteUri}?--x-cmdpal-fit=fit&--x-cmdpal-maxwidth=680)\n\n" +
-                          $"> *Mermaid 图表已渲染 · 按 `Ctrl+Shift+K` 复制源码*",
+                        : $"![{CoreStrings.MermaidAltText}]({new Uri(entry.ImageFilePath, UriKind.Absolute).AbsoluteUri}?--x-cmdpal-fit=fit&--x-cmdpal-maxwidth=680)\n\n" +
+                          CoreStrings.MermaidRenderedHint,
                 MermaidRenderState.Rendering =>
-                    $"> *正在渲染 Mermaid 图表…*\n\n{match.Value}",
+                    $"{CoreStrings.MermaidRenderingHint}{match.Value}",
                 MermaidRenderState.Failed =>
-                    $"> *Mermaid 图表渲染暂不可用（已保留源码）*\n\n{match.Value}",
+                    $"{CoreStrings.MermaidRenderUnavailableHint}{match.Value}",
                 _ => match.Value,
             };
         });
@@ -1015,22 +1011,22 @@ public static partial class MarkdownConversationFormatter
         var diff = DateTimeOffset.Now - dt;
         if (diff.TotalSeconds < 60)
         {
-            return "刚刚";
+            return CoreStrings.RelativeTimeJustNow;
         }
 
         if (diff.TotalMinutes < 60)
         {
-            return $"{(int)diff.TotalMinutes} 分钟前";
+            return CoreStrings.RelativeTimeMinutesAgo((int)diff.TotalMinutes);
         }
 
         if (diff.TotalHours < 24 && dt.Date == DateTimeOffset.Now.Date)
         {
-            return $"{(int)diff.TotalHours} 小时前";
+            return CoreStrings.RelativeTimeHoursAgo((int)diff.TotalHours);
         }
 
         if (dt.Date == DateTimeOffset.Now.Date.AddDays(-1))
         {
-            return $"昨天 {dt:HH:mm}";
+            return CoreStrings.RelativeTimeYesterday(dt.ToString("HH:mm", CultureInfo.InvariantCulture));
         }
 
         return dt.Year == DateTimeOffset.Now.Year
@@ -1053,7 +1049,7 @@ public static partial class MarkdownConversationFormatter
     {
         if (string.IsNullOrWhiteSpace(firstUserPrompt))
         {
-            return "新对话";
+            return CoreStrings.DefaultSessionTitle;
         }
 
         var singleLine = firstUserPrompt
@@ -1090,13 +1086,13 @@ public static partial class MarkdownConversationFormatter
         {
             if (string.Equals(msg.Role, ChatMessageRole.SystemDivider, StringComparison.Ordinal))
             {
-                sb.Append("\n---\n\n> *[已从此处开启新上下文 — 上方记录仅保留在本地历史，不再发送给模型]*\n\n---\n\n");
+                sb.Append(CoreStrings.MdContextResetBanner);
                 continue;
             }
 
             if (string.Equals(msg.Role, ChatMessageRole.ContextSummary, StringComparison.Ordinal))
             {
-                sb.Append("> **前情摘要**（已自动压缩历史上下文）\n>\n");
+                sb.Append(CoreStrings.MdContextSummaryHeader);
                 foreach (var line in msg.Content.Trim().Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
                 {
                     sb.Append("> ").Append(line).Append('\n');
@@ -1108,7 +1104,7 @@ public static partial class MarkdownConversationFormatter
 
             if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.Ordinal))
             {
-                sb.Append("### 提问  `#").Append(msg.TurnIndex).Append("`\n\n");
+                sb.Append(CoreStrings.MdUserTurnHeading(msg.TurnIndex));
                 var normalizedUser = MarkdownImageProcessor.NormalizeForCmdPal(
                     msg.Content.Trim(),
                     MarkdownImageOptions.Default,
@@ -1187,14 +1183,13 @@ public static partial class MarkdownConversationFormatter
             if (shouldCollapse)
             {
                 var trimmedReasoning = reasoning.Trim();
-                sb.Append("> *已完成深度思考（").Append(trimmedReasoning.Length)
-                  .Append(" 字）· 按 `Ctrl+Shift+T` 展开查看*\n\n");
+                sb.Append(CoreStrings.MdReasoningCollapsed(trimmedReasoning.Length));
             }
             else
             {
                 sb.Append(isActivelyThinkingOnly
-                    ? "> **深度思考中…**\n>\n"
-                    : "> **思考过程**（按 `Ctrl+Shift+T` 收起）\n>\n");
+                    ? CoreStrings.MdReasoningThinkingActive
+                    : CoreStrings.MdReasoningExpandedHeader);
                 var lines = reasoning.Trim().Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
                 foreach (var line in lines)
                 {
@@ -1227,25 +1222,23 @@ public static partial class MarkdownConversationFormatter
         }
         else if (status == MessageStatus.Streaming)
         {
-            sb.Append(string.IsNullOrWhiteSpace(reasoning) ? "*正在连接模型并等待首字返回…*\n\n" : "*正在推理中…*\n\n");
+            sb.Append(string.IsNullOrWhiteSpace(reasoning) ? CoreStrings.MdWaitingFirstToken : CoreStrings.MdReasoningInProgress);
         }
 
         switch (status)
         {
             case MessageStatus.Streaming when opts.IncludeInlineStreamingStatus:
-                var sec = elapsedMs > 0 ? $" · {elapsedMs / 1000.0:F1}s" : string.Empty;
+                var sec = elapsedMs > 0 ? string.Create(CultureInfo.InvariantCulture, $" · {elapsedMs / 1000.0:F1}s") : string.Empty;
                 var chars = (content?.Length ?? 0) + (reasoning?.Length ?? 0);
-                sb.Append("> *[流式生成中] 已输出 ").Append(chars).Append(" 字").Append(sec)
-                  .Append(" — 按 `Esc` 转入后台，或按 `Enter` / `Ctrl+Shift+S` 停止。*\n\n");
+                sb.Append(CoreStrings.MdInlineStreamingStatus(chars, sec));
                 break;
 
             case MessageStatus.Paused:
-                sb.Append("> *已暂停输出并保留以上片段 · 按 `Enter` 继续生成，或 `Ctrl+R` 重新生成。*\n\n");
+                sb.Append(CoreStrings.MdPausedNotice);
                 break;
 
             case MessageStatus.Error:
-                sb.Append("> **[请求失败]** ").Append(string.IsNullOrWhiteSpace(errorMsg) ? "未知错误" : errorMsg)
-                  .Append("\n>\n> *按 `Ctrl+R` 重试，或前往「模型与 API 配置」检查设置。*\n\n");
+                sb.Append(CoreStrings.MdErrorNotice(errorMsg));
                 break;
         }
 
@@ -1263,18 +1256,11 @@ public static partial class MarkdownConversationFormatter
         return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength] + "…";
     }
 
-    private static string FormatStatusBadge(SessionRunStatus status, ChatRuntimeSnapshot? live) => status switch
-    {
-        SessionRunStatus.Pending => "排队中",
-        SessionRunStatus.Streaming => live is not null
-            ? $"生成中 · {live.TotalGeneratedChars} 字 · {live.ElapsedMs / 1000.0:F1}s"
-            : "生成中",
-        SessionRunStatus.Paused => "已暂停",
-        SessionRunStatus.CompletedUnread => "新回复",
-        SessionRunStatus.Completed => "已完成",
-        SessionRunStatus.Error => "异常",
-        _ => "空闲",
-    };
+    private static string FormatStatusBadge(SessionRunStatus status, ChatRuntimeSnapshot? live) =>
+        CoreStrings.MdStatusBadge(
+            status,
+            status == SessionRunStatus.Streaming && live is not null ? live.TotalGeneratedChars : null,
+            status == SessionRunStatus.Streaming && live is not null ? live.ElapsedMs / 1000.0 : null);
 
     private static MessageStatus MapRunStatusToMessageStatus(SessionRunStatus runStatus) => runStatus switch
     {

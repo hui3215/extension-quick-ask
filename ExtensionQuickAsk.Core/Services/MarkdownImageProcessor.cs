@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -43,8 +44,7 @@ public sealed record ExtractedMarkdownImage(
 /// </summary>
 public static class MarkdownImageProcessor
 {
-    public const string ImageOutputSystemHint =
-        "【图片渲染】支持正文直接渲染图片：展示真实图片直链时直接输出 `![简短描述](图片直链URL)`（支持 http/https、`data:image`、本地路径或 `<img src=\"...\" width=\"像素\" />`），勿用普通链接替代、勿编造地址，勿额外用 ```markdown 包裹。";
+    public static string ImageOutputSystemHint => CoreStrings.ImageOutputSystemHint;
 
     private static readonly string[] ImageIntentSubstrings =
     [
@@ -1405,7 +1405,7 @@ public static class MarkdownImageProcessor
 
         var effectiveAlt = !string.IsNullOrWhiteSpace(alt)
             ? alt
-            : (!string.IsNullOrWhiteSpace(title) ? title : "图片");
+            : (!string.IsNullOrWhiteSpace(title) ? title : CoreStrings.ImageDefaultAlt);
 
         imgTag = new ParsedHtmlImg(src, effectiveAlt, title, widthHint, heightHint);
         endIndex = tagClose + 1;
@@ -1725,7 +1725,7 @@ public static class MarkdownImageProcessor
 
     private static MarkdownImageSourceKind ResolveLocalImageKind(string localPath, string altText)
     {
-        if (string.Equals(altText.Trim(), "Mermaid 图表", StringComparison.Ordinal) ||
+        if (CoreStrings.IsMermaidAlt(altText) ||
             localPath.Contains("MermaidCache", StringComparison.OrdinalIgnoreCase))
         {
             return MarkdownImageSourceKind.MermaidDiagram;
@@ -1989,18 +1989,18 @@ public static class MarkdownImageProcessor
 
     private static string FormatSafeImageFallbackText(string? altText, RemoteImageLoadState state, string? errorMessage)
     {
-        var label = state == RemoteImageLoadState.Loading ? "图片加载中" : "图片已拦截";
+        var label = CoreStrings.ImageBlockedFallbackLabel(state == RemoteImageLoadState.Loading);
         var safeAlt = altText?.Replace("\r", " ", StringComparison.Ordinal)
             .Replace("\n", " ", StringComparison.Ordinal)
             .Replace("[", string.Empty, StringComparison.Ordinal)
             .Replace("]", string.Empty, StringComparison.Ordinal)
             .Trim();
-        if (string.IsNullOrWhiteSpace(safeAlt) || string.Equals(safeAlt, "图片", StringComparison.Ordinal))
+        if (CoreStrings.IsGenericImageAlt(safeAlt))
         {
-            return string.IsNullOrWhiteSpace(errorMessage) ? $"[{label}]" : $"[{label}：{errorMessage}]";
+            return string.IsNullOrWhiteSpace(errorMessage) ? $"[{label}]" : CoreStrings.ImageBlockedFallbackWithAlt(label, errorMessage);
         }
 
-        return $"[{label}：{safeAlt}]";
+        return CoreStrings.ImageBlockedFallbackWithAlt(label, safeAlt!);
     }
 
     private readonly record struct ResolvedImageSource(

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Storage;
 
@@ -20,70 +21,24 @@ public static class TodoAiToolExecutor
     public const string SearchTodosToolName = "search_todos";
     public const string UpdateTodoToolName = "update_todo";
 
-    public static readonly IReadOnlyList<AiToolDefinition> ToolDefinitions =
+    public static IReadOnlyList<AiToolDefinition> ToolDefinitions =>
     [
         new(
             Name: CreateTodoToolName,
-            Description: "创建一条新的本地待办事项（Todo）。当用户希望记录任务、添加待办、设置日程提醒时调用。",
-            ParametersJsonSchema: """
-                {
-                  "type": "object",
-                  "properties": {
-                    "title": { "type": "string", "description": "待办标题，简洁清晰（必填）" },
-                    "notes": { "type": "string", "description": "可选补充备注或 Markdown 步骤" },
-                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"], "description": "优先级，默认 medium" },
-                    "category": { "type": "string", "description": "可选分类标签（不含 #，例如 工作、学习、生活）" },
-                    "due": { "type": "string", "description": "可选截止日期时间，支持 yyyy-MM-dd、yyyy-MM-dd HH:mm、今天、明天 14:00 等" },
-                    "remind_at": { "type": "string", "description": "可选本地桌面提醒时间（yyyy-MM-dd HH:mm）；若 due 已带具体时刻且此处留空，会自动开启提醒" }
-                  },
-                  "required": ["title"]
-                }
-                """),
+            Description: CoreStrings.TodoCreateToolDescription,
+            ParametersJsonSchema: CoreStrings.TodoCreateToolSchema),
         new(
             Name: CompleteTodoToolName,
-            Description: "将指定待办标记为已完成（或恢复为未完成）。可通过 todo_id 精确指定，或通过 query 按标题关键词匹配。",
-            ParametersJsonSchema: """
-                {
-                  "type": "object",
-                  "properties": {
-                    "todo_id": { "type": "string", "description": "待办事项 ID（优先使用，可先调用 search_todos 获取）" },
-                    "query": { "type": "string", "description": "当未知 todo_id 时，用于匹配待办标题的关键词" },
-                    "completed": { "type": "boolean", "description": "true 标记已完成（默认），false 恢复为未完成" }
-                  }
-                }
-                """),
+            Description: CoreStrings.TodoCompleteToolDescription,
+            ParametersJsonSchema: CoreStrings.TodoCompleteToolSchema),
         new(
             Name: SearchTodosToolName,
-            Description: "检索和列出本地待办事项（Todo）及统计汇总。支持按关键词与状态/优先级/今日逾期筛选。",
-            ParametersJsonSchema: """
-                {
-                  "type": "object",
-                  "properties": {
-                    "query": { "type": "string", "description": "可选搜索关键词（匹配标题、备注与分类）" },
-                    "filter": { "type": "string", "enum": ["open", "today_overdue", "high", "in_progress", "completed", "all"], "description": "筛选视图，默认 open（所有未完成）" },
-                    "limit": { "type": "integer", "description": "最多返回条数（1~50，默认 20）" }
-                  }
-                }
-                """),
+            Description: CoreStrings.TodoSearchToolDescription,
+            ParametersJsonSchema: CoreStrings.TodoSearchToolSchema),
         new(
             Name: UpdateTodoToolName,
-            Description: "修改已有待办事项的标题、备注、优先级、状态、分类、截止时间或提醒时间。",
-            ParametersJsonSchema: """
-                {
-                  "type": "object",
-                  "properties": {
-                    "todo_id": { "type": "string", "description": "待办事项 ID（优先使用）" },
-                    "query": { "type": "string", "description": "未知 ID 时用于匹配待办标题的关键词" },
-                    "title": { "type": "string", "description": "新标题" },
-                    "notes": { "type": "string", "description": "新备注" },
-                    "priority": { "type": "string", "enum": ["low", "medium", "high", "urgent"], "description": "新优先级" },
-                    "status": { "type": "string", "enum": ["pending", "in_progress", "completed"], "description": "新状态" },
-                    "category": { "type": "string", "description": "新分类标签（不含 #）" },
-                    "due": { "type": "string", "description": "新截止时间（yyyy-MM-dd 或 yyyy-MM-dd HH:mm，传空字符串清除）" },
-                    "remind_at": { "type": "string", "description": "新提醒时间（yyyy-MM-dd HH:mm，传空字符串清除）" }
-                  }
-                }
-                """),
+            Description: CoreStrings.TodoUpdateToolDescription,
+            ParametersJsonSchema: CoreStrings.TodoUpdateToolSchema),
     ];
 
     public static string BuildToolSystemHint(
@@ -91,22 +46,10 @@ public static class TodoAiToolExecutor
         IReadOnlyCollection<string>? enabledToolNames = null)
     {
         var now = nowLocal ?? DateTimeOffset.Now;
-        var weekday = now.DayOfWeek switch
-        {
-            DayOfWeek.Monday => "周一",
-            DayOfWeek.Tuesday => "周二",
-            DayOfWeek.Wednesday => "周三",
-            DayOfWeek.Thursday => "周四",
-            DayOfWeek.Friday => "周五",
-            DayOfWeek.Saturday => "周六",
-            _ => "周日",
-        };
         var names = enabledToolNames is { Count: > 0 }
             ? string.Join(" / ", enabledToolNames)
             : $"{CreateTodoToolName} / {SearchTodosToolName} / {CompleteTodoToolName} / {UpdateTodoToolName}";
-        return string.Create(
-            CultureInfo.InvariantCulture,
-            $"【内置 Todo 待办工具（当前本地时间：{now:yyyy-MM-dd HH:mm} {weekday}）】\n当用户请求对应的待办操作时，请直接调用当前可用的 Todo 工具（{names}）执行真实操作，并基于工具返回的准确结果简洁回复用户；普通问答无需调用工具。");
+        return CoreStrings.TodoToolSystemHint(now, names);
     }
 
     public static TodoToolExecutionResult Execute(
@@ -143,8 +86,8 @@ public static class TodoAiToolExecutor
             _ => new TodoToolExecutionResult(
                 call.CallId,
                 call.Name ?? string.Empty,
-                BuildErrorJson($"未知工具：{call.Name}"),
-                $"> **Todo 工具** · 忽略未知工具 `{call.Name}`",
+                BuildErrorJson(CoreStrings.TodoToolUnknownJson(call.Name)),
+                CoreStrings.TodoToolUnknownNote(call.Name),
                 MutatedTodos: false),
         };
     }
@@ -163,8 +106,8 @@ public static class TodoAiToolExecutor
             return new TodoToolExecutionResult(
                 callId,
                 CreateTodoToolName,
-                BuildErrorJson("缺少必填参数 title（待办标题不能为空）。"),
-                "> **Todo 工具** · 创建失败：缺少待办标题",
+                BuildErrorJson(CoreStrings.TodoToolMissingTitleJson),
+                CoreStrings.TodoToolMissingTitleNote,
                 MutatedTodos: false);
         }
 
@@ -237,10 +180,10 @@ public static class TodoAiToolExecutor
         if (todo.DueAtUtc.HasValue)
         {
             var badge = TodoQuickInputParser.FormatDueBadge(todo.DueAtUtc, nowLocal);
-            metaParts.Add(todo.RemindAtUtc.HasValue ? $"{badge} · 已设提醒" : badge);
+            metaParts.Add(todo.RemindAtUtc.HasValue ? CoreStrings.TodoToolReminderSetBadge(badge) : badge);
         }
 
-        var display = $"> **Todo 工具** · 已创建待办：**{todo.Title}**（{string.Join(" · ", metaParts)}）";
+        var display = CoreStrings.TodoToolCreatedNote(todo.Title, string.Join(" · ", metaParts));
         return new TodoToolExecutionResult(callId, CreateTodoToolName, result.ToJsonString(), display, MutatedTodos: true);
     }
 
@@ -262,7 +205,7 @@ public static class TodoAiToolExecutor
                 callId,
                 CompleteTodoToolName,
                 resolution.ErrorResult,
-                $"> **Todo 工具** · {resolution.DisplayHint}",
+                $"> **{CoreStrings.TodoToolTag}** · {resolution.DisplayHint}",
                 MutatedTodos: false);
         }
 
@@ -277,12 +220,11 @@ public static class TodoAiToolExecutor
             ["todo"] = SerializeTodoNode(updated, nowLocal),
         };
 
-        var verb = completed ? "已完成待办" : "已恢复待办为未完成";
         return new TodoToolExecutionResult(
             callId,
             CompleteTodoToolName,
             result.ToJsonString(),
-            $"> **Todo 工具** · {verb}：**{updated.Title}**",
+            CoreStrings.TodoToolCompletedNote(completed, updated.Title),
             MutatedTodos: true);
     }
 
@@ -326,18 +268,8 @@ public static class TodoAiToolExecutor
             ["items"] = itemsArr,
         };
 
-        var scopeDesc = !string.IsNullOrWhiteSpace(query)
-            ? $"关键词「{query}」"
-            : filter switch
-            {
-                "today_overdue" => "今日与逾期",
-                "high" => "高优先级",
-                "in_progress" => "进行中",
-                "completed" => "已完成",
-                "all" => "全部",
-                _ => "未完成",
-            };
-        var display = $"> **Todo 工具** · 已检索待办（{scopeDesc}）：命中 {items.Count} 条（全局未完成 {summary.OpenCount} · 今日到期 {summary.DueTodayCount} · 逾期 {summary.OverdueCount}）";
+        var scopeDesc = CoreStrings.TodoToolSearchScope(query, filter);
+        var display = CoreStrings.TodoToolSearchedNote(scopeDesc, items.Count, summary.OpenCount, summary.DueTodayCount, summary.OverdueCount);
         return new TodoToolExecutionResult(callId, SearchTodosToolName, result.ToJsonString(), display, MutatedTodos: false);
     }
 
@@ -355,7 +287,7 @@ public static class TodoAiToolExecutor
                 callId,
                 UpdateTodoToolName,
                 resolution.ErrorResult,
-                $"> **Todo 工具** · {resolution.DisplayHint}",
+                $"> **{CoreStrings.TodoToolTag}** · {resolution.DisplayHint}",
                 MutatedTodos: false);
         }
 
@@ -435,7 +367,7 @@ public static class TodoAiToolExecutor
             callId,
             UpdateTodoToolName,
             result.ToJsonString(),
-            $"> **Todo 工具** · 已更新待办：**{saved.Title}**（{TodoMetadata.GetStatusDisplayName(saved.Status)} · {TodoMetadata.GetPriorityDisplayName(saved.Priority)}）",
+            CoreStrings.TodoToolUpdatedNote(saved.Title, TodoMetadata.GetStatusDisplayName(saved.Status), TodoMetadata.GetPriorityDisplayName(saved.Priority)),
             MutatedTodos: true);
     }
 
@@ -455,18 +387,18 @@ public static class TodoAiToolExecutor
                 return (exact, null, string.Empty);
             }
 
-            return (null, BuildErrorJson($"未找到 ID 为 {todoId} 的待办事项。"), $"未找到待办 `{todoId}`");
+            return (null, BuildErrorJson(CoreStrings.TodoToolNotFoundByIdJson(todoId)), CoreStrings.TodoToolNotFoundByIdHint(todoId));
         }
 
         if (!allowFuzzyQueryMatch)
         {
-            return (null, BuildErrorJson("当前工具已开启严格匹配模式：请先调用 search_todos 获取准确 todo_id 后再执行此操作。"), "严格模式要求提供精确 todo_id");
+            return (null, BuildErrorJson(CoreStrings.TodoToolStrictModeJson), CoreStrings.TodoToolStrictModeHint);
         }
 
         var query = GetStringArg(args, "query")?.Trim();
         if (string.IsNullOrWhiteSpace(query))
         {
-            return (null, BuildErrorJson("请提供 todo_id 或用于匹配待办标题的 query 参数。"), "缺少待办标识参数");
+            return (null, BuildErrorJson(CoreStrings.TodoToolMissingLocatorJson), CoreStrings.TodoToolMissingLocatorHint);
         }
 
         var matches = repository.QueryTodos(query, defaultFilter, limit: 10);
@@ -477,7 +409,7 @@ public static class TodoAiToolExecutor
 
         if (matches.Count == 0)
         {
-            return (null, BuildErrorJson($"未找到包含「{query}」的待办事项。"), $"未找到匹配「{query}」的待办");
+            return (null, BuildErrorJson(CoreStrings.TodoToolNotFoundByQueryJson(query)), CoreStrings.TodoToolNotFoundByQueryHint(query));
         }
 
         if (matches.Count == 1)
@@ -501,10 +433,10 @@ public static class TodoAiToolExecutor
         {
             ["ok"] = false,
             ["ambiguous"] = true,
-            ["message"] = $"匹配到 {matches.Count} 条包含「{query}」的待办，请向用户确认或使用具体 todo_id 重新调用。",
+            ["message"] = CoreStrings.TodoToolAmbiguousJson(matches.Count, query),
             ["candidates"] = candidatesArr,
         };
-        return (null, ambiguousObj.ToJsonString(), $"「{query}」命中 {matches.Count} 条候选待办，等待进一步确认");
+        return (null, ambiguousObj.ToJsonString(), CoreStrings.TodoToolAmbiguousHint(query, matches.Count));
     }
 
     private static JsonObject SerializeTodoNode(TodoItem todo, DateTimeOffset nowLocal)

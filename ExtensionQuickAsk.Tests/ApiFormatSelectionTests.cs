@@ -666,6 +666,7 @@ public sealed class ApiFormatSelectionTests
     [Fact]
     public async Task TestConnectionAsync_InternalTimeoutReportsTimeoutWithProxyDiagnostics_NotCanceled()
     {
+        using var _ = AppLocalization.BeginScope(AppLanguage.ZhCn);
         using var hangingClient = new HttpClient(new DelayHandler(TimeSpan.FromSeconds(5)));
         var provider = new GeminiProvider(_ => hangingClient)
         {

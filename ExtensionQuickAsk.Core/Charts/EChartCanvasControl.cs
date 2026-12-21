@@ -1,4 +1,5 @@
 using System.Globalization;
+using ExtensionQuickAsk.Core.Localization;
 
 namespace ExtensionQuickAsk.Core.Charts;
 
@@ -754,7 +755,7 @@ public sealed class EChartCanvasControl
         if (series.Rows.Count == 0)
         {
             canvas.DrawText(
-                emptyStateText ?? "暂无数据",
+                emptyStateText ?? CoreStrings.ChartNoDataFallback,
                 startX + (innerW / 2f),
                 startY + 40f,
                 ChartFont.Regular(13f),
@@ -851,7 +852,7 @@ public sealed class EChartCanvasControl
         if (series.Slices.Count == 0 || total <= 0)
         {
             canvas.DrawText(
-                emptyStateText ?? "暂无分布数据",
+                emptyStateText ?? CoreStrings.ChartEmptyNoDistribution,
                 startX + (innerW / 2f),
                 startY + (availableH / 2f),
                 ChartFont.Regular(13f),
@@ -955,7 +956,7 @@ public sealed class EChartCanvasControl
         }
         else if (grid.ShowTopScaleHint && formatYValue is not null)
         {
-            var scaleText = $"峰值刻度 {formatYValue(yCeiling)}";
+            var scaleText = CoreStrings.ChartPeakScaleLabel(formatYValue(yCeiling));
             canvas.DrawText(
                 scaleText,
                 plotRight,

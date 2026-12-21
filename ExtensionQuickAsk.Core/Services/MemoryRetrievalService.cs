@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Serialization;
 using ExtensionQuickAsk.Core.Storage;
@@ -18,8 +19,7 @@ public sealed record MemoryRetrievalResult(
 
 public static partial class MemoryRetrievalService
 {
-    private const string BlockHeader =
-        "【用户长期记忆（仅在相关时自然参考，勿生硬复述；用户当前明确指令优先级高于历史记忆）】";
+    private static string BlockHeader => CoreStrings.MemoryInjectionBlockHeader;
 
     private static readonly HashSet<string> StopWords = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -66,7 +66,8 @@ public static partial class MemoryRetrievalService
         var selected = new List<UserMemory>(maxItems);
         var seenIds = new HashSet<string>(StringComparer.Ordinal);
         var lines = new List<string>(maxItems);
-        var usedChars = BlockHeader.Length;
+        var header = BlockHeader;
+        var usedChars = header.Length;
 
         // Layer 1: Always-inject pinned enabled memories (ordered by UpdatedAtUtc DESC)
         var pinned = repository.GetPinnedEnabledMemories();
@@ -113,7 +114,7 @@ public static partial class MemoryRetrievalService
             return MemoryRetrievalResult.Empty;
         }
 
-        var block = BlockHeader + "\n" + string.Join("\n", lines);
+        var block = header + "\n" + string.Join("\n", lines);
         return new MemoryRetrievalResult(selected, block, block.Length);
     }
 
@@ -370,9 +371,10 @@ public static partial class MemoryRetrievalService
         var categoryLabel = MemoryCategories.GetShortLabel(memory.Category);
         var cleanTitle = memory.Title.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
         var cleanContent = memory.Content.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
+        var sep = AppLocalization.IsZh ? "：" : ": ";
         var line = string.Equals(cleanTitle, cleanContent, StringComparison.OrdinalIgnoreCase)
             ? $"- [{categoryLabel}] {cleanContent}"
-            : $"- [{categoryLabel}] {cleanTitle}：{cleanContent}";
+            : $"- [{categoryLabel}] {cleanTitle}{sep}{cleanContent}";
 
         var additionalChars = line.Length + 1;
         if (usedChars + additionalChars > maxChars)

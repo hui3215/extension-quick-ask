@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -31,8 +32,8 @@ internal sealed partial class EditModelFormPage : ContentPage
 
         var isNew = _modelId is null;
         Id = isNew ? $"quickask.model.add.{providerId}" : $"quickask.model.edit.{providerId}.{_modelId}";
-        Name = isNew ? "手动添加模型" : $"配置模型 {_modelId}";
-        Title = isNew ? "添加自定义模型" : $"模型配置 · {_modelId}";
+        Name = isNew ? UiStrings.ModelsAddManualTitle : UiStrings.EditModelConfigName(_modelId!);
+        Title = isNew ? UiStrings.EditModelAddTitle : UiStrings.EditModelEditTitle(_modelId!);
         Icon = isNew ? IconCatalog.NewSession : IconCatalog.Edit;
 
         _headerBanner = new MarkdownContent(BuildHeaderMarkdown());
@@ -44,7 +45,7 @@ internal sealed partial class EditModelFormPage : ContentPage
     private void OnModelUpdated(string savedModelId)
     {
         _modelId = savedModelId;
-        Title = $"模型配置 · {savedModelId}";
+        Title = UiStrings.EditModelEditTitle(savedModelId);
         _headerBanner.Body = BuildHeaderMarkdown();
         _form = new EditModelForm(_services, _providerId, _modelId, OnModelUpdated);
         _onSaved?.Invoke();
@@ -57,19 +58,19 @@ internal sealed partial class EditModelFormPage : ContentPage
         var catalogVer = _services.ModelCatalog.CurrentCatalog.CatalogVersion;
         if (_modelId is null)
         {
-            return $"### 添加自定义模型 · {cfg.DisplayName}\n\n留空或选择「自动」的字段将跟随智能默认（模型目录 v{catalogVer} 与推断规则）。";
+            return UiStrings.EditModelNewHeader(cfg.DisplayName, catalogVer);
         }
 
         var resolved = _services.ModelCatalog.ResolveModel(cfg, _modelId, _services.SettingsManager.GetSnapshot());
         var origin = resolved.IsBuiltInCatalogModel
-            ? "内置目录模型（ID 只读）"
-            : (resolved.IsFromRemoteApi ? "远程接口拉取" : "用户手动添加");
-        var overrideSummary = resolved.HasAnyUserOverride ? "已配置用户覆盖项" : "全部参数跟随智能默认";
+            ? UiStrings.EditModelOriginBuiltInReadOnly
+            : (resolved.IsFromRemoteApi ? UiStrings.ModelsOriginRemote : UiStrings.ModelsOriginManual);
+        var overrideSummary = resolved.HasAnyUserOverride ? UiStrings.EditModelHasOverrides : UiStrings.EditModelAllSmartDefaults;
         var deprecatedLine = resolved.IsDeprecated
-            ? $"\n\n> **已弃用提醒**：{(string.IsNullOrWhiteSpace(resolved.DeprecatedNote) ? "该模型已被厂商标记为弃用。" : resolved.DeprecatedNote)}"
+            ? UiStrings.EditModelDeprecatedBanner(resolved.DeprecatedNote)
             : string.Empty;
 
-        return $"### {resolved.DisplayName.Value}\n\n- **服务商**：{cfg.DisplayName} · **来源**：{origin}\n- **当前模式**：{overrideSummary} · 目录版本：`v{catalogVer}`{deprecatedLine}";
+        return UiStrings.EditModelExistingHeader(resolved.DisplayName.Value, cfg.DisplayName, origin, overrideSummary, catalogVer, deprecatedLine);
     }
 
     private sealed partial class EditModelForm : FormContent
@@ -103,7 +104,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 bodyItems.Add($$"""
                     {
                         "type": "TextBlock",
-                        "text": "模型 ID：{{AdaptiveCardHelpers.EscapeJsonString(resolved!.Id)}}（内置目录模型，不可修改）",
+                        "text": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelReadOnlyIdText(resolved!.Id))}}",
                         "weight": "Bolder",
                         "wrap": true
                     }
@@ -115,24 +116,24 @@ internal sealed partial class EditModelFormPage : ContentPage
                     {
                         "type": "Input.Text",
                         "id": "modelId",
-                        "label": "模型 ID",
-                        "placeholder": "例如：gpt-6.2-sol / claude-sonnet-5-5 / qwen2.5-coder:7b",
+                        "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelIdLabel)}}",
+                        "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelIdPlaceholder)}}",
                         "value": "{{AdaptiveCardHelpers.EscapeJsonString(originalModelId ?? string.Empty)}}",
                         "isRequired": true,
-                        "errorMessage": "模型 ID 不能为空"
+                        "errorMessage": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelIdRequired)}}"
                     }
                     """);
             }
 
             // 2. Display Name
             var displayNamePlaceholder = resolved is not null
-                ? $"自动 · {resolved.SmartDefaultDisplayName.Value}（{ModelCatalogDisplayHelpers.GetSourceLabel(resolved.SmartDefaultDisplayName.Source)}）"
-                : "自动 · 跟随模型 ID 或目录名称";
+                ? UiStrings.EditModelAutoWithSource(resolved.SmartDefaultDisplayName.Value, ModelCatalogDisplayHelpers.GetSourceLabel(resolved.SmartDefaultDisplayName.Source))
+                : UiStrings.EditModelDisplayNamePlaceholderDefault;
             bodyItems.Add($$"""
                 {
                     "type": "Input.Text",
                     "id": "displayName",
-                    "label": "显示名称（留空跟随智能默认）",
+                    "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelDisplayNameLabel)}}",
                     "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(displayNamePlaceholder)}}",
                     "value": "{{AdaptiveCardHelpers.EscapeJsonString(userOverride?.DisplayName ?? string.Empty)}}"
                 }
@@ -140,8 +141,8 @@ internal sealed partial class EditModelFormPage : ContentPage
 
             // 3. Context Window
             var ctxPlaceholder = resolved is not null
-                ? $"自动 · {AiModelInfo.FormatTokensBadge(resolved.SmartDefaultContextWindowTokens.Value)}（{ModelCatalogDisplayHelpers.GetSourceLabel(resolved.SmartDefaultContextWindowTokens.Source)}）"
-                : "自动 · 支持 128K / 200K / 1M 写法";
+                ? UiStrings.EditModelAutoWithSource(AiModelInfo.FormatTokensBadge(resolved.SmartDefaultContextWindowTokens.Value), ModelCatalogDisplayHelpers.GetSourceLabel(resolved.SmartDefaultContextWindowTokens.Source))
+                : UiStrings.EditModelCtxPlaceholderDefault;
             var ctxValue = userOverride?.ContextWindowTokens is > 0
                 ? AiModelInfo.FormatTokensBadge(userOverride.ContextWindowTokens.Value)
                 : string.Empty;
@@ -149,7 +150,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 {
                     "type": "Input.Text",
                     "id": "contextWindow",
-                    "label": "上下文窗口（支持 128K / 1M，留空跟随智能默认）",
+                    "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelCtxLabel)}}",
                     "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(ctxPlaceholder)}}",
                     "value": "{{AdaptiveCardHelpers.EscapeJsonString(ctxValue)}}"
                 }
@@ -157,8 +158,8 @@ internal sealed partial class EditModelFormPage : ContentPage
 
             // 4. Max Output Tokens
             var maxOutPlaceholder = resolved is not null
-                ? $"自动 · {AiModelInfo.FormatTokensBadge(resolved.SmartDefaultMaxOutputTokens.Value)}（{ModelCatalogDisplayHelpers.GetSourceLabel(resolved.SmartDefaultMaxOutputTokens.Source)}）"
-                : "自动 · 按目录或上下文比例智能估算";
+                ? UiStrings.EditModelAutoWithSource(AiModelInfo.FormatTokensBadge(resolved.SmartDefaultMaxOutputTokens.Value), ModelCatalogDisplayHelpers.GetSourceLabel(resolved.SmartDefaultMaxOutputTokens.Source))
+                : UiStrings.EditModelMaxOutPlaceholderDefault;
             var maxOutValue = userOverride?.MaxOutputTokens is > 0
                 ? AiModelInfo.FormatTokensBadge(userOverride.MaxOutputTokens.Value)
                 : string.Empty;
@@ -166,7 +167,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 {
                     "type": "Input.Text",
                     "id": "maxOutputTokens",
-                    "label": "最大输出 Token（支持 8K / 64K / 128K，留空跟随智能默认）",
+                    "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelMaxOutLabel)}}",
                     "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(maxOutPlaceholder)}}",
                     "value": "{{AdaptiveCardHelpers.EscapeJsonString(maxOutValue)}}"
                 }
@@ -179,7 +180,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 var smartLevelSrc = ModelCatalogDisplayHelpers.GetSourceLabel(resolved.SmartDefaultReasoningEffort.Source);
                 var choices = new List<string>
                 {
-                    $$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString($"自动（智能默认：{smartLevelLabel} · {smartLevelSrc}）")}}", "value": "auto" }""",
+                    $$"""{ "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelReasoningAutoChoice(smartLevelLabel, smartLevelSrc))}}", "value": "auto" }""",
                 };
 
                 var levels = resolved.SupportedReasoningLevels.Count > 0
@@ -196,7 +197,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                     {
                         "type": "Input.ChoiceSet",
                         "id": "reasoningEffort",
-                        "label": "推理等级（{{AdaptiveCardHelpers.EscapeJsonString(ModelCatalogDisplayHelpers.GetStrategyLabel(resolved.ReasoningStrategy))}}）",
+                        "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelReasoningLabel(ModelCatalogDisplayHelpers.GetStrategyLabel(resolved.ReasoningStrategy)))}}",
                         "style": "compact",
                         "value": "{{AdaptiveCardHelpers.EscapeJsonString(selectedEffort)}}",
                         "choices": [{{string.Join(",", choices)}}]
@@ -207,7 +208,7 @@ internal sealed partial class EditModelFormPage : ContentPage
             // 6. Temperature (hidden for reasoning models that do not support temperature)
             if (resolved is null || resolved.SupportsTemperature.Value)
             {
-                var tempPlaceholder = $"自动 · {global.Temperature.ToString("0.##", CultureInfo.InvariantCulture)}（全局默认）";
+                var tempPlaceholder = UiStrings.EditModelTempPlaceholder(global.Temperature);
                 var tempValue = userOverride?.Temperature.HasValue == true
                     ? userOverride.Temperature.Value.ToString("0.##", CultureInfo.InvariantCulture)
                     : string.Empty;
@@ -215,7 +216,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                     {
                         "type": "Input.Text",
                         "id": "temperature",
-                        "label": "采样温度（可选，0.0 ~ 2.0，留空跟随全局默认）",
+                        "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelTempLabel)}}",
                         "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(tempPlaceholder)}}",
                         "value": "{{AdaptiveCardHelpers.EscapeJsonString(tempValue)}}"
                     }
@@ -223,10 +224,10 @@ internal sealed partial class EditModelFormPage : ContentPage
             }
             else
             {
-                bodyItems.Add("""
+                bodyItems.Add($$"""
                     {
                         "type": "TextBlock",
-                        "text": "采样温度：该模型不支持自定义温度参数，发送请求时自动省略。",
+                        "text": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelTempUnsupportedNote)}}",
                         "isSubtle": true,
                         "size": "Small",
                         "wrap": true
@@ -237,19 +238,19 @@ internal sealed partial class EditModelFormPage : ContentPage
             // 7. Capability Switches (3-state ChoiceSet so unedited fields remain null / smart default)
             bodyItems.Add(BuildTriStateCapabilityChoice(
                 id: "supportsVision",
-                label: "视觉能力（图片与多模态理解）",
+                label: UiStrings.EditModelCapVisionLabel,
                 currentOverride: userOverride?.SupportsVision,
                 smartDefault: resolved?.SmartDefaultSupportsVision));
 
             bodyItems.Add(BuildTriStateCapabilityChoice(
                 id: "supportsReasoning",
-                label: "深度推理能力（思考过程与推理参数）",
+                label: UiStrings.EditModelCapReasoningLabel,
                 currentOverride: userOverride?.SupportsReasoning,
                 smartDefault: resolved?.SmartDefaultSupportsReasoning));
 
             bodyItems.Add(BuildTriStateCapabilityChoice(
                 id: "supportsToolCalling",
-                label: "工具调用能力（Function Calling）",
+                label: UiStrings.EditModelCapToolsLabel,
                 currentOverride: userOverride?.SupportsToolCalling,
                 smartDefault: resolved?.SmartDefaultSupportsToolCalling));
 
@@ -263,7 +264,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 {
                     "type": "Input.Text",
                     "id": "inputPrice",
-                    "label": "输入参考单价（USD / 1M Tokens，留空跟随智能默认）",
+                    "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelInputPriceLabel)}}",
                     "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(inPricePlaceholder)}}",
                     "value": "{{AdaptiveCardHelpers.EscapeJsonString(userOverride?.InputPricePerMillionUsd?.ToString("0.####", CultureInfo.InvariantCulture) ?? string.Empty)}}"
                 }
@@ -273,7 +274,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 {
                     "type": "Input.Text",
                     "id": "outputPrice",
-                    "label": "输出参考单价（USD / 1M Tokens，留空跟随智能默认）",
+                    "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelOutputPriceLabel)}}",
                     "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(outPricePlaceholder)}}",
                     "value": "{{AdaptiveCardHelpers.EscapeJsonString(userOverride?.OutputPricePerMillionUsd?.ToString("0.####", CultureInfo.InvariantCulture) ?? string.Empty)}}"
                 }
@@ -283,7 +284,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 {
                     "type": "Input.Text",
                     "id": "cachedPrice",
-                    "label": "缓存读取参考单价（USD / 1M Tokens，留空跟随智能默认）",
+                    "label": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelCachedPriceLabel)}}",
                     "placeholder": "{{AdaptiveCardHelpers.EscapeJsonString(cachePricePlaceholder)}}",
                     "value": "{{AdaptiveCardHelpers.EscapeJsonString(userOverride?.CachedInputPricePerMillionUsd?.ToString("0.####", CultureInfo.InvariantCulture) ?? string.Empty)}}"
                 }
@@ -291,10 +292,10 @@ internal sealed partial class EditModelFormPage : ContentPage
 
             var actions = new List<string>
             {
-                """
+                $$"""
                 {
                     "type": "Action.Submit",
-                    "title": "保存",
+                    "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelSaveButton)}}",
                     "style": "positive",
                     "data": { "action": "save" }
                 }
@@ -303,10 +304,10 @@ internal sealed partial class EditModelFormPage : ContentPage
 
             if (!isNew)
             {
-                actions.Add("""
+                actions.Add($$"""
                     {
                         "type": "Action.Submit",
-                        "title": "恢复为智能默认",
+                        "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelResetButton)}}",
                         "data": { "action": "reset" }
                     }
                     """);
@@ -353,7 +354,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 _onModelUpdated(_originalModelId);
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = $"已将 {_originalModelId} 恢复为智能默认",
+                    Message = UiStrings.EditModelResetToast(_originalModelId),
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -369,7 +370,7 @@ internal sealed partial class EditModelFormPage : ContentPage
             {
                 return CommandResult.ShowToast(new ToastArgs
                 {
-                    Message = "模型 ID 不能为空",
+                    Message = UiStrings.EditModelIdRequired,
                     Result = CommandResult.KeepOpen(),
                 });
             }
@@ -383,7 +384,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 {
                     return CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = "上下文窗口格式无效，请输入如 128K、200K、1M 或正整数",
+                        Message = UiStrings.EditModelInvalidCtxToast,
                         Result = CommandResult.KeepOpen(),
                     });
                 }
@@ -398,7 +399,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 {
                     return CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = "最大输出 Token 格式无效，请输入如 8K、64K 或正整数",
+                        Message = UiStrings.EditModelInvalidMaxOutToast,
                         Result = CommandResult.KeepOpen(),
                     });
                 }
@@ -413,7 +414,7 @@ internal sealed partial class EditModelFormPage : ContentPage
                 {
                     return CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = "采样温度须在 0.0 至 2.0 之间",
+                        Message = UiStrings.EditModelInvalidTempToast,
                         Result = CommandResult.KeepOpen(),
                     });
                 }
@@ -491,7 +492,7 @@ internal sealed partial class EditModelFormPage : ContentPage
 
             return CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"已保存模型 {resolvedAfter.DisplayName.Value}（{resolvedAfter.ContextBadge}）",
+                Message = UiStrings.EditModelSavedToast(resolvedAfter.DisplayName.Value, resolvedAfter.ContextBadge),
                 Result = CommandResult.KeepOpen(),
             });
         }
@@ -503,8 +504,8 @@ internal sealed partial class EditModelFormPage : ContentPage
             ResolvedValue<bool>? smartDefault)
         {
             var autoTitle = smartDefault.HasValue
-                ? $"自动（智能默认：{(smartDefault.Value.Value ? "支持" : "不支持")} · {ModelCatalogDisplayHelpers.GetSourceLabel(smartDefault.Value.Source)}）"
-                : "自动（跟随目录或推断规则）";
+                ? UiStrings.EditModelCapAutoKnown(smartDefault.Value.Value, ModelCatalogDisplayHelpers.GetSourceLabel(smartDefault.Value.Source))
+                : UiStrings.EditModelCapAutoFallback;
 
             var value = currentOverride switch
             {
@@ -522,8 +523,8 @@ internal sealed partial class EditModelFormPage : ContentPage
                     "value": "{{value}}",
                     "choices": [
                         { "title": "{{AdaptiveCardHelpers.EscapeJsonString(autoTitle)}}", "value": "auto" },
-                        { "title": "开启（用户覆盖）", "value": "true" },
-                        { "title": "关闭（用户覆盖）", "value": "false" }
+                        { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelCapOverrideOn)}}", "value": "true" },
+                        { "title": "{{AdaptiveCardHelpers.EscapeJsonString(UiStrings.EditModelCapOverrideOff)}}", "value": "false" }
                     ]
                 }
                 """;
@@ -539,11 +540,11 @@ internal sealed partial class EditModelFormPage : ContentPage
                 var val = selector(pricing);
                 if (val.HasValue)
                 {
-                    return $"自动 · ${val.Value.ToString("0.####", CultureInfo.InvariantCulture)}（{ModelCatalogDisplayHelpers.GetSourceLabel(smartPrice.Value.Source)}）";
+                    return UiStrings.EditModelPricePlaceholderAuto(val.Value.ToString("0.####", CultureInfo.InvariantCulture), ModelCatalogDisplayHelpers.GetSourceLabel(smartPrice.Value.Source));
                 }
             }
 
-            return $"自动 · 暂无目录单价，例如 {example}";
+            return UiStrings.EditModelPricePlaceholderNone(example);
         }
 
         private static bool? ParseTriStateBool(string? raw)

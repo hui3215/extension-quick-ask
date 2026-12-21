@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -14,7 +15,7 @@ internal sealed partial class ToolsListPage : DynamicListPage
 {
     private readonly AppServices _services;
     private readonly Action? _onChanged;
-    private readonly ToolsListFilters _filters;
+    private ToolsListFilters _filters;
 
     public ToolsListPage(AppServices services, Action? onChanged = null)
     {
@@ -22,16 +23,28 @@ internal sealed partial class ToolsListPage : DynamicListPage
         _onChanged = onChanged;
 
         Id = "quickask.page.tools";
-        Name = "AI 工具管理（Tools）";
-        Title = "AI 工具管理 · Tools";
+        Name = UiStrings.TopToolsTitle;
+        Title = UiStrings.ToolsPageTitle;
         Icon = IconCatalog.Tools;
         AccentColor = IconCatalog.WebSearchAccent;
-        PlaceholderText = "搜索工具名称 / 分组 / 只读 / 已停用 · Enter 配置 · Ctrl+D 快速启停…";
+        PlaceholderText = UiStrings.ToolsPagePlaceholder;
         ShowDetails = true;
 
         _filters = new ToolsListFilters();
         _filters.PropChanged += (_, _) => RaiseItemsChanged();
         Filters = _filters;
+    }
+
+    internal void RefreshLocalizedChrome()
+    {
+        Name = UiStrings.TopToolsTitle;
+        Title = UiStrings.ToolsPageTitle;
+        PlaceholderText = UiStrings.ToolsPagePlaceholder;
+        var currentFilter = _filters.CurrentFilterId;
+        _filters = new ToolsListFilters(currentFilter);
+        _filters.PropChanged += (_, _) => RaiseItemsChanged();
+        Filters = _filters;
+        RaiseItemsChanged();
     }
 
     public override void UpdateSearchText(string oldSearch, string newSearch) => RaiseItemsChanged();
@@ -89,13 +102,13 @@ internal sealed partial class ToolsListPage : DynamicListPage
                 RaiseItemsChanged();
             })
             {
-                Name = "重置筛选条件",
+                Name = UiStrings.ToolsResetFilterCmd,
                 Icon = IconCatalog.Regenerate,
                 Result = CommandResult.KeepOpen(),
             })
             {
-                Title = "没有匹配的 AI 工具",
-                Subtitle = "按 Enter 重置搜索与筛选条件以查看全部工具",
+                Title = UiStrings.ToolsNoMatchTitle,
+                Subtitle = UiStrings.ToolsNoMatchSubtitle,
                 Icon = IconCatalog.Tools,
             });
         }
@@ -106,42 +119,35 @@ internal sealed partial class ToolsListPage : DynamicListPage
     private ListItem BuildOverviewItem(GlobalChatSettings global, int enabledCount, int totalCount)
     {
         var webEngineShort = WebSearchEngineMetadata.GetShortName(global.WebSearchEngine);
-        var webGroupStatus = global.EnableWebSearchToolsInChat ? $"全局已开启（{webEngineShort}）" : "全局已关闭";
-        var todoGroupStatus = global.EnableTodoToolsInChat ? "全局已开启" : "全局已关闭";
-
-        var body = new StringBuilder();
-        body.Append("统一管理提供给 AI 模型调用的 Function Calling 工具。对不支持工具调用的模型会自动降级，不影响普通对话。\n\n");
-        body.Append("- **已启用工具**：").Append(enabledCount).Append(" / ").Append(totalCount).Append('\n');
-        body.Append("- **联网与网页工具**：").Append(webGroupStatus).Append('\n');
-        body.Append("- **Todo 待办工具**：").Append(todoGroupStatus).Append("\n\n");
-        body.Append("选中下方任意工具按 `Enter` 进行详细配置，或按 `Ctrl+D` 快速启用/停用。");
+        var webGroupStatus = global.EnableWebSearchToolsInChat ? UiStrings.ToolsGroupGlobalOnWithEngine(webEngineShort) : UiStrings.ToolsGroupGlobalOff;
+        var todoGroupStatus = global.EnableTodoToolsInChat ? UiStrings.ToolsGroupGlobalOn : UiStrings.ToolsGroupGlobalOff;
 
         var webSearchConfigPage = new WebSearchConfigListPage(_services);
         var enableAllCmd = new AnonymousCommand(EnableAllTools)
         {
-            Name = "全部启用",
+            Name = UiStrings.ToolsEnableAllCmd,
             Icon = IconCatalog.CheckMark,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = $"已启用全部 {totalCount} 个内置 AI 工具",
+                Message = UiStrings.ToolsEnabledAllToast(totalCount),
                 Result = CommandResult.KeepOpen(),
             }),
         };
 
         var resetAllCmd = new AnonymousCommand(null)
         {
-            Name = "恢复全部工具默认配置",
+            Name = UiStrings.ToolsResetAllCmd,
             Icon = IconCatalog.Regenerate,
             Result = CommandResult.Confirm(new ConfirmationArgs
             {
-                Title = "确认恢复全部 AI 工具为默认配置？",
-                Description = "将重新启用全部内置工具并重置各工具的默认参数（已保存的搜索引擎 API Key 不会被清除）。",
+                Title = UiStrings.ToolsResetAllConfirmTitle,
+                Description = UiStrings.ToolsResetAllConfirmDesc,
                 PrimaryCommand = new AnonymousCommand(ResetAllToolsToDefaults)
                 {
-                    Name = "确认恢复默认",
+                    Name = UiStrings.ToolsConfirmReset,
                     Result = CommandResult.ShowToast(new ToastArgs
                     {
-                        Message = "已恢复全部 AI 工具为默认配置",
+                        Message = UiStrings.ToolsResetAllToast,
                         Result = CommandResult.KeepOpen(),
                     }),
                 },
@@ -150,66 +156,66 @@ internal sealed partial class ToolsListPage : DynamicListPage
 
         return new ListItem(webSearchConfigPage)
         {
-            Section = "工具总览",
-            Title = $"AI 工具总览 · 已启用 {enabledCount} / {totalCount}",
-            Subtitle = $"Enter 配置联网搜索引擎（{webEngineShort}）· 右键可批量启停分组或重置默认",
+            Section = UiStrings.ToolsSectionOverview,
+            Title = UiStrings.ToolsOverviewTitle(enabledCount, totalCount),
+            Subtitle = UiStrings.ToolsOverviewSubtitle(webEngineShort),
             Icon = IconCatalog.Tools,
             Tags =
             [
                 IconCatalog.CreateSemanticTag(
-                    $"{enabledCount}/{totalCount} 启用",
+                    UiStrings.ProvToolsCountTag(enabledCount, totalCount),
                     enabledCount > 0 ? IconCatalog.UnreadColor : IconCatalog.MutedColor,
                     enabledCount > 0 ? IconCatalog.UnreadBackground : IconCatalog.MutedBackground),
                 IconCatalog.CreateSemanticTag(webEngineShort, IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground),
             ],
             Details = new Details
             {
-                Title = "内置 AI 工具中心（Function Calling）",
-                Body = body.ToString(),
+                Title = UiStrings.ToolsOverviewDetailsTitle,
+                Body = UiStrings.ToolsOverviewBody(enabledCount, totalCount, webGroupStatus, todoGroupStatus),
                 Size = ContentSize.Small,
             },
             MoreCommands =
             [
                 new CommandContextItem(webSearchConfigPage)
                 {
-                    Title = $"管理联网搜索引擎与 API Key（当前：{webEngineShort}）",
-                    Subtitle = "配置 Bing / DuckDuckGo / Tavily / Brave / Serper / 博查 / SearXNG",
+                    Title = UiStrings.ToolsManageEnginesTitle(webEngineShort),
+                    Subtitle = UiStrings.ToolsManageEnginesSubtitle,
                     Icon = IconCatalog.WebSearch,
                 },
                 new CommandContextItem(enableAllCmd)
                 {
-                    Title = "一键启用全部内置工具",
+                    Title = UiStrings.ToolsEnableAllItemTitle,
                     Icon = IconCatalog.CheckMark,
                 },
                 new CommandContextItem(CreateGroupBatchCommand(AiToolGroupIds.Web, enable: true))
                 {
-                    Title = "启用全部联网与网页工具",
+                    Title = UiStrings.ToolsEnableAllWebTitle,
                     Icon = IconCatalog.WebSearch,
                 },
                 new CommandContextItem(CreateGroupBatchCommand(AiToolGroupIds.Web, enable: false))
                 {
-                    Title = "停用全部联网与网页工具",
+                    Title = UiStrings.ToolsDisableAllWebTitle,
                     Icon = IconCatalog.ToggleEnabled,
                 },
                 new CommandContextItem(CreateGroupBatchCommand(AiToolGroupIds.Todo, enable: true))
                 {
-                    Title = "启用全部 Todo 待办工具",
+                    Title = UiStrings.ToolsEnableAllTodoTitle,
                     Icon = IconCatalog.TodoList,
                 },
                 new CommandContextItem(CreateGroupBatchCommand(AiToolGroupIds.Todo, enable: false))
                 {
-                    Title = "停用全部 Todo 待办工具",
+                    Title = UiStrings.ToolsDisableAllTodoTitle,
                     Icon = IconCatalog.ToggleEnabled,
                 },
                 new Separator(),
                 new CommandContextItem(resetAllCmd)
                 {
-                    Title = "恢复全部工具为默认配置",
+                    Title = UiStrings.ToolsResetAllItemTitle,
                     Icon = IconCatalog.Regenerate,
                 },
                 new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
                 {
-                    Title = "打开全局扩展设置",
+                    Title = UiStrings.ProvOpenGlobalSettingsTitle,
                     Icon = IconCatalog.Settings,
                 },
             ],
@@ -232,13 +238,13 @@ internal sealed partial class ToolsListPage : DynamicListPage
 
         var toggleCmd = new AnonymousCommand(() => ToggleSingleTool(capturedToolId, capturedGroupId, nextEnabled))
         {
-            Name = effectiveEnabled ? $"停用 {capturedShort}" : $"启用 {capturedShort}",
+            Name = effectiveEnabled ? UiStrings.ToolsToggleDisableName(capturedShort) : UiStrings.ToolsToggleEnableName(capturedShort),
             Icon = IconCatalog.ToggleEnabled,
             Result = CommandResult.ShowToast(new ToastArgs
             {
                 Message = nextEnabled
-                    ? $"已启用工具「{capturedShort}」（{capturedToolId}）"
-                    : $"已停用工具「{capturedShort}」（{capturedToolId}）",
+                    ? UiStrings.ToolsEnabledSingleToast(capturedShort, capturedToolId)
+                    : UiStrings.ToolsDisabledSingleToast(capturedShort, capturedToolId),
                 Result = CommandResult.KeepOpen(),
             }),
         };
@@ -246,7 +252,7 @@ internal sealed partial class ToolsListPage : DynamicListPage
         var rowTags = new List<ITag>(3);
         if (!groupGlobalEnabled)
         {
-            rowTags.Add(new Tag("全局已关闭")
+            rowTags.Add(new Tag(UiStrings.ToolsGroupGlobalOff)
             {
                 Foreground = IconCatalog.PausedColor,
                 Background = IconCatalog.PausedBackground,
@@ -258,8 +264,8 @@ internal sealed partial class ToolsListPage : DynamicListPage
         }
 
         rowTags.Add(desc.IsReadOnly
-            ? IconCatalog.CreateSemanticTag("只读", IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground)
-            : IconCatalog.CreateSemanticTag("可写", IconCatalog.PausedColor, IconCatalog.PausedBackground));
+            ? IconCatalog.CreateSemanticTag(UiStrings.ToolsTagReadOnly, IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground)
+            : IconCatalog.CreateSemanticTag(UiStrings.ToolsTagWritable, IconCatalog.PausedColor, IconCatalog.PausedBackground));
 
         if (string.Equals(desc.ToolId, WebSearchAiToolExecutor.WebSearchToolName, StringComparison.Ordinal) && rowTags.Count < 3)
         {
@@ -271,17 +277,17 @@ internal sealed partial class ToolsListPage : DynamicListPage
         {
             new CommandContextItem(toggleCmd)
             {
-                Title = effectiveEnabled ? "停用此工具" : "启用此工具",
+                Title = effectiveEnabled ? UiStrings.ToolsDisableThisTitle : UiStrings.ToolsEnableThisTitle,
                 Subtitle = effectiveEnabled
-                    ? "停用后不再向 AI 模型暴露该工具，并拦截其调用"
-                    : (!groupGlobalEnabled ? "将同步开启所属分组全局开关并启用此工具" : "允许 AI 在对话中按需调用此工具"),
+                    ? UiStrings.ToolsDisableThisSub
+                    : (!groupGlobalEnabled ? UiStrings.ToolsEnableWithGroupSub : UiStrings.ToolsEnableThisSub),
                 Icon = IconCatalog.ToggleEnabled,
                 RequestedShortcut = KeyboardShortcuts.ToggleEnable,
             },
             new CommandContextItem(configFormPage)
             {
-                Title = "编辑此工具配置",
-                Subtitle = "调整启用状态与该工具的专属默认参数",
+                Title = UiStrings.ToolsEditThisTitle,
+                Subtitle = UiStrings.ToolsEditThisSub,
                 Icon = IconCatalog.Edit,
                 RequestedShortcut = KeyboardShortcuts.EditItem,
             },
@@ -291,8 +297,8 @@ internal sealed partial class ToolsListPage : DynamicListPage
         {
             moreCommands.Add(new CommandContextItem(new WebSearchConfigListPage(_services))
             {
-                Title = $"管理搜索引擎与 API Key（当前：{WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)}）",
-                Subtitle = "切换 Auto / Bing / DuckDuckGo / Tavily / Brave / Serper / 博查 / SearXNG 并测试连通性",
+                Title = UiStrings.ToolsManageEnginesAltTitle(WebSearchEngineMetadata.GetShortName(global.WebSearchEngine)),
+                Subtitle = UiStrings.ToolsManageEnginesAltSub,
                 Icon = IconCatalog.WebSearch,
                 RequestedShortcut = KeyboardShortcuts.TestConnection,
             });
@@ -301,8 +307,8 @@ internal sealed partial class ToolsListPage : DynamicListPage
         {
             moreCommands.Add(new CommandContextItem(new TodoListPage(_services))
             {
-                Title = "打开 AI 待办清单 · Todo",
-                Subtitle = "查看与管理本地待办事项",
+                Title = UiStrings.ToolsOpenTodoTitle,
+                Subtitle = UiStrings.ToolsOpenTodoSub,
                 Icon = IconCatalog.TodoList,
             });
         }
@@ -310,20 +316,20 @@ internal sealed partial class ToolsListPage : DynamicListPage
         moreCommands.Add(new Separator());
         moreCommands.Add(new CommandContextItem(CreateGroupBatchCommand(capturedGroupId, enable: true))
         {
-            Title = $"启用本组全部工具（{desc.GroupDisplayName}）",
+            Title = UiStrings.ToolsEnableGroupTitle(desc.GroupDisplayName),
             Icon = IconCatalog.CheckMark,
         });
         moreCommands.Add(new CommandContextItem(CreateGroupBatchCommand(capturedGroupId, enable: false))
         {
-            Title = $"停用本组全部工具（{desc.GroupDisplayName}）",
+            Title = UiStrings.ToolsDisableGroupTitle(desc.GroupDisplayName),
             Icon = IconCatalog.ToggleEnabled,
         });
 
         var detailsBody = BuildToolDetailsBody(desc, cfg, global, groupGlobalEnabled, effectiveEnabled, configSummary);
         var statusTag = effectiveEnabled
-            ? IconCatalog.CreateSemanticTag("已启用", IconCatalog.UnreadColor, IconCatalog.UnreadBackground)
+            ? IconCatalog.CreateSemanticTag(UiStrings.ToolsTagEnabled, IconCatalog.UnreadColor, IconCatalog.UnreadBackground)
             : (!groupGlobalEnabled
-                ? IconCatalog.CreateSemanticTag("全局已关闭", IconCatalog.PausedColor, IconCatalog.PausedBackground)
+                ? IconCatalog.CreateSemanticTag(UiStrings.ToolsGroupGlobalOff, IconCatalog.PausedColor, IconCatalog.PausedBackground)
                 : IconCatalog.CreateDisabledTag());
 
         return new ListItem(configFormPage)
@@ -342,22 +348,22 @@ internal sealed partial class ToolsListPage : DynamicListPage
                 [
                     new DetailsElement
                     {
-                        Key = "状态与属性",
+                        Key = UiStrings.ToolsMetaStatusProps,
                         Data = new DetailsTags
                         {
                             Tags =
                             [
                                 statusTag,
                                 desc.IsReadOnly
-                                    ? IconCatalog.CreateSemanticTag("只读工具", IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground)
-                                    : IconCatalog.CreateSemanticTag("写入工具", IconCatalog.PausedColor, IconCatalog.PausedBackground),
+                                    ? IconCatalog.CreateSemanticTag(UiStrings.ToolsTagReadOnlyTool, IconCatalog.WebSearchAccent, IconCatalog.StreamingBackground)
+                                    : IconCatalog.CreateSemanticTag(UiStrings.ToolsTagWriteTool, IconCatalog.PausedColor, IconCatalog.PausedBackground),
                                 new Tag(desc.GroupDisplayName),
                             ],
                         },
                     },
                     new DetailsElement
                     {
-                        Key = "当前配置",
+                        Key = UiStrings.ToolsMetaCurrentConfig,
                         Data = new DetailsLink { Text = configSummary },
                     },
                 ],
@@ -371,11 +377,11 @@ internal sealed partial class ToolsListPage : DynamicListPage
         var groupName = AiToolGroupIds.GetDisplayName(groupId);
         return new AnonymousCommand(() => SetGroupEnabled(groupId, enable))
         {
-            Name = enable ? $"启用全部 {groupName}" : $"停用全部 {groupName}",
+            Name = enable ? UiStrings.ToolsBatchEnableName(groupName) : UiStrings.ToolsBatchDisableName(groupName),
             Icon = enable ? IconCatalog.CheckMark : IconCatalog.ToggleEnabled,
             Result = CommandResult.ShowToast(new ToastArgs
             {
-                Message = enable ? $"已启用全部「{groupName}」" : $"已停用全部「{groupName}」",
+                Message = enable ? UiStrings.ToolsBatchEnabledToast(groupName) : UiStrings.ToolsBatchDisabledToast(groupName),
                 Result = CommandResult.KeepOpen(),
             }),
         };
@@ -456,26 +462,26 @@ internal sealed partial class ToolsListPage : DynamicListPage
 
         if (!groupGlobalEnabled)
         {
-            sb.Append("> **[提示]** 该工具所属分组的全局总开关当前处于关闭状态。按 `Ctrl+D` 启用此工具或在编辑表单开启时，会自动重新开启对应全局开关。\n\n");
+            sb.Append(UiStrings.ToolsDetailGroupOffBanner);
         }
         else if (!cfg.Enabled)
         {
-            sb.Append("> **[已停用]** 当前不会下发给 AI 模型，按 `Ctrl+D` 或 `Enter` 可随时重新启用。\n\n");
+            sb.Append(UiStrings.ToolsDetailDisabledBanner);
         }
 
-        sb.Append("**当前配置**：").Append(configSummary).Append("\n\n");
+        sb.Append(UiStrings.ToolsDetailConfigPrefix).Append(configSummary).Append("\n\n");
 
         var parameters = AiToolRegistry.ExtractParameterSummaries(desc.Definition);
         if (parameters.Count > 0)
         {
-            sb.Append("**Function Calling 参数**\n");
+            sb.Append(UiStrings.ToolsDetailParamsHeader);
             foreach (var (name, required, paramDesc) in parameters)
             {
-                var reqBadge = required ? "（必填）" : "（可选）";
+                var reqBadge = required ? UiStrings.ToolsParamRequired : UiStrings.ToolsParamOptional;
                 sb.Append("- `").Append(name).Append('`').Append(reqBadge);
                 if (!string.IsNullOrWhiteSpace(paramDesc))
                 {
-                    sb.Append('：').Append(paramDesc);
+                    sb.Append(": ").Append(paramDesc);
                 }
 
                 sb.Append('\n');
@@ -527,18 +533,18 @@ internal sealed partial class ToolsListPage : DynamicListPage
 
     private sealed partial class ToolsListFilters : Filters
     {
-        public ToolsListFilters()
+        public ToolsListFilters(string? currentFilterId = null)
         {
-            CurrentFilterId = "all";
+            CurrentFilterId = string.IsNullOrWhiteSpace(currentFilterId) ? "all" : currentFilterId;
         }
 
         public override IFilterItem[] GetFilters() =>
         [
-            new Filter { Id = "all", Name = "全部工具", Icon = IconCatalog.Tools },
-            new Filter { Id = "enabled", Name = "已启用", Icon = IconCatalog.CheckMark },
-            new Filter { Id = "disabled", Name = "已停用", Icon = IconCatalog.ToggleEnabled },
-            new Filter { Id = "group:web", Name = "联网与网页工具", Icon = IconCatalog.WebSearch },
-            new Filter { Id = "group:todo", Name = "Todo 待办工具", Icon = IconCatalog.TodoList },
+            new Filter { Id = "all", Name = UiStrings.ToolsFilterAll, Icon = IconCatalog.Tools },
+            new Filter { Id = "enabled", Name = UiStrings.ToolsFilterEnabled, Icon = IconCatalog.CheckMark },
+            new Filter { Id = "disabled", Name = UiStrings.ToolsFilterDisabled, Icon = IconCatalog.ToggleEnabled },
+            new Filter { Id = "group:web", Name = UiStrings.ToolsFilterWeb, Icon = IconCatalog.WebSearch },
+            new Filter { Id = "group:todo", Name = UiStrings.ToolsFilterTodo, Icon = IconCatalog.TodoList },
         ];
     }
 }

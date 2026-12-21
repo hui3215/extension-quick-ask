@@ -1,3 +1,5 @@
+using ExtensionQuickAsk.Core.Localization;
+
 namespace ExtensionQuickAsk.Core.Models;
 
 public static class TokenUsageSources
@@ -20,16 +22,8 @@ public static class TokenUsageSources
         _ => Chat,
     };
 
-    public static string GetDisplayName(string? source) => Normalize(source) switch
-    {
-        Chat => "日常对话",
-        Continuation => "断点续传",
-        Regenerate => "重新生成",
-        ContextSummary => "上下文摘要压缩",
-        MemoryExtract => "长期记忆提炼",
-        TodoExtract => "待办事项提取",
-        _ => "日常对话",
-    };
+    public static string GetDisplayName(string? source) =>
+        CoreStrings.TokenUsageSourceDisplayName(Normalize(source));
 }
 
 public enum TokenUsageTimeRange

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -19,10 +20,10 @@ internal sealed partial class AddCustomProviderPage : ListPage
         _onAdded = onAdded;
 
         Id = "quickask.provider.addcustom";
-        Name = "添加自定义服务商";
-        Title = "添加自定义 AI 服务商";
+        Name = UiStrings.ProvAddCustomTitle;
+        Title = UiStrings.AddCustomPageTitle;
         Icon = IconCatalog.NewSession;
-        PlaceholderText = "选择预设模板（Ollama / OpenRouter / 硅基流动 / 火山方舟 / 自建网关）…";
+        PlaceholderText = UiStrings.AddCustomPagePlaceholder;
         ShowDetails = true;
     }
 
@@ -56,7 +57,7 @@ internal sealed partial class AddCustomProviderPage : ListPage
             var formPage = new ProviderConfigFormPage(_services, draft, isNewCustomProvider: true, onSaved: _onAdded);
             items.Add(new ListItem(formPage)
             {
-                Section = preset.RequiresApiKey ? "云端兼容平台与自建网关" : "本地私有部署",
+                Section = preset.RequiresApiKey ? UiStrings.AddCustomSectionCloud : UiStrings.AddCustomSectionLocal,
                 Title = preset.DisplayName,
                 Subtitle = preset.Subtitle,
                 Icon = presetIcon,
@@ -65,19 +66,19 @@ internal sealed partial class AddCustomProviderPage : ListPage
                 {
                     Title = preset.DisplayName,
                     HeroImage = presetIcon,
-                    Body = $"**默认 API 格式**：{protocolDisplay}（进入配置页后可自由切换）\n\n**默认地址**：`{preset.BaseUrl}`\n\n**默认模型**：`{preset.DefaultModel}`\n\n**快捷路由**：输入 `@{preset.Alias} 你的问题` 即可在极速提问台与主页直接调用该平台。",
+                    Body = UiStrings.AddCustomDetailsBody(protocolDisplay, preset.BaseUrl, preset.DefaultModel, preset.Alias),
                     Size = ContentSize.Small,
                     Metadata =
                     [
                         new DetailsElement
                         {
-                            Key = "API 格式与别名",
+                            Key = UiStrings.AddCustomMetaFormatAlias,
                             Data = new DetailsTags { Tags = [protocolTag, aliasTag] },
                         },
                         new DetailsElement
                         {
-                            Key = "密钥要求",
-                            Data = new DetailsLink { Text = preset.RequiresApiKey ? "需要 API Key" : "本地免 API Key" },
+                            Key = UiStrings.AddCustomMetaKeyReq,
+                            Data = new DetailsLink { Text = preset.RequiresApiKey ? UiStrings.AddCustomRequiresKey : UiStrings.AddCustomNoKeyLocal },
                         },
                     ],
                 },

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -50,8 +51,8 @@ public sealed class RemoteImageCacheService : IDisposable
     private const int DefaultTimeoutSeconds = 25;
     private const int MaxPlaceholderFiles = 160;
     private const int MaxRedirects = NetworkSafetyHelper.DefaultMaxRedirects;
-    private const string RemoteLoadingDisabledMessage = "已关闭远程图片自动加载";
-    private const string PrivateNetworkBlockedMessage = "安全限制：禁止访问本机或内网图片地址";
+    private static string RemoteLoadingDisabledMessage => CoreStrings.RemoteImageDisabled;
+    private static string PrivateNetworkBlockedMessage => CoreStrings.RemoteImagePrivateBlocked;
     private const string ImageUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 ExtensionQuickAsk/0.4";
 
@@ -430,27 +431,27 @@ public sealed class RemoteImageCacheService : IDisposable
 
             if (resp.Content.Headers.ContentLength is long contentLen && contentLen > MaxImageBytes)
             {
-                MarkFailedIfCurrent(cleanUrl, generation, "图片超过 16 MB 限制");
+                MarkFailedIfCurrent(cleanUrl, generation, CoreStrings.RemoteImageTooLarge);
                 return;
             }
 
             var bytes = await ReadBoundedBytesAsync(resp.Content, MaxImageBytes, timeoutCts.Token).ConfigureAwait(false);
             if (bytes is null)
             {
-                MarkFailedIfCurrent(cleanUrl, generation, "图片超过 16 MB 限制");
+                MarkFailedIfCurrent(cleanUrl, generation, CoreStrings.RemoteImageTooLarge);
                 return;
             }
 
             if (bytes.Length == 0)
             {
-                MarkFailedIfCurrent(cleanUrl, generation, "返回的图片内容为空");
+                MarkFailedIfCurrent(cleanUrl, generation, CoreStrings.RemoteImageEmpty);
                 return;
             }
 
             var mediaType = resp.Content.Headers.ContentType?.MediaType;
             if (!TryDetectImageFormat(bytes, mediaType, out var extension, out var formatError))
             {
-                MarkFailedIfCurrent(cleanUrl, generation, formatError ?? "无法识别的图片格式");
+                MarkFailedIfCurrent(cleanUrl, generation, formatError ?? CoreStrings.RemoteImageUnrecognizedFormat);
                 return;
             }
 
@@ -493,18 +494,18 @@ public sealed class RemoteImageCacheService : IDisposable
         }
         catch (OperationCanceledException)
         {
-            MarkFailedIfCurrent(cleanUrl, generation, "图片加载超时");
+            MarkFailedIfCurrent(cleanUrl, generation, CoreStrings.RemoteImageTimeout);
         }
         catch (HttpRequestException ex)
         {
             var msg = ex.StatusCode.HasValue
                 ? FormatHttpError(ex.StatusCode.Value)
-                : "网络请求失败（可检查代理或重试）";
+                : CoreStrings.RemoteImageNetworkFailed;
             MarkFailedIfCurrent(cleanUrl, generation, msg);
         }
         catch (Exception)
         {
-            MarkFailedIfCurrent(cleanUrl, generation, "图片下载或保存失败");
+            MarkFailedIfCurrent(cleanUrl, generation, CoreStrings.RemoteImageSaveFailed);
         }
         finally
         {
@@ -673,7 +674,7 @@ public sealed class RemoteImageCacheService : IDisposable
         var isDark = _isDarkThemeDetector();
         var stateToken = isError ? "err" : "load";
         var themeToken = isDark ? "d" : "l";
-        var captionSeed = $"{altText?.Trim() ?? string.Empty}|{host ?? string.Empty}|{errorMessage?.Trim() ?? string.Empty}";
+        var captionSeed = $"{AppLocalization.CurrentLanguageTag}|{altText?.Trim() ?? string.Empty}|{host ?? string.Empty}|{errorMessage?.Trim() ?? string.Empty}";
         var captionHash = ComputeShortHash(captionSeed, 8);
         var fileName = string.Create(
             CultureInfo.InvariantCulture,
@@ -952,7 +953,7 @@ public sealed class RemoteImageCacheService : IDisposable
             ((bytes[0] == 0x49 && bytes[1] == 0x49 && bytes[2] == 0x2A && bytes[3] == 0x00) ||
              (bytes[0] == 0x4D && bytes[1] == 0x4D && bytes[2] == 0x00 && bytes[3] == 0x2A)))
         {
-            errorReason = "不支持 TIFF 格式（可点击浏览器打开）";
+            errorReason = CoreStrings.RemoteImageUnsupportedTiff;
             return false;
         }
 
@@ -963,7 +964,7 @@ public sealed class RemoteImageCacheService : IDisposable
             headText.StartsWith("<html", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(contentType, "text/html", StringComparison.OrdinalIgnoreCase))
         {
-            errorReason = "链接返回网页而非图片";
+            errorReason = CoreStrings.RemoteImageHtmlNotImage;
             return false;
         }
 
@@ -976,19 +977,12 @@ public sealed class RemoteImageCacheService : IDisposable
             return true;
         }
 
-        errorReason = "无法识别的图片格式";
+        errorReason = CoreStrings.RemoteImageUnrecognizedFormat;
         return false;
     }
 
-    private static string FormatHttpError(HttpStatusCode statusCode) => statusCode switch
-    {
-        HttpStatusCode.NotFound => "图片不存在 (HTTP 404)",
-        HttpStatusCode.Forbidden => "访问受限或防盗链 (HTTP 403)",
-        HttpStatusCode.Unauthorized => "需要登录权限 (HTTP 401)",
-        HttpStatusCode.TooManyRequests => "请求过于频繁 (HTTP 429)",
-        HttpStatusCode.RequestTimeout or HttpStatusCode.GatewayTimeout => "服务器响应超时",
-        _ => string.Create(CultureInfo.InvariantCulture, $"加载失败 (HTTP {(int)statusCode})"),
-    };
+    private static string FormatHttpError(HttpStatusCode statusCode) =>
+        CoreStrings.RemoteImageHttpError(statusCode);
 
     private static bool TryValidateRemoteHttpUri(string url, out Uri? uri)
     {

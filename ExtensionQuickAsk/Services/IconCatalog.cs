@@ -1,8 +1,10 @@
 using System.Collections.Generic;
 using System.Globalization;
 using ExtensionQuickAsk.Core.Catalog;
+using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Localization;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 
@@ -370,33 +372,33 @@ internal static class IconCatalog
 
     public static Tag? CreateStatusTag(SessionRunStatus status, ChatRuntimeSnapshot? live = null) => status switch
     {
-        SessionRunStatus.Pending => new Tag("排队中")
+        SessionRunStatus.Pending => new Tag(UiStrings.TagPending)
         {
             Icon = StatusStreaming,
             Foreground = StreamingColor,
             Background = StreamingBackground,
         },
         SessionRunStatus.Streaming => new Tag(live is not null
-            ? $"生成中 · {live.TotalGeneratedChars}字"
-            : "生成中")
+            ? UiStrings.TagStreamingChars(live.TotalGeneratedChars)
+            : UiStrings.TagStreaming)
         {
             Icon = StatusStreaming,
             Foreground = StreamingColor,
             Background = StreamingBackground,
         },
-        SessionRunStatus.CompletedUnread => new Tag("新回复")
+        SessionRunStatus.CompletedUnread => new Tag(UiStrings.TagUnread)
         {
             Icon = StatusUnread,
             Foreground = UnreadColor,
             Background = UnreadBackground,
         },
-        SessionRunStatus.Paused => new Tag("已暂停")
+        SessionRunStatus.Paused => new Tag(UiStrings.TagPaused)
         {
             Icon = StatusPaused,
             Foreground = PausedColor,
             Background = PausedBackground,
         },
-        SessionRunStatus.Error => new Tag("异常")
+        SessionRunStatus.Error => new Tag(UiStrings.TagError)
         {
             Icon = StatusError,
             Foreground = ErrorColor,
@@ -405,46 +407,46 @@ internal static class IconCatalog
         _ => null,
     };
 
-    public static Tag CreatePinnedTag() => new("置顶")
+    public static Tag CreatePinnedTag() => new(UiStrings.TagPinned)
     {
         Icon = Pin,
         Foreground = PinnedColor,
         Background = PinnedBackground,
     };
 
-    public static Tag CreateDefaultTag() => new("默认")
+    public static Tag CreateDefaultTag() => new(UiStrings.TagDefault)
     {
         Foreground = UnreadColor,
         Background = UnreadBackground,
     };
 
-    public static Tag CreateDisabledTag() => new("已停用")
+    public static Tag CreateDisabledTag() => new(UiStrings.TagDisabled)
     {
         Foreground = MutedColor,
         Background = MutedBackground,
     };
 
-    public static Tag CreateDeprecatedTag(string? toolTip = null) => new("已弃用")
+    public static Tag CreateDeprecatedTag(string? toolTip = null) => new(UiStrings.TagDeprecated)
     {
         Icon = StatusError,
         Foreground = PausedColor,
         Background = PausedBackground,
-        ToolTip = string.IsNullOrWhiteSpace(toolTip) ? "该模型已被厂商标为弃用" : toolTip,
+        ToolTip = string.IsNullOrWhiteSpace(toolTip) ? UiStrings.TagDeprecatedDefaultTooltip : toolTip,
     };
 
-    public static Tag CreateRecommendedTag() => new("推荐")
+    public static Tag CreateRecommendedTag() => new(UiStrings.TagRecommended)
     {
         Foreground = WebSearchAccent,
         Background = StreamingBackground,
-        ToolTip = "来自模型目录的推荐模型",
+        ToolTip = UiStrings.TagRecommendedTooltip,
     };
 
     public static Tag CreateContextTag(int contextWindowTokens, ModelValueSource? source = null)
     {
         var badge = AiModelInfo.FormatTokensBadge(contextWindowTokens);
-        var tip = source.HasValue
-            ? $"上下文窗口 {contextWindowTokens:N0} tokens（{ModelCatalogDisplayHelpers.GetSourceLabel(source.Value)}）"
-            : $"上下文窗口 {contextWindowTokens:N0} tokens";
+        var tip = UiStrings.TagContextTooltip(
+            contextWindowTokens,
+            source.HasValue ? ModelCatalogDisplayHelpers.GetSourceLabel(source.Value) : null);
         return new Tag(string.IsNullOrWhiteSpace(badge) ? "128K" : badge)
         {
             Background = MutedBackground,
@@ -452,32 +454,30 @@ internal static class IconCatalog
         };
     }
 
-    public static Tag CreateVisionTag(ModelValueSource? source = null) => new("视觉")
+    public static Tag CreateVisionTag(ModelValueSource? source = null) => new(UiStrings.TagVision)
     {
         Icon = VisionCapability,
         Foreground = StreamingColor,
         Background = StreamingBackground,
-        ToolTip = source.HasValue
-            ? $"支持视觉与多模态理解（{ModelCatalogDisplayHelpers.GetSourceLabel(source.Value)}）"
-            : "支持视觉与多模态理解",
+        ToolTip = UiStrings.TagVisionTooltip(
+            source.HasValue ? ModelCatalogDisplayHelpers.GetSourceLabel(source.Value) : null),
     };
 
-    public static Tag CreateReasoningTag(ModelValueSource? source = null) => new("推理")
+    public static Tag CreateReasoningTag(ModelValueSource? source = null) => new(UiStrings.TagReasoning)
     {
         Icon = ReasoningCapability,
         Foreground = PinnedColor,
         Background = PinnedBackground,
-        ToolTip = source.HasValue
-            ? $"支持深度推理（{ModelCatalogDisplayHelpers.GetSourceLabel(source.Value)}）"
-            : "支持深度推理",
+        ToolTip = UiStrings.TagReasoningTooltip(
+            source.HasValue ? ModelCatalogDisplayHelpers.GetSourceLabel(source.Value) : null),
     };
 
     /// <summary>
     /// Builds model row pills in fixed semantic order (max 4 pills):
     /// 1. Context window (e.g. 200K / 1M)
-    /// 2. Vision ("视觉", guaranteed whenever supported)
-    /// 3. Reasoning ("推理", optional)
-    /// 4. Status ("默认" / "已停用" / "已弃用" / "推荐")
+    /// 2. Vision (guaranteed whenever supported)
+    /// 3. Reasoning (optional)
+    /// 4. Status (Default / Disabled / Deprecated / Recommended)
     /// </summary>
     public static ITag[] CreateModelRowTags(ResolvedModelConfig resolved, bool showStatusTag = true)
     {
@@ -500,10 +500,7 @@ internal static class IconCatalog
         {
             if (resolved.IsDefault && resolved.IsDeprecated)
             {
-                tags.Add(CreateDeprecatedTag(
-                    string.IsNullOrWhiteSpace(resolved.DeprecatedNote)
-                        ? "当前默认模型已弃用，建议切换至推荐模型"
-                        : $"当前默认模型已弃用：{resolved.DeprecatedNote}"));
+                tags.Add(CreateDeprecatedTag(UiStrings.TagDefaultDeprecatedTooltip(resolved.DeprecatedNote)));
             }
             else if (resolved.IsDefault)
             {
@@ -580,7 +577,7 @@ internal static class IconCatalog
     {
         if (string.IsNullOrWhiteSpace(title))
         {
-            return "AI 对话";
+            return CoreStrings.DefaultAiChatTitle;
         }
 
         var trimmed = title.Trim();

@@ -102,9 +102,20 @@ public class OpenAiCompatibleProvider : AiProviderBase
         var endpoint = ResolveEndpoint(config, out var isResponsesApi);
         var allowUsageOpt = true;
         var allowTools = request.Tools is { Count: > 0 };
+        var allowToolChoice = allowTools;
+        var hasAssistantReasoningInToolMessages = !isResponsesApi && request.Messages.Any(m =>
+            string.Equals(m.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase) &&
+            m.ToolCalls is { Count: > 0 } &&
+            !string.IsNullOrEmpty(m.ReasoningContent));
+        var allowAssistantReasoningContent = hasAssistantReasoningInToolMessages;
         var jsonPayload = isResponsesApi
-            ? BuildResponsesPayload(request, includeTools: allowTools)
-            : BuildChatCompletionsPayload(request, includeUsageOption: allowUsageOpt, includeTools: allowTools);
+            ? BuildResponsesPayload(request, includeTools: allowTools, includeToolChoice: allowToolChoice)
+            : BuildChatCompletionsPayload(
+                request,
+                includeUsageOption: allowUsageOpt,
+                includeTools: allowTools,
+                includeToolChoice: allowToolChoice,
+                includeAssistantReasoningContent: allowAssistantReasoningContent);
 
         var connectTimeout = ResolveConnectTimeout(globalSettings);
         var streamIdleTimeout = ResolveStreamIdleTimeout(globalSettings);
@@ -124,8 +135,8 @@ public class OpenAiCompatibleProvider : AiProviderBase
                 {
                     response = await SendOpenAiPostAsync(client, endpoint, jsonPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
 
-                    // Auto-fallback for older proxies / models that reject stream_options or tools
-                    for (var attempt = 0; attempt < 2 && response.StatusCode == System.Net.HttpStatusCode.BadRequest; attempt++)
+                    // Auto-fallback for proxies / models that reject stream_options, reasoning_content, tool_choice, or tools
+                    for (var attempt = 0; attempt < 3 && response.StatusCode == System.Net.HttpStatusCode.BadRequest; attempt++)
                     {
                         var errBody = await response.Content.ReadAsStringAsync(connectCts.Token).ConfigureAwait(false);
                         if (!isResponsesApi && allowUsageOpt &&
@@ -135,7 +146,44 @@ public class OpenAiCompatibleProvider : AiProviderBase
                             response.Dispose();
                             response = null;
                             allowUsageOpt = false;
-                            var fallbackPayload = BuildChatCompletionsPayload(request, includeUsageOption: false, includeTools: allowTools);
+                            var fallbackPayload = BuildChatCompletionsPayload(
+                                request,
+                                includeUsageOption: false,
+                                includeTools: allowTools,
+                                includeToolChoice: allowToolChoice,
+                                includeAssistantReasoningContent: allowAssistantReasoningContent);
+                            response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        if (!isResponsesApi && allowAssistantReasoningContent && IsUnsupportedReasoningContentError(errBody))
+                        {
+                            response.Dispose();
+                            response = null;
+                            allowAssistantReasoningContent = false;
+                            var fallbackPayload = BuildChatCompletionsPayload(
+                                request,
+                                includeUsageOption: allowUsageOpt,
+                                includeTools: allowTools,
+                                includeToolChoice: allowToolChoice,
+                                includeAssistantReasoningContent: false);
+                            response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        if (allowToolChoice && IsUnsupportedToolChoiceError(errBody))
+                        {
+                            response.Dispose();
+                            response = null;
+                            allowToolChoice = false;
+                            var fallbackPayload = isResponsesApi
+                                ? BuildResponsesPayload(request, includeTools: allowTools, includeToolChoice: false)
+                                : BuildChatCompletionsPayload(
+                                    request,
+                                    includeUsageOption: allowUsageOpt,
+                                    includeTools: allowTools,
+                                    includeToolChoice: false,
+                                    includeAssistantReasoningContent: allowAssistantReasoningContent);
                             response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
                             continue;
                         }
@@ -145,9 +193,15 @@ public class OpenAiCompatibleProvider : AiProviderBase
                             response.Dispose();
                             response = null;
                             allowTools = false;
+                            allowToolChoice = false;
                             var fallbackPayload = isResponsesApi
-                                ? BuildResponsesPayload(request, includeTools: false)
-                                : BuildChatCompletionsPayload(request, includeUsageOption: allowUsageOpt, includeTools: false);
+                                ? BuildResponsesPayload(request, includeTools: false, includeToolChoice: false)
+                                : BuildChatCompletionsPayload(
+                                    request,
+                                    includeUsageOption: allowUsageOpt,
+                                    includeTools: false,
+                                    includeToolChoice: false,
+                                    includeAssistantReasoningContent: allowAssistantReasoningContent);
                             response = await SendOpenAiPostAsync(client, endpoint, fallbackPayload, apiKey, config, connectCts.Token).ConfigureAwait(false);
                             continue;
                         }
@@ -534,7 +588,12 @@ public class OpenAiCompatibleProvider : AiProviderBase
         return null;
     }
 
-    private string BuildChatCompletionsPayload(AiChatRequest request, bool includeUsageOption = true, bool includeTools = true)
+    private string BuildChatCompletionsPayload(
+        AiChatRequest request,
+        bool includeUsageOption = true,
+        bool includeTools = true,
+        bool includeToolChoice = true,
+        bool includeAssistantReasoningContent = true)
     {
         var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
         var hasTools = includeTools && request.Tools is { Count: > 0 };
@@ -651,6 +710,11 @@ public class OpenAiCompatibleProvider : AiProviderBase
                     ["content"] = string.IsNullOrEmpty(msg.Content) ? null : msg.Content,
                     ["tool_calls"] = tcArr,
                 };
+                if (includeAssistantReasoningContent && !string.IsNullOrEmpty(msg.ReasoningContent))
+                {
+                    assistObj["reasoning_content"] = msg.ReasoningContent;
+                }
+
                 msgArray.Add((JsonNode)assistObj);
                 continue;
             }
@@ -713,13 +777,16 @@ public class OpenAiCompatibleProvider : AiProviderBase
             }
 
             root["tools"] = toolsArr;
-            root["tool_choice"] = "auto";
+            if (includeToolChoice)
+            {
+                root["tool_choice"] = request.ToolChoice == AiToolChoiceMode.None ? "none" : "auto";
+            }
         }
 
         return root.ToJsonString();
     }
 
-    private string BuildResponsesPayload(AiChatRequest request, bool includeTools = true)
+    private string BuildResponsesPayload(AiChatRequest request, bool includeTools = true, bool includeToolChoice = true)
     {
         var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
         var hasTools = includeTools && request.Tools is { Count: > 0 };
@@ -869,6 +936,10 @@ public class OpenAiCompatibleProvider : AiProviderBase
             }
 
             root["tools"] = toolsArr;
+            if (includeToolChoice && request.ToolChoice == AiToolChoiceMode.None)
+            {
+                root["tool_choice"] = "none";
+            }
         }
 
         return root.ToJsonString();
@@ -1257,6 +1328,26 @@ public class OpenAiCompatibleProvider : AiProviderBase
 
         value = string.Empty;
         return false;
+    }
+
+    internal static bool IsUnsupportedToolChoiceError(string? errorBody)
+    {
+        if (string.IsNullOrWhiteSpace(errorBody))
+        {
+            return false;
+        }
+
+        return errorBody.Contains("tool_choice", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsUnsupportedReasoningContentError(string? errorBody)
+    {
+        if (string.IsNullOrWhiteSpace(errorBody))
+        {
+            return false;
+        }
+
+        return errorBody.Contains("reasoning_content", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static bool IsUnsupportedToolsError(string? errorBody)

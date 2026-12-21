@@ -39,6 +39,12 @@ public readonly record struct AiStreamChunk(
     string? ThoughtSignature = null,
     int ThoughtsTokens = 0);
 
+public enum AiToolChoiceMode
+{
+    Auto = 0,
+    None = 1,
+}
+
 public sealed record AiChatMessage(
     string Role,
     string Content,
@@ -46,7 +52,8 @@ public sealed record AiChatMessage(
     IReadOnlyList<AiToolCall>? ToolCalls = null,
     string? ToolCallId = null,
     string? ToolName = null,
-    string? ThoughtSignature = null);
+    string? ThoughtSignature = null,
+    string? ReasoningContent = null);
 
 public sealed record AiChatRequest(
     string Model,
@@ -59,7 +66,8 @@ public sealed record AiChatRequest(
     bool IsReasoningEffortExplicit = false,
     ReasoningMappingStrategy ReasoningStrategy = ReasoningMappingStrategy.None,
     IReadOnlyDictionary<string, int>? ReasoningBudgetTokens = null,
-    bool SupportsTemperature = true);
+    bool SupportsTemperature = true,
+    AiToolChoiceMode ToolChoice = AiToolChoiceMode.Auto);
 
 public sealed record ConnectionTestResult(
     bool Success,

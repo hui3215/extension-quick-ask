@@ -1223,14 +1223,13 @@ public sealed class ChatTaskManager : IDisposable
 
             var storedToolConfigs = _repository.GetAllAiToolConfigs();
             var activeToolsResolution = AiToolRegistry.ResolveActiveTools(settings, freshSession, storedToolConfigs, forceWebSearch);
-            var effectiveSystemPrompt = buildResult.Request.SystemPrompt;
+            var baseSystemPromptWithoutTools = buildResult.Request.SystemPrompt;
+            var effectiveSystemPrompt = baseSystemPromptWithoutTools;
 
             if (activeToolsResolution.ActiveTodoToolNames.Count > 0)
             {
                 var todoHint = TodoAiToolExecutor.BuildToolSystemHint(enabledToolNames: activeToolsResolution.ActiveTodoToolNames);
-                effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
-                    ? todoHint
-                    : $"{effectiveSystemPrompt}\n\n---\n\n{todoHint}";
+                effectiveSystemPrompt = AppendSystemPromptSection(effectiveSystemPrompt, todoHint);
             }
 
             if (activeToolsResolution.ActiveWebToolNames.Count > 0)
@@ -1238,9 +1237,7 @@ public sealed class ChatTaskManager : IDisposable
                 var webHint = WebSearchAiToolExecutor.BuildToolSystemHint(
                     forceWebSearch: forceWebSearch,
                     enabledToolNames: activeToolsResolution.ActiveWebToolNames);
-                effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
-                    ? webHint
-                    : $"{effectiveSystemPrompt}\n\n---\n\n{webHint}";
+                effectiveSystemPrompt = AppendSystemPromptSection(effectiveSystemPrompt, webHint);
             }
 
             var hasActiveTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.Definitions.Count > 0;
@@ -1254,9 +1251,8 @@ public sealed class ChatTaskManager : IDisposable
             if (MarkdownImageProcessor.ShouldInjectImageOutputHint(latestUserPrompt, hasActiveWebTools))
             {
                 var imageHint = MarkdownImageProcessor.ImageOutputSystemHint;
-                effectiveSystemPrompt = string.IsNullOrWhiteSpace(effectiveSystemPrompt)
-                    ? imageHint
-                    : $"{effectiveSystemPrompt}\n\n---\n\n{imageHint}";
+                baseSystemPromptWithoutTools = AppendSystemPromptSection(baseSystemPromptWithoutTools, imageHint);
+                effectiveSystemPrompt = AppendSystemPromptSection(effectiveSystemPrompt, imageHint);
             }
 
             var workingMessages = new List<AiChatMessage>(buildResult.Request.Messages);
@@ -1265,11 +1261,17 @@ public sealed class ChatTaskManager : IDisposable
             _repository.UpdateSessionState(sessionId, SessionRunStatus.Streaming, null, 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: false, requiresListRefresh: true);
 
+            var needsToolFreeSynthesisRecovery = false;
+
             for (var round = 0; round <= MaxToolRounds; round++)
             {
-                var attachToolsThisRound = hasActiveTools && round < MaxToolRounds;
-                var roundPromptChars = (effectiveSystemPrompt?.Length ?? 0) +
-                                       workingMessages.Sum(m => m.Content.Length + (m.ToolCalls?.Sum(tc => tc.Name.Length + tc.ArgumentsJson.Length) ?? 0));
+                var allowToolExecutionThisRound = hasActiveTools && round < MaxToolRounds;
+                var isFinalWrapUpRound = hasActiveTools && round == MaxToolRounds;
+                var roundSystemPrompt = isFinalWrapUpRound
+                    ? AppendSystemPromptSection(effectiveSystemPrompt, CoreStrings.ToolRoundLimitFinalSystemHint)
+                    : effectiveSystemPrompt;
+
+                var roundPromptChars = ComputePromptChars(roundSystemPrompt, workingMessages);
                 var roundImageTokens = workingMessages.Sum(m => ContextWindowBuilder.EstimateAttachmentsTokens(m.Attachments));
                 var roundEstimatedInput = ContextWindowBuilder.EstimateTokens(roundPromptChars) + roundImageTokens;
                 var roundMaxOutput = _modelCatalog.ClampMaxOutputTokens(
@@ -1279,9 +1281,10 @@ public sealed class ChatTaskManager : IDisposable
 
                 var roundRequest = buildResult.Request with
                 {
-                    SystemPrompt = effectiveSystemPrompt,
-                    Messages = workingMessages,
-                    Tools = attachToolsThisRound ? activeToolsResolution.Definitions : null,
+                    SystemPrompt = roundSystemPrompt,
+                    Messages = workingMessages.ToList(),
+                    Tools = hasActiveTools ? activeToolsResolution.Definitions : null,
+                    ToolChoice = isFinalWrapUpRound ? AiToolChoiceMode.None : AiToolChoiceMode.Auto,
                     MaxOutputTokens = roundMaxOutput,
                 };
 
@@ -1290,11 +1293,12 @@ public sealed class ChatTaskManager : IDisposable
                 currentRoundRealOut = 0;
                 currentRoundRealCache = 0;
                 currentRoundDeltaOutputChars = 0;
-                currentRoundPromptChars = (roundRequest.SystemPrompt?.Length ?? 0) +
-                                          roundRequest.Messages.Sum(m => m.Content.Length + (m.ToolCalls?.Sum(tc => tc.Name.Length + tc.ArgumentsJson.Length) ?? 0));
+                currentRoundPromptChars = roundPromptChars;
 
                 var roundContentBuilder = new StringBuilder();
+                var roundReasoningBuilder = new StringBuilder();
                 var roundToolCalls = new List<AiToolCall>();
+                var dsmlFilter = new LeakedToolCallMarkupFilter(enabled: hasActiveTools);
 
                 await foreach (var chunk in provider.StreamChatAsync(
                     roundRequest,
@@ -1341,13 +1345,31 @@ public sealed class ChatTaskManager : IDisposable
                         continue;
                     }
 
-                    if (chunk.Kind == AiChunkKind.Content)
+                    currentRoundDeltaOutputChars += chunk.Text.Length;
+
+                    AiStreamChunk chunkToAppend;
+                    if (chunk.Kind == AiChunkKind.Reasoning)
                     {
-                        roundContentBuilder.Append(chunk.Text);
+                        roundReasoningBuilder.Append(chunk.Text);
+                        chunkToAppend = chunk;
+                    }
+                    else if (chunk.Kind == AiChunkKind.Content)
+                    {
+                        var visibleText = dsmlFilter.ProcessChunk(chunk.Text);
+                        if (string.IsNullOrEmpty(visibleText))
+                        {
+                            continue;
+                        }
+
+                        roundContentBuilder.Append(visibleText);
+                        chunkToAppend = chunk with { Text = visibleText };
+                    }
+                    else
+                    {
+                        chunkToAppend = chunk;
                     }
 
-                    currentRoundDeltaOutputChars += chunk.Text.Length;
-                    var elapsed = entry.AppendChunk(chunk, sw.ElapsedMilliseconds);
+                    var elapsed = entry.AppendChunk(chunkToAppend, sw.ElapsedMilliseconds);
 
                     if (elapsed - lastUiEmitMs >= throttleMs)
                     {
@@ -1366,6 +1388,14 @@ public sealed class ChatTaskManager : IDisposable
                         lastCheckpointMs = elapsed;
                         PersistProgress(entry, MessageStatus.Streaming, null);
                     }
+                }
+
+                var flushedTail = dsmlFilter.Flush();
+                if (!string.IsNullOrEmpty(flushedTail))
+                {
+                    roundContentBuilder.Append(flushedTail);
+                    entry.AppendChunk(new AiStreamChunk(AiChunkKind.Content, flushedTail), sw.ElapsedMilliseconds);
+                    NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
                 }
 
                 // Record this LLM round to the independent token usage ledger
@@ -1391,8 +1421,41 @@ public sealed class ChatTaskManager : IDisposable
                 currentRoundRealCache = 0;
                 currentRoundDeltaOutputChars = 0;
 
+                if (allowToolExecutionThisRound && dsmlFilter.ExtractedToolCalls.Count > 0)
+                {
+                    foreach (var extracted in dsmlFilter.ExtractedToolCalls)
+                    {
+                        var isDuplicate = roundToolCalls.Any(existing =>
+                            string.Equals(existing.Name, extracted.Name, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(existing.ArgumentsJson, extracted.ArgumentsJson, StringComparison.Ordinal));
+                        if (!isDuplicate)
+                        {
+                            roundToolCalls.Add(extracted);
+                        }
+                    }
+                }
+
+                if (!allowToolExecutionThisRound)
+                {
+                    if (isFinalWrapUpRound &&
+                        string.IsNullOrWhiteSpace(roundContentBuilder.ToString()) &&
+                        (dsmlFilter.DetectedLeakedMarkup || roundToolCalls.Count > 0))
+                    {
+                        needsToolFreeSynthesisRecovery = true;
+                    }
+
+                    break;
+                }
+
                 if (roundToolCalls.Count == 0)
                 {
+                    if (hasActiveTools &&
+                        dsmlFilter.DetectedLeakedMarkup &&
+                        string.IsNullOrWhiteSpace(roundContentBuilder.ToString()))
+                    {
+                        needsToolFreeSynthesisRecovery = true;
+                    }
+
                     break;
                 }
 
@@ -1401,12 +1464,14 @@ public sealed class ChatTaskManager : IDisposable
                 workingMessages.Add(new AiChatMessage(
                     ChatMessageRole.Assistant,
                     roundContentBuilder.ToString(),
-                    ToolCalls: roundToolCalls));
+                    ToolCalls: roundToolCalls,
+                    ReasoningContent: roundReasoningBuilder.Length > 0 ? roundReasoningBuilder.ToString() : null));
 
                 var notesSb = new StringBuilder();
-                if (entry.CreateSnapshot().CurrentContent.Length > 0)
+                var existingContent = entry.CreateSnapshot().CurrentContent;
+                if (existingContent.Length > 0 && !existingContent.EndsWith("\n\n", StringComparison.Ordinal))
                 {
-                    notesSb.Append("\n\n");
+                    notesSb.Append(existingContent.EndsWith('\n') ? "\n" : "\n\n");
                 }
 
                 var anyMutated = false;
@@ -1479,6 +1544,16 @@ public sealed class ChatTaskManager : IDisposable
                         ToolName: tc.Name));
                 }
 
+                if (round == MaxToolRounds - 1 &&
+                    workingMessages.Count > 0 &&
+                    string.Equals(workingMessages[^1].Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase))
+                {
+                    workingMessages[^1] = workingMessages[^1] with
+                    {
+                        Content = AttachToolBudgetExhaustedNotice(workingMessages[^1].Content, MaxToolRounds),
+                    };
+                }
+
                 if (anyMutated)
                 {
                     TodosChanged?.Invoke();
@@ -1487,6 +1562,142 @@ public sealed class ChatTaskManager : IDisposable
                 entry.AppendChunk(new AiStreamChunk(AiChunkKind.Content, notesSb.ToString()), sw.ElapsedMilliseconds);
                 PersistProgress(entry, MessageStatus.Streaming, null);
                 NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
+            }
+
+            if (needsToolFreeSynthesisRecovery)
+            {
+                entry.CancellationToken.ThrowIfCancellationRequested();
+
+                var recoveryMessages = BuildToolFreeSynthesisMessages(
+                    buildResult.Request.Messages,
+                    workingMessages,
+                    baseSystemPromptWithoutTools,
+                    resolvedModel);
+                var recoveryPromptChars = ComputePromptChars(baseSystemPromptWithoutTools, recoveryMessages);
+                var recoveryImageTokens = recoveryMessages.Sum(m => ContextWindowBuilder.EstimateAttachmentsTokens(m.Attachments));
+                var recoveryEstimatedInput = ContextWindowBuilder.EstimateTokens(recoveryPromptChars) + recoveryImageTokens;
+                var recoveryMaxOutput = _modelCatalog.ClampMaxOutputTokens(
+                    resolvedModel.MaxOutputTokens.Value,
+                    recoveryEstimatedInput,
+                    resolvedModel.ContextWindowTokens.Value);
+
+                var recoveryRequest = buildResult.Request with
+                {
+                    SystemPrompt = baseSystemPromptWithoutTools,
+                    Messages = recoveryMessages,
+                    Tools = null,
+                    ToolChoice = AiToolChoiceMode.Auto,
+                    MaxOutputTokens = recoveryMaxOutput,
+                };
+
+                currentRoundStartMs = sw.ElapsedMilliseconds;
+                currentRoundRealIn = 0;
+                currentRoundRealOut = 0;
+                currentRoundRealCache = 0;
+                currentRoundDeltaOutputChars = 0;
+                currentRoundPromptChars = recoveryPromptChars;
+
+                var recoveryFilter = new LeakedToolCallMarkupFilter(enabled: true);
+
+                await foreach (var chunk in provider.StreamChatAsync(
+                    recoveryRequest,
+                    providerConfig,
+                    apiKey,
+                    settings,
+                    entry.CancellationToken).ConfigureAwait(false))
+                {
+                    if (chunk.Kind == AiChunkKind.Usage)
+                    {
+                        if (chunk.InputTokens > 0)
+                        {
+                            currentRoundRealIn = chunk.InputTokens;
+                        }
+
+                        if (chunk.OutputTokens > 0)
+                        {
+                            currentRoundRealOut = chunk.OutputTokens;
+                        }
+
+                        if (chunk.CachedTokens > 0)
+                        {
+                            currentRoundRealCache = chunk.CachedTokens;
+                        }
+
+                        entry.RecordUsage(chunk.InputTokens, chunk.OutputTokens, chunk.CachedTokens);
+                        continue;
+                    }
+
+                    if (chunk.Kind == AiChunkKind.ToolCall || string.IsNullOrEmpty(chunk.Text))
+                    {
+                        continue;
+                    }
+
+                    currentRoundDeltaOutputChars += chunk.Text.Length;
+
+                    AiStreamChunk chunkToAppend;
+                    if (chunk.Kind == AiChunkKind.Content)
+                    {
+                        var visibleText = recoveryFilter.ProcessChunk(chunk.Text);
+                        if (string.IsNullOrEmpty(visibleText))
+                        {
+                            continue;
+                        }
+
+                        chunkToAppend = chunk with { Text = visibleText };
+                    }
+                    else
+                    {
+                        chunkToAppend = chunk;
+                    }
+
+                    var elapsed = entry.AppendChunk(chunkToAppend, sw.ElapsedMilliseconds);
+
+                    if (elapsed - lastUiEmitMs >= throttleMs)
+                    {
+                        lastUiEmitMs = elapsed;
+                        NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
+                    }
+
+                    if (elapsed - lastDockTickMs >= DockTickIntervalMs)
+                    {
+                        lastDockTickMs = elapsed;
+                        DockStateChanged?.Invoke();
+                    }
+
+                    if (elapsed - lastCheckpointMs >= CheckpointIntervalMs)
+                    {
+                        lastCheckpointMs = elapsed;
+                        PersistProgress(entry, MessageStatus.Streaming, null);
+                    }
+                }
+
+                var recoveryTail = recoveryFilter.Flush();
+                if (!string.IsNullOrEmpty(recoveryTail))
+                {
+                    entry.AppendChunk(new AiStreamChunk(AiChunkKind.Content, recoveryTail), sw.ElapsedMilliseconds);
+                    NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
+                }
+
+                var recoveryElapsed = Math.Max(0, sw.ElapsedMilliseconds - currentRoundStartMs);
+                RecordUsageToLedger(
+                    providerConfig,
+                    freshSession.Model,
+                    freshSession.Id,
+                    freshSession.Title,
+                    assistantMsg.Id,
+                    usageSource,
+                    currentRoundRealIn,
+                    currentRoundRealOut,
+                    currentRoundRealCache,
+                    currentRoundPromptChars,
+                    currentRoundDeltaOutputChars,
+                    recoveryElapsed,
+                    fallbackInputImageTokens: recoveryImageTokens);
+
+                currentRoundRealIn = 0;
+                currentRoundRealOut = 0;
+                currentRoundRealCache = 0;
+                currentRoundDeltaOutputChars = 0;
             }
 
             sw.Stop();
@@ -1772,6 +1983,164 @@ public sealed class ChatTaskManager : IDisposable
         }
 
         return sb.ToString();
+    }
+
+    private static string? AppendSystemPromptSection(string? current, string? section)
+    {
+        if (string.IsNullOrWhiteSpace(section))
+        {
+            return current;
+        }
+
+        return string.IsNullOrWhiteSpace(current)
+            ? section
+            : $"{current}\n\n---\n\n{section}";
+    }
+
+    private static int ComputePromptChars(string? systemPrompt, IReadOnlyList<AiChatMessage> messages) =>
+        (systemPrompt?.Length ?? 0) +
+        messages.Sum(m =>
+            (m.Content?.Length ?? 0) +
+            (m.ReasoningContent?.Length ?? 0) +
+            (m.ToolCalls?.Sum(tc => tc.Name.Length + tc.ArgumentsJson.Length) ?? 0));
+
+    private static string AttachToolBudgetExhaustedNotice(string resultJson, int maxRounds)
+    {
+        if (string.IsNullOrWhiteSpace(resultJson))
+        {
+            return resultJson;
+        }
+
+        try
+        {
+            if (JsonNode.Parse(resultJson) is JsonObject obj)
+            {
+                obj["notice"] = CoreStrings.ToolRoundLimitToolResultNotice(maxRounds);
+                return obj.ToJsonString();
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+        }
+
+        return resultJson;
+    }
+
+    private static List<AiChatMessage> BuildToolFreeSynthesisMessages(
+        IReadOnlyList<AiChatMessage> baseMessages,
+        List<AiChatMessage> workingMessages,
+        string? baseSystemPrompt,
+        ResolvedModelConfig resolvedModel)
+    {
+        var recoveryMessages = new List<AiChatMessage>(baseMessages);
+        if (workingMessages.Count <= baseMessages.Count)
+        {
+            return recoveryMessages;
+        }
+
+        var callMetaById = new Dictionary<string, (string Name, string Args)>(StringComparer.Ordinal);
+        var collected = new List<(string Name, string Args, string Output)>();
+
+        for (var i = baseMessages.Count; i < workingMessages.Count; i++)
+        {
+            var msg = workingMessages[i];
+            if (string.Equals(msg.Role, ChatMessageRole.Assistant, StringComparison.OrdinalIgnoreCase) &&
+                msg.ToolCalls is { Count: > 0 })
+            {
+                foreach (var tc in msg.ToolCalls)
+                {
+                    if (!string.IsNullOrWhiteSpace(tc.CallId))
+                    {
+                        callMetaById[tc.CallId] = (tc.Name, tc.ArgumentsJson);
+                    }
+                }
+
+                continue;
+            }
+
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.OrdinalIgnoreCase))
+            {
+                var toolName = !string.IsNullOrWhiteSpace(msg.ToolName) ? msg.ToolName : "tool";
+                var toolArgs = "{}";
+                if (!string.IsNullOrWhiteSpace(msg.ToolCallId) &&
+                    callMetaById.TryGetValue(msg.ToolCallId, out var meta))
+                {
+                    if (!string.IsNullOrWhiteSpace(meta.Name))
+                    {
+                        toolName = meta.Name;
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(meta.Args))
+                    {
+                        toolArgs = meta.Args;
+                    }
+                }
+
+                collected.Add((toolName, toolArgs, msg.Content ?? string.Empty));
+            }
+        }
+
+        if (collected.Count == 0)
+        {
+            return recoveryMessages;
+        }
+
+        var baseChars = ComputePromptChars(baseSystemPrompt, baseMessages);
+        var baseImageTokens = baseMessages.Sum(m => ContextWindowBuilder.EstimateAttachmentsTokens(m.Attachments));
+        var contextWindow = resolvedModel.ContextWindowTokens.Value > 0 ? resolvedModel.ContextWindowTokens.Value : 128_000;
+        var minOutputReserve = Math.Min(resolvedModel.MaxOutputTokens.Value, Math.Max(2048, contextWindow / 5));
+        var remainingInputTokens = Math.Max(2048, contextWindow - minOutputReserve - ContextWindowBuilder.EstimateTokens(baseChars) - baseImageTokens);
+        var totalBudget = Math.Clamp((int)(remainingInputTokens / 0.55), 4_000, 60_000);
+
+        var dossierSb = new StringBuilder(Math.Min(totalBudget, 16_384));
+        var remainingBudget = totalBudget;
+
+        for (var i = 0; i < collected.Count && remainingBudget > 120; i++)
+        {
+            var (toolName, toolArgs, output) = collected[i];
+            var remainingEntries = collected.Count - i;
+            var entryBudget = Math.Max(400, remainingBudget / remainingEntries);
+
+            var compactArgs = toolArgs.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
+            if (compactArgs.Length > 240)
+            {
+                compactArgs = compactArgs[..240] + "…";
+            }
+
+            var header = CoreStrings.ToolSynthesisDossierCallHeader(i + 1, toolName, compactArgs);
+            var bodyBudget = Math.Max(200, entryBudget - header.Length - 8);
+            var trimmedOutput = output.Trim();
+            if (trimmedOutput.Length > bodyBudget)
+            {
+                trimmedOutput = trimmedOutput[..bodyBudget] + "\n" + CoreStrings.ToolSynthesisDossierTruncated;
+            }
+
+            var startLen = dossierSb.Length;
+            if (dossierSb.Length > 0)
+            {
+                dossierSb.Append("\n\n");
+            }
+
+            dossierSb.Append(header).Append('\n').Append(trimmedOutput);
+            remainingBudget -= Math.Max(0, dossierSb.Length - startLen);
+        }
+
+        var suffix = CoreStrings.ToolSynthesisRecoveryUserSuffix(dossierSb.ToString());
+        for (var i = recoveryMessages.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(recoveryMessages[i].Role, ChatMessageRole.User, StringComparison.OrdinalIgnoreCase))
+            {
+                var existingUser = recoveryMessages[i];
+                var merged = string.IsNullOrWhiteSpace(existingUser.Content)
+                    ? suffix
+                    : $"{existingUser.Content.TrimEnd()}\n\n---\n\n{suffix}";
+                recoveryMessages[i] = existingUser with { Content = merged };
+                return recoveryMessages;
+            }
+        }
+
+        recoveryMessages.Add(new AiChatMessage(ChatMessageRole.User, suffix));
+        return recoveryMessages;
     }
 
     private static string BuildNotificationPreview(string content)

@@ -522,4 +522,23 @@ public static partial class CoreStrings
     public static string WebFetchSuccessNote(string safeTitle, string url, int charCount) => AppLocalization.IsZh
         ? string.Create(CultureInfo.InvariantCulture, $"> **网页读取** · 已提取 [{safeTitle}]({url})（{charCount:N0} 字）")
         : string.Create(CultureInfo.InvariantCulture, $"> **Fetch Webpage** · Extracted [{safeTitle}]({url}) ({charCount:N0} chars)");
+
+    // Multi-round tool budget wrap-up & synthesis recovery prompts
+    public static string ToolRoundLimitFinalSystemHint => AppLocalization.T(
+        "【工具调用轮次已达上限】当前轮次已禁止继续调用任何工具。请立即基于前面已收集到的搜索、网页与工具结果，直接整理并输出完整、清晰的最终回答（若有部分网页抓取失败或超时，简要说明即可）。严禁再发起工具调用，严禁输出任何原始工具调用标记（如 DSML/XML 标签）。",
+        "[Tool Call Limit Reached] Further tool calls are disabled for this turn. Immediately synthesize a complete, clear final answer directly from the search, webpage, and tool results already gathered above (briefly noting any pages that failed or timed out). Do NOT invoke any more tools or output raw tool-call markup (such as DSML/XML tags).");
+
+    public static string ToolRoundLimitToolResultNotice(int maxRounds) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"已达到本轮最大工具调用轮次上限（{maxRounds}/{maxRounds}），后续禁止再调用任何工具。请直接基于以上已收集的资料输出最终回答。")
+        : string.Create(CultureInfo.InvariantCulture, $"Maximum tool-call rounds reached ({maxRounds}/{maxRounds}). No further tool calls are permitted. Deliver your final answer directly based on the gathered results above.");
+
+    public static string ToolSynthesisRecoveryUserSuffix(string toolDossier) => AppLocalization.IsZh
+        ? $"【本轮已收集的工具与联网检索资料】\n以下是前序步骤已完成的搜索、网页正文提取与工具执行结果（部分失败或超时项已如实保留）。请直接基于这些资料完整回答上述问题，并用 Markdown 链接标注参考来源；本轮不要调用任何工具，也不要输出任何工具调用标记。\n\n{toolDossier}"
+        : $"[Collected Tool & Web Research Results]\nBelow are the search results, extracted webpage contents, and tool outputs gathered in earlier steps (including any failed or timed-out items). Answer the user's question directly and thoroughly using these results, citing sources as Markdown links. Do NOT invoke any tools or emit any tool-call markup.\n\n{toolDossier}";
+
+    public static string ToolSynthesisDossierCallHeader(int index, string toolName, string argsPreview) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"### 工具结果 {index}：`{toolName}`（参数：{argsPreview}）")
+        : string.Create(CultureInfo.InvariantCulture, $"### Tool Result {index}: `{toolName}` (args: {argsPreview})");
+
+    public static string ToolSynthesisDossierTruncated => AppLocalization.T("[已截断]", "[Truncated]");
 }

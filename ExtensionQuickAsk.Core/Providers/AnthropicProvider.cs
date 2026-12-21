@@ -414,6 +414,9 @@ public sealed class AnthropicProvider : AiProviderBase
                 cacheBreakpointsUsed++;
             }
 
+            // Keep tools attached even when request.ToolChoice == AiToolChoiceMode.None (final wrap-up round):
+            // Anthropic Messages API requires `tools` whenever `messages` contains `tool_use`/`tool_result` blocks,
+            // and rejects `tool_choice: {"type":"none"}` in that state. Final wrap-up is enforced via prompt + client guard.
             root["tools"] = toolsArr;
         }
 

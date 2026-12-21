@@ -221,6 +221,11 @@ public sealed class LocalizationTests
             AssertNoCjk(MarkdownImageProcessor.ImageOutputSystemHint, "ImageOutputSystemHint");
             AssertNoCjk(TodoAiToolExecutor.BuildToolSystemHint(), "TodoAiToolExecutor.BuildToolSystemHint");
             AssertNoCjk(WebSearchAiToolExecutor.BuildToolSystemHint(), "WebSearchAiToolExecutor.BuildToolSystemHint");
+            AssertNoCjk(CoreStrings.ToolRoundLimitFinalSystemHint, "ToolRoundLimitFinalSystemHint");
+            AssertNoCjk(CoreStrings.ToolRoundLimitToolResultNotice(5), "ToolRoundLimitToolResultNotice");
+            AssertNoCjk(CoreStrings.ToolSynthesisRecoveryUserSuffix("sample"), "ToolSynthesisRecoveryUserSuffix");
+            AssertNoCjk(CoreStrings.ToolSynthesisDossierCallHeader(1, "web_search", "{}"), "ToolSynthesisDossierCallHeader");
+            AssertNoCjk(CoreStrings.ToolSynthesisDossierTruncated, "ToolSynthesisDossierTruncated");
 
             // Custom presets & protocols
             foreach (var preset in catalog.GetCustomPresets())

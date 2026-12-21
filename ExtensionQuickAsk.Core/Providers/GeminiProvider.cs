@@ -39,6 +39,7 @@ public sealed class GeminiProvider : AiProviderBase
             ? ProviderProtocols.ResolveGeminiInteractionsEndpoint(config.BaseUrl, forStreaming: true)
             : ResolveStreamEndpoint(config.BaseUrl, request.Model);
         var allowTools = request.Tools is { Count: > 0 };
+        var allowToolConfig = allowTools && request.ToolChoice == AiToolChoiceMode.None;
         var allowTemperature = request.SupportsTemperature && request.Temperature.HasValue;
         var allowThinkingSummaries = true;
         var allowThinkingLevel = true;
@@ -51,7 +52,7 @@ public sealed class GeminiProvider : AiProviderBase
                 includeThinkingSummaries: allowThinkingSummaries,
                 includeThinkingLevel: allowThinkingLevel,
                 includeGenerationConfig: allowGenerationConfig)
-            : BuildGeminiPayload(request, includeTools: allowTools, includeTemperature: allowTemperature);
+            : BuildGeminiPayload(request, includeTools: allowTools, includeTemperature: allowTemperature, includeToolConfig: allowToolConfig);
         var connectTimeout = ResolveConnectTimeout(globalSettings);
         var streamIdleTimeout = ResolveStreamIdleTimeout(globalSettings);
         var connectDisplaySeconds = ResolveDisplayTimeoutSeconds(connectTimeout, globalSettings.TimeoutSeconds);
@@ -69,15 +70,28 @@ public sealed class GeminiProvider : AiProviderBase
                 try
                 {
                     response = await SendGeminiPostAsync(client, endpoint, jsonPayload, apiKey, config, isInteractionsApi, connectCts.Token).ConfigureAwait(false);
-                    var maxFallbackAttempts = isInteractionsApi ? 4 : 2;
+                    var maxFallbackAttempts = isInteractionsApi ? 4 : 3;
                     for (var attempt = 0; attempt < maxFallbackAttempts && response.StatusCode == System.Net.HttpStatusCode.BadRequest; attempt++)
                     {
                         var errBody = await response.Content.ReadAsStringAsync(connectCts.Token).ConfigureAwait(false);
+                        if (!isInteractionsApi && allowToolConfig &&
+                            (errBody.Contains("toolConfig", StringComparison.OrdinalIgnoreCase) ||
+                             errBody.Contains("functionCallingConfig", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            response.Dispose();
+                            response = null;
+                            allowToolConfig = false;
+                            var fallbackPayload = BuildGeminiPayload(request, includeTools: allowTools, includeTemperature: allowTemperature, includeToolConfig: false);
+                            response = await SendGeminiPostAsync(client, endpoint, fallbackPayload, apiKey, config, isInteractionsApi: false, connectCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+
                         if (allowTools && OpenAiCompatibleProvider.IsUnsupportedToolsError(errBody))
                         {
                             response.Dispose();
                             response = null;
                             allowTools = false;
+                            allowToolConfig = false;
                             var fallbackPayload = isInteractionsApi
                                 ? BuildGeminiInteractionsPayload(
                                     request,
@@ -86,7 +100,7 @@ public sealed class GeminiProvider : AiProviderBase
                                     includeThinkingSummaries: allowThinkingSummaries,
                                     includeThinkingLevel: allowThinkingLevel,
                                     includeGenerationConfig: allowGenerationConfig)
-                                : BuildGeminiPayload(request, includeTools: false, includeTemperature: allowTemperature);
+                                : BuildGeminiPayload(request, includeTools: false, includeTemperature: allowTemperature, includeToolConfig: false);
                             response = await SendGeminiPostAsync(client, endpoint, fallbackPayload, apiKey, config, isInteractionsApi, connectCts.Token).ConfigureAwait(false);
                             continue;
                         }
@@ -104,7 +118,7 @@ public sealed class GeminiProvider : AiProviderBase
                                     includeThinkingSummaries: allowThinkingSummaries,
                                     includeThinkingLevel: allowThinkingLevel,
                                     includeGenerationConfig: allowGenerationConfig)
-                                : BuildGeminiPayload(request, includeTools: allowTools, includeTemperature: false);
+                                : BuildGeminiPayload(request, includeTools: allowTools, includeTemperature: false, includeToolConfig: allowToolConfig);
                             response = await SendGeminiPostAsync(client, endpoint, fallbackPayload, apiKey, config, isInteractionsApi, connectCts.Token).ConfigureAwait(false);
                             continue;
                         }
@@ -716,7 +730,11 @@ public sealed class GeminiProvider : AiProviderBase
         return root.ToJsonString();
     }
 
-    private static string BuildGeminiPayload(AiChatRequest request, bool includeTools = true, bool includeTemperature = true)
+    private static string BuildGeminiPayload(
+        AiChatRequest request,
+        bool includeTools = true,
+        bool includeTemperature = true,
+        bool includeToolConfig = true)
     {
         var hasImages = request.Messages.Any(m => m.Attachments is { Count: > 0 } atts && atts.Any(a => a.IsImage && !string.IsNullOrEmpty(a.Base64Data)));
         var hasTools = includeTools && request.Tools is { Count: > 0 };
@@ -947,6 +965,17 @@ public sealed class GeminiProvider : AiProviderBase
             var toolContainer = new JsonArray();
             toolContainer.Add((JsonNode)new JsonObject { ["functionDeclarations"] = decls });
             root["tools"] = toolContainer;
+
+            if (includeToolConfig && request.ToolChoice == AiToolChoiceMode.None)
+            {
+                root["toolConfig"] = new JsonObject
+                {
+                    ["functionCallingConfig"] = new JsonObject
+                    {
+                        ["mode"] = "NONE",
+                    },
+                };
+            }
         }
 
         return root.ToJsonString();

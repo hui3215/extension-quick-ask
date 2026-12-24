@@ -21,5 +21,6 @@
   <ItemGroup>
     <EmbeddedResource Include="..\catalog\models.yaml" LogicalName="ExtensionQuickAsk.Core.Catalog.models.yaml" Link="Catalog\models.yaml" />
     <EmbeddedResource Include="Rendering\Corpus\*.md" />
+    <EmbeddedResource Include="Skills\BuiltIn\**\*.md" />
   </ItemGroup>
 </Project>

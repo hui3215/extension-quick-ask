@@ -1,10 +1,12 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Rendering.CodeBlocks;
 using ExtensionQuickAsk.Core.Rendering.Mermaid;
 using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Skills;
 using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Rendering;
@@ -219,10 +221,76 @@ public static class RenderDebugExporter
             filesWritten += 2;
         }
 
+        // Export developer-only built-in skill composition snapshot for offline verification
+        var skillSnapshot = BuildBuiltInSkillSnapshotMarkdown();
+        File.WriteAllText(Path.Combine(runDir, "builtin_skill_snapshot.md"), skillSnapshot, Encoding.UTF8);
+        filesWritten++;
+
         File.WriteAllText(Path.Combine(runDir, "SUMMARY.md"), summaryBuilder.ToString(), Encoding.UTF8);
         filesWritten++;
 
         return new RenderDebugExportResult(runDir, samples.Count, filesWritten);
+    }
+
+    private static string BuildBuiltInSkillSnapshotMarkdown()
+    {
+        var registry = BuiltInSkillRegistry.Default;
+        var sb = new StringBuilder(4096);
+        sb.AppendLine("# Built-in Skill Composition Snapshot (Developer Only)");
+        sb.AppendLine();
+        sb.AppendLine(CultureInfo.InvariantCulture, $"- Registered built-in skills: {registry.AllSkills.Count}");
+        foreach (var skill in registry.AllSkills)
+        {
+            sb.AppendLine(CultureInfo.InvariantCulture, $"  - `{skill.Id}` v{skill.Version} (priority={skill.Priority}, activation={skill.Activation}, topics={skill.Topics.Count})");
+            foreach (var topic in skill.Topics)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"    - `{topic.Id}` (priority={topic.Priority}, flags=[{string.Join(", ", topic.RequiredFlags)}], webTrigger={topic.TriggerWhenWebToolsActive})");
+            }
+        }
+
+        sb.AppendLine();
+
+        var scenarios = new (string Label, SkillResolutionContext Context)[]
+        {
+            ("AllEnabled / Casual Chat", new SkillResolutionContext(RenderFeatureFlags.AllEnabled, MermaidRenderMode.LocalOnly, HasActiveWebTools: false, LatestUserPrompt: "Hello, how are you today?")),
+            ("AllEnabled / Code + CodeGroup", new SkillResolutionContext(RenderFeatureFlags.AllEnabled, MermaidRenderMode.LocalOnly, HasActiveWebTools: false, LatestUserPrompt: "Compare pnpm and yarn install commands and show a TypeScript config diff")),
+            ("AllEnabled / Mermaid Diagram", new SkillResolutionContext(RenderFeatureFlags.AllEnabled, MermaidRenderMode.LocalOnly, HasActiveWebTools: false, LatestUserPrompt: "Draw an OAuth2 authorization sequence diagram")),
+            ("AllEnabled / Math + Table", new SkillResolutionContext(RenderFeatureFlags.AllEnabled, MermaidRenderMode.LocalOnly, HasActiveWebTools: false, LatestUserPrompt: "Derive the attention softmax formula and summarize in a comparison table")),
+            ("AllEnabled / Web Search Active", new SkillResolutionContext(RenderFeatureFlags.AllEnabled, MermaidRenderMode.LocalOnly, HasActiveWebTools: true, LatestUserPrompt: "Search latest .NET 10 release highlights")),
+            ("Legacy Flags / Mermaid Off", new SkillResolutionContext(RenderFeatureFlags.Legacy, MermaidRenderMode.Off, HasActiveWebTools: false, LatestUserPrompt: "Show code diff and draw flowchart")),
+        };
+
+        foreach (var (label, ctx) in scenarios)
+        {
+            var composed = BuiltInSkillComposer.Compose(ctx, registry);
+            sb.AppendLine(CultureInfo.InvariantCulture, $"## Scenario: {label}");
+            sb.AppendLine();
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- Active skills: `{string.Join(", ", composed.ActiveSkillIds)}`");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- Active topics: `{(composed.ActiveTopicIds.Count == 0 ? "(none)" : string.Join(", ", composed.ActiveTopicIds))}`");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"- Estimated size: {composed.EstimatedChars} chars (~{composed.EstimatedTokens} conservative tokens)");
+            sb.AppendLine();
+            if (!string.IsNullOrWhiteSpace(composed.StableCoreBlock))
+            {
+                sb.AppendLine("### Layer 1 · Stable Core");
+                sb.AppendLine();
+                sb.AppendLine("````markdown");
+                sb.AppendLine(composed.StableCoreBlock);
+                sb.AppendLine("````");
+                sb.AppendLine();
+            }
+
+            if (!string.IsNullOrWhiteSpace(composed.DynamicReferenceBlock))
+            {
+                sb.AppendLine("### Layer 2 · Dynamic References");
+                sb.AppendLine();
+                sb.AppendLine("````markdown");
+                sb.AppendLine(composed.DynamicReferenceBlock);
+                sb.AppendLine("````");
+                sb.AppendLine();
+            }
+        }
+
+        return sb.ToString();
     }
 
     private static string FormatMermaidConfigDiagnostic(int index, SanitizedMermaidConfig cfg, NativeMermaidRenderResult? render = null)

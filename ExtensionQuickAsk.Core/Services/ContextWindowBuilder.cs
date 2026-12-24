@@ -51,7 +51,9 @@ public static class ContextWindowBuilder
         string? injectedMemoryBlock = null,
         int injectedMemoryCount = 0,
         ResolvedModelConfig? resolvedModel = null,
-        int maxImageHistoryTurns = DefaultMaxImageHistoryTurns)
+        int maxImageHistoryTurns = DefaultMaxImageHistoryTurns,
+        string? injectedSkillCoreBlock = null,
+        string? injectedSkillDynamicBlock = null)
     {
         var effectiveContextWindow = resolvedModel?.ContextWindowTokens.Value is > 0
             ? resolvedModel.ContextWindowTokens.Value
@@ -192,7 +194,15 @@ public static class ContextWindowBuilder
 
         var rawEntryList = new List<(AiChatMessage Message, int TurnIndex, int Chars, int ImageTokens)>(rawEntries);
 
-        var mergedSystemPrompt = MergeSystemPromptWithMemoryAndSummaries(baseSystemPrompt, cleanMemoryBlock, summaryBlocks);
+        var cleanSkillCoreBlock = string.IsNullOrWhiteSpace(injectedSkillCoreBlock) ? null : injectedSkillCoreBlock.Trim();
+        var cleanSkillDynamicBlock = string.IsNullOrWhiteSpace(injectedSkillDynamicBlock) ? null : injectedSkillDynamicBlock.Trim();
+
+        var mergedSystemPrompt = MergeSystemPromptSections(
+            baseSystemPrompt,
+            cleanSkillCoreBlock,
+            summaryBlocks,
+            cleanMemoryBlock,
+            cleanSkillDynamicBlock);
         var systemChars = mergedSystemPrompt?.Length ?? 0;
 
         // Truncate oldest conversation messages when estimated input (text + images) exceeds budget.
@@ -268,7 +278,9 @@ public static class ContextWindowBuilder
         string? injectedMemoryBlock = null,
         int injectedMemoryCount = 0,
         ResolvedModelConfig? resolvedModel = null,
-        int maxImageHistoryTurns = DefaultMaxImageHistoryTurns)
+        int maxImageHistoryTurns = DefaultMaxImageHistoryTurns,
+        string? injectedSkillCoreBlock = null,
+        string? injectedSkillDynamicBlock = null)
     {
         var baseResult = BuildRequest(
             session,
@@ -280,7 +292,9 @@ public static class ContextWindowBuilder
             injectedMemoryBlock: injectedMemoryBlock,
             injectedMemoryCount: injectedMemoryCount,
             resolvedModel: resolvedModel,
-            maxImageHistoryTurns: maxImageHistoryTurns);
+            maxImageHistoryTurns: maxImageHistoryTurns,
+            injectedSkillCoreBlock: injectedSkillCoreBlock,
+            injectedSkillDynamicBlock: injectedSkillDynamicBlock);
         var messages = new List<AiChatMessage>(baseResult.Request.Messages);
 
         var partial = pausedAssistantMessage.Content?.TrimEnd() ?? string.Empty;
@@ -643,15 +657,23 @@ public static class ContextWindowBuilder
         return entries.GetRange(startIdx, entries.Count - startIdx);
     }
 
-    private static string? MergeSystemPromptWithMemoryAndSummaries(
+    private static string? MergeSystemPromptSections(
         string? baseSystemPrompt,
+        string? skillCoreBlock,
+        List<string> summaries,
         string? memoryBlock,
-        List<string> summaries)
+        string? skillDynamicBlock)
     {
-        var sections = new List<string>(3);
+        // Order: [BaseSystemPrompt] -> [BuiltInSkillCore (stable cache prefix)] -> [LongTermMemory] -> [ContextSummaries] -> [BuiltInSkillDynamic]
+        var sections = new List<string>(5);
         if (!string.IsNullOrWhiteSpace(baseSystemPrompt))
         {
             sections.Add(baseSystemPrompt);
+        }
+
+        if (!string.IsNullOrWhiteSpace(skillCoreBlock))
+        {
+            sections.Add(skillCoreBlock);
         }
 
         if (!string.IsNullOrWhiteSpace(memoryBlock))
@@ -662,6 +684,11 @@ public static class ContextWindowBuilder
         if (summaries.Count > 0)
         {
             sections.Add(CoreStrings.ContextHistorySummaryHeader + "\n" + string.Join("\n\n", summaries));
+        }
+
+        if (!string.IsNullOrWhiteSpace(skillDynamicBlock))
+        {
+            sections.Add(skillDynamicBlock);
         }
 
         return sections.Count == 0 ? null : string.Join("\n\n---\n\n", sections);

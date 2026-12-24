@@ -7,6 +7,7 @@ using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
+using ExtensionQuickAsk.Core.Skills;
 using ExtensionQuickAsk.Core.Storage;
 
 namespace ExtensionQuickAsk.Core.Services;
@@ -1198,6 +1199,20 @@ public sealed class ChatTaskManager : IDisposable
             }
 
             var resolvedModel = _modelCatalog.ResolveModel(providerConfig, freshSession.Model, settings);
+            var storedToolConfigs = _repository.GetAllAiToolConfigs();
+            var activeToolsResolution = AiToolRegistry.ResolveActiveTools(settings, freshSession, storedToolConfigs, forceWebSearch);
+            var hasActiveTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.Definitions.Count > 0;
+            var hasActiveWebTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.ActiveWebToolNames.Count > 0;
+            var latestUserPrompt = eligibleMessages
+                .LastOrDefault(m => string.Equals(m.Role, ChatMessageRole.User, StringComparison.OrdinalIgnoreCase))
+                ?.Content;
+
+            var skillPrompt = BuiltInSkillComposer.Compose(SkillResolutionContext.FromSettings(
+                settings,
+                hasActiveWebTools: hasActiveWebTools,
+                latestUserPrompt: latestUserPrompt,
+                modelContextWindowTokens: resolvedModel.ContextWindowTokens.Value));
+
             var buildResult = isContinuation
                 ? ContextWindowBuilder.BuildContinuationRequest(
                     freshSession,
@@ -1208,7 +1223,9 @@ public sealed class ChatTaskManager : IDisposable
                     modelContextWindowTokens: resolvedModel.ContextWindowTokens.Value,
                     injectedMemoryBlock: memoryResult.FormattedPromptBlock,
                     injectedMemoryCount: memoryResult.SelectedMemories.Count,
-                    resolvedModel: resolvedModel)
+                    resolvedModel: resolvedModel,
+                    injectedSkillCoreBlock: skillPrompt.StableCoreBlock,
+                    injectedSkillDynamicBlock: skillPrompt.DynamicReferenceBlock)
                 : ContextWindowBuilder.BuildRequest(
                     freshSession,
                     eligibleMessages,
@@ -1219,10 +1236,10 @@ public sealed class ChatTaskManager : IDisposable
                     modelContextWindowTokens: resolvedModel.ContextWindowTokens.Value,
                     injectedMemoryBlock: memoryResult.FormattedPromptBlock,
                     injectedMemoryCount: memoryResult.SelectedMemories.Count,
-                    resolvedModel: resolvedModel);
+                    resolvedModel: resolvedModel,
+                    injectedSkillCoreBlock: skillPrompt.StableCoreBlock,
+                    injectedSkillDynamicBlock: skillPrompt.DynamicReferenceBlock);
 
-            var storedToolConfigs = _repository.GetAllAiToolConfigs();
-            var activeToolsResolution = AiToolRegistry.ResolveActiveTools(settings, freshSession, storedToolConfigs, forceWebSearch);
             var baseSystemPromptWithoutTools = buildResult.Request.SystemPrompt;
             var effectiveSystemPrompt = baseSystemPromptWithoutTools;
 
@@ -1238,21 +1255,6 @@ public sealed class ChatTaskManager : IDisposable
                     forceWebSearch: forceWebSearch,
                     enabledToolNames: activeToolsResolution.ActiveWebToolNames);
                 effectiveSystemPrompt = AppendSystemPromptSection(effectiveSystemPrompt, webHint);
-            }
-
-            var hasActiveTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.Definitions.Count > 0;
-            var hasActiveWebTools = resolvedModel.SupportsToolCalling.Value && activeToolsResolution.ActiveWebToolNames.Count > 0;
-            var latestUserPrompt = buildResult.Request.Messages
-                .LastOrDefault(m => string.Equals(m.Role, ChatMessageRole.User, StringComparison.OrdinalIgnoreCase))
-                ?.Content;
-
-            // Inject concise image display guidance only when web tools are active or the prompt asks for visual/image output,
-            // avoiding wasted Chinese system prompt tokens on plain text or coding queries.
-            if (MarkdownImageProcessor.ShouldInjectImageOutputHint(latestUserPrompt, hasActiveWebTools))
-            {
-                var imageHint = MarkdownImageProcessor.ImageOutputSystemHint;
-                baseSystemPromptWithoutTools = AppendSystemPromptSection(baseSystemPromptWithoutTools, imageHint);
-                effectiveSystemPrompt = AppendSystemPromptSection(effectiveSystemPrompt, imageHint);
             }
 
             var workingMessages = new List<AiChatMessage>(buildResult.Request.Messages);

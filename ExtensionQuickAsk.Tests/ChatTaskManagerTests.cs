@@ -478,23 +478,25 @@ public sealed class ChatTaskManagerTests : IDisposable
                 EnableTodoToolsInChat = false,
             });
 
-        // 1. Plain English coding prompt without web search -> NO ImageOutputSystemHint injected
+        // 1. Plain English coding prompt without web search -> NO Images & Web Citations reference injected
         var s1 = manager.CreateSession(useWebSearch: false);
         manager.StartPrompt(s1.Id, "Explain quicksort complexity in Rust");
         await WaitUntilAsync(() => !manager.IsSessionRunning(s1.Id), 3000);
-        Assert.DoesNotContain(MarkdownImageProcessor.ImageOutputSystemHint, capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+        Assert.DoesNotContain("### Reference: Images & Web Citations", capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
 
-        // 2. Image-intent prompt without web search -> concise ImageOutputSystemHint IS injected
+        // 2. Image-intent prompt without web search -> Built-in Images & Web Citations reference IS injected
         manager.StartPrompt(s1.Id, "请用 SVG 画一张系统架构图");
         await WaitUntilAsync(() => !manager.IsSessionRunning(s1.Id), 3000);
-        Assert.Contains(MarkdownImageProcessor.ImageOutputSystemHint, capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("### Reference: Images & Web Citations", capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("data:image", capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
 
-        // 3. Session with active web tools -> concise ImageOutputSystemHint IS injected
+        // 3. Session with active web tools -> Built-in Images & Web Citations reference IS injected
         webEnabled = true;
         var s2 = manager.CreateSession(useWebSearch: true);
         manager.StartPrompt(s2.Id, "最新 .NET 10 发布说明");
         await WaitUntilAsync(() => !manager.IsSessionRunning(s2.Id), 3000);
-        Assert.Contains(MarkdownImageProcessor.ImageOutputSystemHint, capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("### Reference: Images & Web Citations", capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("Web Search Citations", capturedRequests[^1].SystemPrompt ?? string.Empty, StringComparison.Ordinal);
     }
 
     [Fact]

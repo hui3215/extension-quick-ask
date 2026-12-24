@@ -86,11 +86,11 @@ internal static partial class UiStrings
 
     public static string SettingMermaidModeLabel => AppLocalization.T("Mermaid 图表渲染隐私策略", "Mermaid Diagram Rendering Privacy");
     public static string SettingMermaidModeDesc => AppLocalization.T(
-        "默认仅使用本地离线 WebView2 渲染，绝不将图表源码发送到任何第三方公网服务器",
-        "Defaults to offline local WebView2 rendering so diagram source is never sent to third-party servers");
+        "默认仅使用本地离线渲染，绝不将图表源码外发；若选择在线模式，图表源码将发送给第三方公网服务，且不受 Fluent 主题、宽松模式与配置白名单控制",
+        "Defaults to offline local rendering so diagram source never leaves your PC. Online modes send diagram source to third-party servers and do not apply Fluent theming, lenient repair, or config whitelisting.");
     public static string SettingMermaidLocalOnly => AppLocalization.T("仅本地离线渲染（推荐 · 零外发）", "Local Offline Only (Recommended · Private)");
-    public static string SettingMermaidLocalFallback => AppLocalization.T("本地优先，失败时允许在线回退", "Local First, Online Fallback");
-    public static string SettingMermaidOnlineOnly => AppLocalization.T("仅在线渲染（kroki.io / mermaid.ink）", "Online Only (kroki.io / mermaid.ink)");
+    public static string SettingMermaidLocalFallback => AppLocalization.T("本地优先，失败时允许在线回退（外发第三方）", "Local First, Online Fallback (Sends to 3rd Party)");
+    public static string SettingMermaidOnlineOnly => AppLocalization.T("仅在线渲染（kroki.io / mermaid.ink · 外发第三方）", "Online Only (kroki.io / mermaid.ink · 3rd Party)");
     public static string SettingMermaidOff => AppLocalization.T("关闭图表渲染（仅保留源码块）", "Off (Keep Code Blocks Only)");
 
     public static string SettingRemoteImagesLabel => AppLocalization.T("允许自动加载 AI 输出中的远程图片", "Auto-Load Remote Images in Responses");
@@ -155,6 +155,87 @@ internal static partial class UiStrings
     public static string SettingShowEstimatedCostDesc => AppLocalization.T(
         "基于本地模型单价表在统计看板与报告中展示参考 USD 费用（本地纯计算，不产生外部请求）",
         "Display reference USD cost estimates from the local pricing table (computed locally, no network requests)");
+
+    // Rendering module feature flags (Spec 12.6)
+    public static string SettingRenderAdaptiveProseLabel => AppLocalization.T(
+        "[渲染] 新版正文渲染（ChatGPT 版式 + 归一化）",
+        "[Rendering] New Prose Renderer (ChatGPT Layout + Normalization)");
+    public static string SettingRenderAdaptiveProseDesc => AppLocalization.T(
+        "启用 Markdown 归一化（统一 \\( \\)/\\[ \\] 公式、HTML 标签降级、中文软换行拼接、行内公式 Unicode 转换）及新版正文排版；关闭则使用原有 MarkdownContent 渲染",
+        "Enable Markdown normalization (\\( \\)/\\[ \\] math delimiters, HTML tag downgrade, CJK soft line joins, inline Unicode math) and new prose layout; disable to revert to legacy MarkdownContent.");
+
+    public static string SettingRenderFluentCodeCardLabel => AppLocalization.T(
+        "[渲染] Fluent 风格代码卡片",
+        "[Rendering] Fluent Design Code Cards");
+    public static string SettingRenderFluentCodeCardDesc => AppLocalization.T(
+        "使用 Fluent Caption 顶栏、Visual Studio 2022 语义配色（去粗体）与长代码折叠展开；关闭则恢复原有代码卡片样式",
+        "Use Fluent Caption header, Visual Studio 2022 semantic colors (non-bold keywords), and long-code collapse expander; disable for legacy code cards.");
+
+    public static string SettingCodeBlockStyleLabel => AppLocalization.T(
+        "[渲染] 代码块视觉风格",
+        "[Rendering] Code Block Visual Style");
+    public static string SettingCodeBlockStyleDesc => AppLocalization.T(
+        "选择代码块呈现方式：VitePress Mac 风格（纯原生组件，红黄绿三点、行号竖线、代码组标签、高亮/聚焦/Diff 色带，直接鼠标划选）、Fluent 2 卡片或经典卡片",
+        "Choose how code blocks render: VitePress Mac Style (pure-native elements with Mac traffic lights, line-number divider, code-group tabs, highlight/focus/diff bands & direct text selection), Fluent 2 Card, or Legacy Card.");
+    public static string SettingCodeBlockStyleVitePress => AppLocalization.T(
+        "VitePress Mac 风格（推荐 · 纯原生可选文本）",
+        "VitePress Mac Style (Recommended · Pure Native)");
+    public static string SettingCodeBlockStyleFluent => AppLocalization.T(
+        "Fluent 2 卡片（原生文本卡片）",
+        "Fluent 2 Card (Native Text Card)");
+    public static string SettingCodeBlockStyleLegacy => AppLocalization.T(
+        "经典卡片（Legacy）",
+        "Legacy Card");
+
+    public static string SettingShowCodeLineNumbersLabel => AppLocalization.T(
+        "[渲染] 代码块默认显示行号",
+        "[Rendering] Show Code Line Numbers by Default");
+    public static string SettingShowCodeLineNumbersDesc => AppLocalization.T(
+        "与 VitePress 一致默认显示行号与右侧竖线；单个代码块仍可通过 :no-line-numbers 或 :line-numbers[=起始行] 覆盖",
+        "Matches VitePress defaults by showing line numbers and vertical divider; individual blocks can still override via :no-line-numbers or :line-numbers[=start].");
+
+    public static string SettingRenderFluentReasoningLabel => AppLocalization.T(
+        "[渲染] Fluent 折叠思考面板",
+        "[Rendering] Fluent Collapsible Reasoning Panel");
+    public static string SettingRenderFluentReasoningDesc => AppLocalization.T(
+        "将推理模型的思考过程渲染为 Fluent Expander 风格卡片；关闭则恢复原有引用块摘要样式",
+        "Render reasoning traces as a Fluent Expander card; disable to revert to the legacy blockquote summary.");
+
+    public static string SettingRenderCitationPillsLabel => AppLocalization.T(
+        "[渲染] 联网引用来源标签按钮",
+        "[Rendering] Web Citation Source Pills");
+    public static string SettingRenderCitationPillsDesc => AppLocalization.T(
+        "将正文中的 [1] 引用标注转换为内联域名标签，并在文末显示来源按钮栏；关闭则使用普通 Markdown 来源列表",
+        "Turn inline [1] references into domain pills and display a source action bar below replies; disable for a plain Markdown list.");
+
+    public static string SettingRenderNativeMermaidLabel => AppLocalization.T(
+        "[渲染] 原生 Direct2D Mermaid 引擎",
+        "[Rendering] Native Direct2D Mermaid Engine");
+    public static string SettingRenderNativeMermaidDesc => AppLocalization.T(
+        "使用 100% 原生 Direct2D + DirectWrite Fluent 引擎离屏绘制全部 35 种 Mermaid 图表（零 WebView）；关闭则仅保留源码块或在线模式",
+        "Render all 35 official Mermaid diagram types natively via Direct2D + DirectWrite with Fluent theming (zero WebView); disable to keep raw code blocks or online mode.");
+
+    public static string SettingRenderMermaidLenientLabel => AppLocalization.T(
+        "[渲染] Mermaid 宽松模式（自动修复常见语法错误）",
+        "[Rendering] Mermaid Lenient Mode (Auto-Repair Syntax)");
+    public static string SettingRenderMermaidLenientDesc => AppLocalization.T(
+        "默认开启：仅在严格解析失败时介入，自动修复大模型常见的未加引号括号、全角符号、缺少 end 等错误；合法源码输出与官方完全一致",
+        "Enabled by default: intervenes only when strict parsing fails to fix common LLM syntax errors (unquoted parens, fullwidth punctuation, missing end). Valid diagrams remain byte-identical.");
+
+    public static string SettingRenderNativeMathLabel => AppLocalization.T(
+        "[渲染] 原生块级数学公式渲染",
+        "[Rendering] Native Block Math Rendering");
+    public static string SettingRenderNativeMathDesc => AppLocalization.T(
+        "使用 CSharpMath + Direct2D 在本地离屏排版 $$ 块级数学公式为高清 PNG；关闭则按原文显示公式源码",
+        "Typeset $$ block math formulas locally into crisp HiDPI PNGs via CSharpMath + Direct2D; disable to show raw formula source.");
+
+    // Developer Options (Spec 12.7)
+    public static string SettingDevShowRenderDebuggerLabel => AppLocalization.T(
+        "[开发者选项] 显示渲染调试台",
+        "[Developer Options] Show Render Debugger");
+    public static string SettingDevShowRenderDebuggerDesc => AppLocalization.T(
+        "在顶层命令中显示「渲染调试台 · AI Chat」，用于逐项查看测试用例集、新旧对照、剪贴板实测与 Command Palette 能力探针（Debug 构建始终显示）",
+        "Show 'Render Debugger · AI Chat' in top-level commands to inspect corpus fixtures, new-vs-legacy comparisons, clipboard rendering, and CmdPal capability probes (always visible in Debug builds).");
 
     public static string ProviderCustomSuffix(string name) => AppLocalization.IsZh
         ? $"{name}（自定义）"

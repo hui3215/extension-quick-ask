@@ -1527,6 +1527,26 @@ public sealed class ChatTaskManager : IDisposable
                             webResult.ResultJson,
                             ToolCallId: tc.CallId,
                             ToolName: tc.Name));
+
+                        // Persist web tool results for Spec 12.4 citation source pills (does not affect turn/message counts or LLM context)
+                        try
+                        {
+                            _repository.AddMessage(new ChatMessage
+                            {
+                                SessionId = freshSession.Id,
+                                TurnIndex = assistantMsg.TurnIndex,
+                                Role = ChatMessageRole.Tool,
+                                Content = webResult.ResultJson,
+                                Status = MessageStatus.Complete,
+                                CreatedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                UpdatedAtUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                            });
+                        }
+                        catch
+                        {
+                            // Best-effort persistence: never fail tool execution if tool trace write fails
+                        }
+
                         continue;
                     }
 

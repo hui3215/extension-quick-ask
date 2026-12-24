@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Rendering.CodeBlocks;
 using ExtensionQuickAsk.Localization;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 
@@ -42,6 +43,16 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly ChoiceSetSetting _webSearchEngine;
     private readonly TextSetting _webSearchMaxResults;
     private readonly ToggleSetting _showEstimatedCostInTokenStats;
+    private readonly ToggleSetting _enableAdaptiveProseRendering;
+    private readonly ToggleSetting _enableFluentCodeCard;
+    private readonly ChoiceSetSetting _codeBlockStyle;
+    private readonly ToggleSetting _showCodeLineNumbers;
+    private readonly ToggleSetting _enableFluentReasoningPanel;
+    private readonly ToggleSetting _enableCitationPills;
+    private readonly ToggleSetting _enableNativeMermaidEngine;
+    private readonly ToggleSetting _enableMermaidLenientMode;
+    private readonly ToggleSetting _enableNativeMathRendering;
+    private readonly ToggleSetting _showRenderDebugger;
     private IReadOnlyList<ProviderConfig>? _lastSyncedProviders;
 
     public GlobalSettingsManager()
@@ -259,6 +270,71 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             UiStrings.SettingShowEstimatedCostDesc,
             true);
 
+        // Rendering feature toggles (Spec 12.6 — promoted to default enabled in M8)
+        _enableAdaptiveProseRendering = new ToggleSetting(
+            Namespaced("render.adaptiveProse"),
+            UiStrings.SettingRenderAdaptiveProseLabel,
+            UiStrings.SettingRenderAdaptiveProseDesc,
+            true);
+
+        _enableFluentCodeCard = new ToggleSetting(
+            Namespaced("render.fluentCodeCard"),
+            UiStrings.SettingRenderFluentCodeCardLabel,
+            UiStrings.SettingRenderFluentCodeCardDesc,
+            true);
+
+        _codeBlockStyle = new ChoiceSetSetting(
+            Namespaced("render.codeBlockStyle"),
+            UiStrings.SettingCodeBlockStyleLabel,
+            UiStrings.SettingCodeBlockStyleDesc,
+            BuildCodeBlockStyleChoices())
+        {
+            Value = "vitePressMac",
+        };
+
+        _showCodeLineNumbers = new ToggleSetting(
+            Namespaced("render.showCodeLineNumbers"),
+            UiStrings.SettingShowCodeLineNumbersLabel,
+            UiStrings.SettingShowCodeLineNumbersDesc,
+            true);
+
+        _enableFluentReasoningPanel = new ToggleSetting(
+            Namespaced("render.fluentReasoningPanel"),
+            UiStrings.SettingRenderFluentReasoningLabel,
+            UiStrings.SettingRenderFluentReasoningDesc,
+            true);
+
+        _enableCitationPills = new ToggleSetting(
+            Namespaced("render.citationPills"),
+            UiStrings.SettingRenderCitationPillsLabel,
+            UiStrings.SettingRenderCitationPillsDesc,
+            true);
+
+        _enableNativeMermaidEngine = new ToggleSetting(
+            Namespaced("render.nativeMermaidEngine"),
+            UiStrings.SettingRenderNativeMermaidLabel,
+            UiStrings.SettingRenderNativeMermaidDesc,
+            true);
+
+        _enableMermaidLenientMode = new ToggleSetting(
+            Namespaced("render.mermaidLenientMode"),
+            UiStrings.SettingRenderMermaidLenientLabel,
+            UiStrings.SettingRenderMermaidLenientDesc,
+            true);
+
+        _enableNativeMathRendering = new ToggleSetting(
+            Namespaced("render.nativeMathRendering"),
+            UiStrings.SettingRenderNativeMathLabel,
+            UiStrings.SettingRenderNativeMathDesc,
+            true);
+
+        // Developer Options (Spec 12.7)
+        _showRenderDebugger = new ToggleSetting(
+            Namespaced("dev.showRenderDebugger"),
+            UiStrings.SettingDevShowRenderDebuggerLabel,
+            UiStrings.SettingDevShowRenderDebuggerDesc,
+            false);
+
         Settings.Add(_language);
         Settings.Add(_defaultProvider);
         Settings.Add(_defaultSystemPrompt);
@@ -284,6 +360,16 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_webSearchEngine);
         Settings.Add(_webSearchMaxResults);
         Settings.Add(_showEstimatedCostInTokenStats);
+        Settings.Add(_enableAdaptiveProseRendering);
+        Settings.Add(_enableFluentCodeCard);
+        Settings.Add(_codeBlockStyle);
+        Settings.Add(_showCodeLineNumbers);
+        Settings.Add(_enableFluentReasoningPanel);
+        Settings.Add(_enableCitationPills);
+        Settings.Add(_enableNativeMermaidEngine);
+        Settings.Add(_enableMermaidLenientMode);
+        Settings.Add(_enableNativeMathRendering);
+        Settings.Add(_showRenderDebugger);
 
         LoadSettings();
 
@@ -423,6 +509,37 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _showEstimatedCostInTokenStats.Label = UiStrings.SettingShowEstimatedCostLabel;
         _showEstimatedCostInTokenStats.Description = UiStrings.SettingShowEstimatedCostDesc;
+
+        _enableAdaptiveProseRendering.Label = UiStrings.SettingRenderAdaptiveProseLabel;
+        _enableAdaptiveProseRendering.Description = UiStrings.SettingRenderAdaptiveProseDesc;
+
+        _enableFluentCodeCard.Label = UiStrings.SettingRenderFluentCodeCardLabel;
+        _enableFluentCodeCard.Description = UiStrings.SettingRenderFluentCodeCardDesc;
+
+        _codeBlockStyle.Label = UiStrings.SettingCodeBlockStyleLabel;
+        _codeBlockStyle.Description = UiStrings.SettingCodeBlockStyleDesc;
+        UpdateChoiceListPreservingValue(_codeBlockStyle, BuildCodeBlockStyleChoices());
+
+        _showCodeLineNumbers.Label = UiStrings.SettingShowCodeLineNumbersLabel;
+        _showCodeLineNumbers.Description = UiStrings.SettingShowCodeLineNumbersDesc;
+
+        _enableFluentReasoningPanel.Label = UiStrings.SettingRenderFluentReasoningLabel;
+        _enableFluentReasoningPanel.Description = UiStrings.SettingRenderFluentReasoningDesc;
+
+        _enableCitationPills.Label = UiStrings.SettingRenderCitationPillsLabel;
+        _enableCitationPills.Description = UiStrings.SettingRenderCitationPillsDesc;
+
+        _enableNativeMermaidEngine.Label = UiStrings.SettingRenderNativeMermaidLabel;
+        _enableNativeMermaidEngine.Description = UiStrings.SettingRenderNativeMermaidDesc;
+
+        _enableMermaidLenientMode.Label = UiStrings.SettingRenderMermaidLenientLabel;
+        _enableMermaidLenientMode.Description = UiStrings.SettingRenderMermaidLenientDesc;
+
+        _enableNativeMathRendering.Label = UiStrings.SettingRenderNativeMathLabel;
+        _enableNativeMathRendering.Description = UiStrings.SettingRenderNativeMathDesc;
+
+        _showRenderDebugger.Label = UiStrings.SettingDevShowRenderDebuggerLabel;
+        _showRenderDebugger.Description = UiStrings.SettingDevShowRenderDebuggerDesc;
 
         IReadOnlyList<ProviderConfig>? cachedProviders;
         lock (_providerChoicesLock)
@@ -639,6 +756,13 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         var webSearchEngine = WebSearchEngineMetadata.NormalizeEngineId(_webSearchEngine.Value);
 
+        var codeBlockStyle = _codeBlockStyle.Value switch
+        {
+            "fluent" => CodeBlockStyle.Fluent,
+            "legacy" => CodeBlockStyle.Legacy,
+            _ => CodeBlockStyle.VitePressMac,
+        };
+
         return new GlobalChatSettings
         {
             Language = AppLanguageMetadata.ParsePreference(_language.Value),
@@ -667,6 +791,16 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             WebSearchEngine = webSearchEngine,
             WebSearchMaxResults = webSearchMaxResults,
             ShowEstimatedCostInTokenStats = _showEstimatedCostInTokenStats.Value,
+            EnableAdaptiveProseRendering = _enableAdaptiveProseRendering.Value,
+            EnableFluentCodeCard = _enableFluentCodeCard.Value,
+            CodeBlockStyle = codeBlockStyle,
+            ShowCodeLineNumbers = _showCodeLineNumbers.Value,
+            EnableFluentReasoningPanel = _enableFluentReasoningPanel.Value,
+            EnableCitationPills = _enableCitationPills.Value,
+            EnableNativeMermaidEngine = _enableNativeMermaidEngine.Value,
+            EnableMermaidLenientMode = _enableMermaidLenientMode.Value,
+            EnableNativeMathRendering = _enableNativeMathRendering.Value,
+            ShowRenderDebugger = _showRenderDebugger.Value,
         };
     }
 
@@ -724,6 +858,13 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         new ChoiceSetSetting.Choice(UiStrings.SettingMermaidLocalFallback, "localWithOnlineFallback"),
         new ChoiceSetSetting.Choice(UiStrings.SettingMermaidOnlineOnly, "onlineOnly"),
         new ChoiceSetSetting.Choice(UiStrings.SettingMermaidOff, "off"),
+    ];
+
+    private static List<ChoiceSetSetting.Choice> BuildCodeBlockStyleChoices() =>
+    [
+        new ChoiceSetSetting.Choice(UiStrings.SettingCodeBlockStyleVitePress, "vitePressMac"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingCodeBlockStyleFluent, "fluent"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingCodeBlockStyleLegacy, "legacy"),
     ];
 
     private static List<ChoiceSetSetting.Choice> BuildWebSearchEngineChoices() =>

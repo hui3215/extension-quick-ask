@@ -5,7 +5,11 @@ using System.Net.Http;
 using ExtensionQuickAsk.Commands;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Localization;
+using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Providers;
+using ExtensionQuickAsk.Core.Rendering;
+using ExtensionQuickAsk.Core.Rendering.CodeBlocks;
+using ExtensionQuickAsk.Core.Rendering.Mermaid;
 using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Core.Storage;
@@ -22,6 +26,9 @@ internal sealed partial class AppServices : IDisposable
     {
         var basePath = Utilities.BaseSettingsPath("ExtensionQuickAsk");
         SettingsManager = new GlobalSettingsManager();
+        _lastRenderFlags = SettingsManager.GetSnapshot().GetRenderFeatureFlags();
+        RenderCorpusCustomDirectory = Path.Combine(basePath, "RenderCorpusCustom");
+        RenderDebugExportDirectory = Path.Combine(basePath, "RenderDebugExports");
 
         var appVersion = typeof(AppServices).Assembly.GetName().Version ?? new Version(0, 4, 1, 0);
         ModelCatalog = new ModelCatalogService(
@@ -49,21 +56,30 @@ internal sealed partial class AppServices : IDisposable
         ProviderFactory = new AiProviderFactory();
         WebSearchService = new WebSearchService();
         ExportService = new SessionExportService();
-        _webView2MermaidRenderer = new WebView2MermaidRenderer(Path.Combine(basePath, "WebView2Cache"));
+        RenderTelemetry = new RenderTelemetryService();
+        NativeMermaidEngine = new NativeMermaidEngine(RenderTelemetry, maxConcurrency: 2);
         MermaidRenderer = new MermaidDiagramRenderer(
             Path.Combine(basePath, "MermaidCache"),
             httpClientFactory: null,
-            localRenderer: _webView2MermaidRenderer.RenderPngAsync,
-            isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme);
+            localRenderer: null,
+            isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme,
+            nativeEngine: NativeMermaidEngine);
 
         TokenChartRenderer = new TokenUsageChartRenderer(
             Path.Combine(basePath, "ChartCache"),
-            isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme);
+            isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme);
+        FluentIconRenderer = new FluentIconPngRenderer(
+            Path.Combine(basePath, "FluentIconCache"),
+            isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme);
+        MathRenderer = new NativeMathRenderer(
+            Path.Combine(basePath, "MathCache"),
+            isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme);
+        VitePressAssets = new VitePressNativeAssetStore(Path.Combine(basePath, "VitePressAssets"));
 
         DataUriImageCache = new DataUriImageCache(Path.Combine(basePath, "ImageCache"));
         RemoteImageCache = new RemoteImageCacheService(
             Path.Combine(basePath, "ImageCache"),
-            isDarkThemeDetector: WebView2MermaidRenderer.IsSystemDarkTheme,
+            isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme,
             proxyUrlProvider: () => SettingsManager.GetSnapshot().HttpProxy,
             isRemoteLoadingEnabled: () => SettingsManager.GetSnapshot().AllowRemoteImageLoading);
         AttachmentStorage = new AttachmentStorageService(Path.Combine(basePath, "Attachments"));
@@ -96,8 +112,14 @@ internal sealed partial class AppServices : IDisposable
             () => TaskManager.NotifyTodosChanged());
     }
 
-    private readonly WebView2MermaidRenderer _webView2MermaidRenderer;
     private readonly TodoReminderService _todoReminderService;
+    private RenderFeatureFlags _lastRenderFlags;
+
+    public event Action<RenderFeatureFlags>? RenderSettingsChanged;
+
+    public string RenderCorpusCustomDirectory { get; }
+
+    public string RenderDebugExportDirectory { get; }
 
     public ModelCatalogService ModelCatalog { get; }
 
@@ -119,9 +141,21 @@ internal sealed partial class AppServices : IDisposable
 
     public AttachmentStorageService AttachmentStorage { get; }
 
+    public RenderTelemetryService RenderTelemetry { get; }
+
+    public NativeMermaidEngine NativeMermaidEngine { get; }
+
     public MermaidDiagramRenderer MermaidRenderer { get; }
 
     public TokenUsageChartRenderer TokenChartRenderer { get; }
+
+    public FluentIconPngRenderer FluentIconRenderer { get; }
+
+    public NativeMathRenderer MathRenderer { get; }
+
+    public VitePressNativeAssetStore VitePressAssets { get; }
+
+    public string? GetFluentIconUri(string iconName) => FluentIconRenderer.GetOrRenderIconUri(iconName);
 
     public DataUriImageCache DataUriImageCache { get; }
 
@@ -148,12 +182,40 @@ internal sealed partial class AppServices : IDisposable
         AutoScrollService.Dispose();
         TaskManager.Dispose();
         RemoteImageCache.Dispose();
-        _webView2MermaidRenderer.Dispose();
+        NativeMermaidEngine.Dispose();
         Repository.Dispose();
         ModelCatalog.Dispose();
     }
 
-    private void OnHotpathMetadataMutated() => FallbackMetadataCache.Invalidate();
+    private void OnHotpathMetadataMutated()
+    {
+        FallbackMetadataCache.Invalidate();
+
+        var nextFlags = SettingsManager.GetSnapshot().GetRenderFeatureFlags();
+        var prevFlags = _lastRenderFlags;
+        if (nextFlags == prevFlags)
+        {
+            return;
+        }
+
+        _lastRenderFlags = nextFlags;
+        if (nextFlags.DiffersInMermaidFrom(prevFlags))
+        {
+            MermaidRenderer.ClearCache();
+        }
+
+        if (nextFlags.EnableNativeMathRendering != prevFlags.EnableNativeMathRendering)
+        {
+            MathRenderer.ClearCache();
+        }
+
+        if (nextFlags.DiffersInRenderOutputFrom(prevFlags))
+        {
+            PageRegistry.RefreshAllForRenderSettingsChange();
+        }
+
+        RenderSettingsChanged?.Invoke(nextFlags);
+    }
 
     private void OnLanguageChanged(AppLanguage _)
     {

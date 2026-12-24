@@ -83,7 +83,7 @@ public static class ImagePlaceholderRenderer
         var h = Math.Clamp(logicalHeight, MinHeight, 480);
         var isCompact = w < 280 || h < 155;
 
-        using var canvas = new NativeGdiPlusChartCanvas(w, h, dpiScale);
+        using var canvas = DiagramCanvasFactory.CreateChartCanvas(w, h, dpiScale);
         var palette = ResolvePalette(isDark, isError);
 
         var cardRect = new ChartRect(1f, 1f, w - 2f, h - 2f);
@@ -195,7 +195,7 @@ public static class ImagePlaceholderRenderer
     }
 
     private static void DrawImageGlyph(
-        NativeGdiPlusChartCanvas canvas,
+        IChartCanvas canvas,
         ChartRect iconRect,
         PlaceholderPalette palette,
         bool isError,
@@ -287,7 +287,7 @@ public static class ImagePlaceholderRenderer
         return CoreStrings.ImagePlaceholderLoadingAutoShow;
     }
 
-    private static string EllipsizeText(NativeGdiPlusChartCanvas canvas, string text, ChartFont font, float maxWidth)
+    private static string EllipsizeText(IChartCanvas canvas, string text, ChartFont font, float maxWidth)
     {
         if (string.IsNullOrEmpty(text))
         {

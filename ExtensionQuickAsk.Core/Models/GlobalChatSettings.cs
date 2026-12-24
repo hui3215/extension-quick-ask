@@ -1,4 +1,5 @@
 using ExtensionQuickAsk.Core.Localization;
+using ExtensionQuickAsk.Core.Rendering.CodeBlocks;
 
 namespace ExtensionQuickAsk.Core.Models;
 
@@ -71,7 +72,41 @@ public sealed record GlobalChatSettings
 
     public bool AllowRemoteImageLoading { get; init; } = true;
 
+    // Rendering feature flags (Spec 12.6 — promoted to default enabled in M8)
+    public bool EnableAdaptiveProseRendering { get; init; } = true;
+
+    public bool EnableFluentCodeCard { get; init; } = true;
+
+    public CodeBlockStyle CodeBlockStyle { get; init; } = CodeBlockStyle.VitePressMac;
+
+    public bool ShowCodeLineNumbers { get; init; } = true;
+
+    public bool EnableFluentReasoningPanel { get; init; } = true;
+
+    public bool EnableCitationPills { get; init; } = true;
+
+    public bool EnableNativeMermaidEngine { get; init; } = true;
+
+    public bool EnableMermaidLenientMode { get; init; } = true;
+
+    public bool EnableNativeMathRendering { get; init; } = true;
+
+    // Developer Options (Spec 12.7)
+    public bool ShowRenderDebugger { get; init; }
+
     public static GlobalChatSettings Default => new();
+
+    public RenderFeatureFlags GetRenderFeatureFlags() => new(
+        EnableAdaptiveProseRendering: EnableAdaptiveProseRendering,
+        EnableFluentCodeCard: EnableFluentCodeCard,
+        EnableFluentReasoningPanel: EnableFluentReasoningPanel,
+        EnableCitationPills: EnableCitationPills,
+        EnableNativeMermaidEngine: EnableNativeMermaidEngine,
+        EnableMermaidLenientMode: EnableMermaidLenientMode,
+        EnableNativeMathRendering: EnableNativeMathRendering,
+        ShowRenderDebugger: ShowRenderDebugger,
+        CodeBlockStyle: CodeBlockStyle,
+        ShowCodeLineNumbers: ShowCodeLineNumbers);
 
     public static string GetDefaultSystemPrompt() => CoreStrings.DefaultSystemPrompt;
 

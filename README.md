@@ -57,9 +57,11 @@
 - **断点续传与桌面通知**：停止生成后完整保留已输出片段，按 `Ctrl+Shift+G` 自动衔接上下文继续输出；后台完成或异常时可触发原生 Windows 桌面通知（支持全部通知 / 仅异常 / 静音策略）。
 - **推理模型思考链支持**：原生流式展示深度思考过程（Reasoning Content），正文输出或完成后支持自动折叠，`Ctrl+Shift+T` 一键展开/收起。
 
-### 🎨 原生语法高亮与离线 Mermaid 图表
-- **类 highlight.js 语法高亮引擎**：内置 **29 种语言**语法定义与相关性打分自动语言检测，通过 Adaptive Card `RichTextBlock` 原生渲染彩色代码卡片，支持直接划选与单卡片一键复制；多代码块回复可通过 `Ctrl+Shift+B` 筛选预览并复制。
-- **本地离线 Mermaid 渲染**：内置无头 **WebView2 + 本地 `mermaid.min.js`** 渲染引擎，自适应 Windows 深色/浅色主题并缓存 PNG 结果；默认**仅本地离线渲染（零外发）**，不向任何公网服务上传图表源码。
+### 🎨 原生 ChatGPT 版式、Fluent 代码卡片、数学公式与零 WebView Mermaid 引擎
+- **ChatGPT 网页版式 + Fluent 2 原生渲染**：基于 `Markdig` AST 编译为 Adaptive Card 1.5，内置 Markdown 归一化（统一 `\( \)`/`\[ \]` 公式分隔符、中文软换行拼接、行内公式 Unicode 转换）、强制安全链接白名单（仅允许 `http`/`https`/`mailto`）、Fluent 折叠思考面板与联网引用来源标签按钮。
+- **Fluent 代码卡片与 29 种语言语法高亮**：采用 Fluent Caption 顶栏、Visual Studio 2022 非粗体语义配色与 24 行长代码一键折叠展开，支持直接划选与单卡片一键复制；多代码块回复可通过 `Ctrl+Shift+B` 筛选预览。
+- **原生块级数学公式排版**：集成 `CSharpMath.Rendering` 并直接桥接至 Direct2D 矢量路径，离线输出高清 LaTeX 公式 PNG（原生支持 `\text{中文}`），无需 SkiaSharp 或浏览器内核。
+- **100% 原生 Direct2D Mermaid 引擎（零 WebView）**：完全移除 WebView2 与 `mermaid.min.js`，基于 Direct2D + DirectWrite + WIC 原生实现 **Mermaid 13.0.0 全部 35 种官方图表类型（含 ZenUML）**，跟随 Windows 强调色与深浅主题自动适配 Fluent 风格，支持配置指令白名单与默认开启的**宽松模式**（自动修复大模型常见语法小错误），默认 `localOnly` 零外发。
 
 ### 🧠 长期记忆（Long-Term Memory）、上下文管控与全文检索
 - **纯本地长期记忆库（SQLite + FTS5）**：支持常驻置顶层与按需相关性层两级召回，严格受单次注入条数（默认 8 条）与字符预算（默认 1200 字）护栏管控，零额外网络延迟；支持单会话级开关、`/mem <内容>` 零消耗速记、`Ctrl+Shift+M` 会话内 AI 一键提炼去重以及 JSON 备份导入导出。
@@ -173,7 +175,7 @@
 
 > [!IMPORTANT]
 > - **API Key 加密存储**：所有云端服务商 API Key 均通过 Windows **DPAPI (`DataProtectionScope.CurrentUser`)** 加密后保存在本地 SQLite 数据库中，仅当前 Windows 用户可解密，界面仅展示脱敏提示（如 `sk-••••abcd`）。
-> - **Mermaid 零外发**：默认采用 `localOnly` 模式，通过本机无头 WebView2 + 本地内置 `mermaid.min.js` 离线渲染，不会向任何外部服务器发送图表源码。
+> - **Mermaid 零外发（零 WebView）**：默认采用 `localOnly` 模式，通过原生 Direct2D + DirectWrite 离线渲染全部 35 种 Mermaid 图表，不会向任何外部服务器发送图表源码，也无需安装 WebView2 Runtime。
 > - **纯本地数据存储**：对话历史、自定义模板、缓存与附件均存储在本地应用数据目录（`Utilities.BaseSettingsPath("ExtensionQuickAsk")`），无任何遥测或第三方中转收集（详见 [`PRIVACY.md`](PRIVACY.md)）。
 
 <details>
@@ -218,8 +220,7 @@
 ### 环境要求
 
 - **操作系统**：Windows 10 版本 2004（Build `19041`）或 Windows 11（支持 `x64` / `ARM64`）
-- **宿主应用**：已安装并启用 [Microsoft PowerToys](https://github.com/microsoft/PowerToys) 中的 **Command Palette**
-- **WebView2 Runtime**：Windows 11 默认自带（用于本地离线渲染 Mermaid 图表）
+- **宿主应用**：已安装并启用 [Microsoft PowerToys](https://github.com/microsoft/PowerToys) 中的 **Command Palette**（零 WebView2 依赖）
 
 ### 安装方式
 
@@ -267,14 +268,14 @@ flowchart TB
         Provider["ExtensionQuickAskCommandsProvider<br/>TopLevel · Fallback · DockBand"]
         Pages["Pages<br/>QuickAskLauncher · ChatSession · SessionsList<br/>MemoriesList · TodoList · TokenUsageStats<br/>ActiveTasks · ProviderConfig · PromptTemplates"]
         Dock["AiChatDockManager<br/>Dock 状态栏实时联动"]
-        HostServices["Host Services<br/>WebView2MermaidRenderer · NativeFilePicker<br/>ClipboardInspection · DesktopNotification"]
+        HostServices["Host Services<br/>NativeFilePicker · ClipboardInspection<br/>DesktopNotification · GlobalHotkey"]
     end
 
     subgraph CoreGroup["ExtensionQuickAsk.Core (Domain & Services)"]
         TaskMgr["ChatTaskManager<br/>并发后台流式调度 · 断点续传 · 摘要压缩"]
         Catalog["ModelCatalogService<br/>远程 YAML 模型目录 · 三级缓存 · 推断规则"]
         Providers["AI Providers<br/>OpenAI · Anthropic · DeepSeek · Gemini · Zhipu · Custom"]
-        Render["Rich Rendering & Parsing<br/>QuickPromptParser · 29-Lang SyntaxEngine<br/>CodeBlockCardBuilder · MermaidDiagramRenderer"]
+        Render["Native Rendering Engine (Zero WebView)<br/>AdaptiveMarkdownCompiler · Direct2D Canvas v2<br/>NativeMermaidEngine (35 Types) · NativeMathRenderer"]
         Storage["Persistence & Security<br/>SqliteChatRepository (WAL + FTS5)<br/>DpapiSecretProtector · AttachmentStorage"]
     end
 
@@ -298,12 +299,11 @@ ExtensionQuickAsk/
 │   └── winget-release.md              # WinGet 发版与维护完整手册
 ├── ExtensionQuickAsk/                 # Command Palette 宿主扩展（MSIX 自包含打包 + WinRT COM Server）
 │   ├── Assets/
-│   │   ├── Icons/                     # 深浅主题自适应 SVG 图标集
-│   │   └── Mermaid/                   # 本地离线 mermaid.min.js 与渲染页面
+│   │   └── Icons/                     # 深浅主题自适应 SVG 图标集
 │   ├── Commands/                      # 全局 Fallback 快捷提问命令
 │   ├── Dock/                          # Command Palette Dock 状态栏管理
-│   ├── Pages/                         # 各类 ListPage / DynamicListPage / ContentPage 与 Adaptive Card 表单
-│   ├── Services/                      # WebView2 Mermaid、剪贴板监听、文件选择器、快捷键、桌面通知
+│   ├── Pages/                         # 各类 ListPage / ContentPage、Fluent 卡片表单与渲染调试台
+│   ├── Services/                      # 剪贴板监听、文件选择器、快捷键、桌面通知
 │   ├── Settings/                      # 扩展全局设置（JsonSettingsManager）
 │   ├── AppServices.cs                 # 依赖组装与生命周期管理
 │   ├── Package.appxmanifest           # MSIX 与 CmdPal 扩展清单

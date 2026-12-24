@@ -189,9 +189,11 @@ public sealed class CodeSyntaxHighlighterTests
         Assert.Contains(diffTokens, t => t.Kind == CodeTokenKind.Deletion && t.Text == "-old line");
         Assert.Contains(diffTokens, t => t.Kind == CodeTokenKind.Addition && t.Text == "+new line");
 
-        // Diff card sets highlight: true on Addition/Deletion runs
+        // Diff card uses bold good/attention semantic colors without TextRun.highlight=true (avoids #FFFF00 host fallback)
         var diffCard = CodeBlockCardBuilder.Build(diff, "diff", 4);
-        Assert.Contains("\"highlight\":true", diffCard.TemplateJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"highlight\":true", diffCard.TemplateJson, StringComparison.Ordinal);
+        Assert.Contains("\"color\":\"good\",\"weight\":\"bolder\"", diffCard.TemplateJson, StringComparison.Ordinal);
+        Assert.Contains("\"color\":\"attention\",\"weight\":\"bolder\"", diffCard.TemplateJson, StringComparison.Ordinal);
 
         // Bash boundary comment rule (`nixpkgs#btop` is NOT a comment), heredoc, and interpolation
         const string bash = "#!/usr/bin/env bash\necho nixpkgs#btop \"hi $USER $(pwd)\"\ncat <<EOF\nline inside heredoc\nEOF\n";

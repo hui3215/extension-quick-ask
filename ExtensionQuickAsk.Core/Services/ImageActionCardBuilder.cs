@@ -1,8 +1,8 @@
 using System.Buffers;
 using System.Text;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using ExtensionQuickAsk.Core.Localization;
+using ExtensionQuickAsk.Core.Rendering;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -17,11 +17,6 @@ public sealed record AdaptiveImageActionCardPayload(
 /// </summary>
 public static class ImageActionCardBuilder
 {
-    private static readonly JsonWriterOptions RelaxedWriterOptions = new()
-    {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
-
     public static AdaptiveImageActionCardPayload Build(ExtractedMarkdownImage image)
     {
         ArgumentNullException.ThrowIfNull(image);
@@ -32,20 +27,10 @@ public static class ImageActionCardBuilder
         var templateBuffer = new ArrayBufferWriter<byte>(1024);
         var dataBuffer = new ArrayBufferWriter<byte>(256);
 
-        using (var tw = new Utf8JsonWriter(templateBuffer, RelaxedWriterOptions))
+        using (var tw = new Utf8JsonWriter(templateBuffer, FluentCardBuilder.RelaxedWriterOptions))
         {
-            tw.WriteStartObject();
-            tw.WriteString("$schema", "http://adaptivecards.io/schemas/adaptive-card.json");
-            tw.WriteString("type", "AdaptiveCard");
-            tw.WriteString("version", "1.5");
-            tw.WriteStartArray("body");
-
-            tw.WriteStartObject();
-            tw.WriteString("type", "Container");
-            tw.WriteString("style", "emphasis");
-            tw.WriteBoolean("roundedCorners", true);
-            tw.WriteBoolean("showBorder", true);
-            tw.WriteStartArray("items");
+            FluentCardBuilder.WriteCardStart(tw);
+            FluentCardBuilder.WriteFluentContainerStart(tw, style: "emphasis", roundedCorners: true, showBorder: true);
 
             tw.WriteStartObject();
             tw.WriteString("type", "ColumnSet");
@@ -79,26 +64,26 @@ public static class ImageActionCardBuilder
 
             if (image.LoadState == RemoteImageLoadState.Failed)
             {
-                WriteActionButton(tw, CoreStrings.ImageActionRetry, "retry");
-                WriteActionButton(tw, CoreStrings.ImageActionOpenInBrowser, "openUrl");
-                WriteActionButton(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionRetry, "retry");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionOpenInBrowser, "openUrl");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
             }
             else if (isLocalBacked && !string.IsNullOrWhiteSpace(image.CleanRemoteUrl))
             {
-                WriteActionButton(tw, CoreStrings.ImageActionOpenFile, "open");
-                WriteActionButton(tw, CoreStrings.ImageActionCopyImage, "copyImage");
-                WriteActionButton(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionOpenFile, "open");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionCopyImage, "copyImage");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
             }
             else if (isLocalBacked)
             {
-                WriteActionButton(tw, CoreStrings.ImageActionOpenFile, "open");
-                WriteActionButton(tw, CoreStrings.ImageActionCopyImage, "copyImage");
-                WriteActionButton(tw, CoreStrings.ImageActionRevealFolder, "reveal");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionOpenFile, "open");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionCopyImage, "copyImage");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionRevealFolder, "reveal");
             }
             else
             {
-                WriteActionButton(tw, CoreStrings.ImageActionOpenInBrowser, "openUrl");
-                WriteActionButton(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionOpenInBrowser, "openUrl");
+                FluentCardBuilder.WriteSubmitAction(tw, CoreStrings.ImageActionCopyUrl, "copyUrl");
             }
 
             tw.WriteEndArray(); // actions
@@ -108,15 +93,12 @@ public static class ImageActionCardBuilder
 
             tw.WriteEndArray(); // columns
             tw.WriteEndObject(); // ColumnSet
-            tw.WriteEndArray(); // Container.items
-            tw.WriteEndObject(); // Container
-
-            tw.WriteEndArray(); // body
-            tw.WriteEndObject();
+            FluentCardBuilder.WriteFluentContainerEnd(tw);
+            FluentCardBuilder.WriteCardEnd(tw);
         }
 
         // All dynamic text stays strictly in DataJson to prevent AdaptiveCards templating injection
-        using (var dw = new Utf8JsonWriter(dataBuffer, RelaxedWriterOptions))
+        using (var dw = new Utf8JsonWriter(dataBuffer, FluentCardBuilder.RelaxedWriterOptions))
         {
             dw.WriteStartObject();
             dw.WriteString("caption", caption);
@@ -231,17 +213,6 @@ public static class ImageActionCardBuilder
         return image.SourceKind == MarkdownImageSourceKind.RemoteCached
             ? $"{title} · {kindLabel} · {CoreStrings.ImageStatusCachedShort}"
             : $"{title} · {kindLabel}";
-    }
-
-    private static void WriteActionButton(Utf8JsonWriter writer, string title, string action)
-    {
-        writer.WriteStartObject();
-        writer.WriteString("type", "Action.Submit");
-        writer.WriteString("title", title);
-        writer.WriteStartObject("data");
-        writer.WriteString("action", action);
-        writer.WriteEndObject();
-        writer.WriteEndObject();
     }
 
     private static string Truncate(string text, int maxLen) =>

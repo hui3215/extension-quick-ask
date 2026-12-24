@@ -1,51 +1,625 @@
+using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Linq;
+using ExtensionQuickAsk.Core.Localization;
+using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Rendering;
+using ExtensionQuickAsk.Core.Rendering.CodeBlocks;
+using ExtensionQuickAsk.Core.Rendering.Mermaid;
+using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Utilities;
 using Microsoft.CommandPalette.Extensions;
 using Microsoft.CommandPalette.Extensions.Toolkit;
 
 namespace ExtensionQuickAsk.Pages;
 
+internal sealed record RichBuildDiagnostics(
+    double NormalizeMs,
+    double SanitizeMs,
+    double SegmentAndBuildMs,
+    int TotalContentCount,
+    int MarkdownSegmentCount,
+    int AdaptiveProseCardCount,
+    int AdaptiveElementCount,
+    int FallbackBlockCount,
+    int CodeCardCount,
+    int ImageActionBarCount,
+    int TotalAdaptiveCardJsonBytes,
+    MarkdownNormalizationStats NormalizationStats,
+    IReadOnlyList<SafeLinkDiagnostic> LinkDiagnostics,
+    IReadOnlyList<MermaidBlockConfigDiagnostic> MermaidConfigDiagnostics,
+    IReadOnlyList<string> AdaptiveCardJsonPayloads,
+    RenderFeatureFlags EffectiveFlags);
+
+internal sealed record MermaidBlockConfigDiagnostic(
+    int BlockIndex,
+    SanitizedMermaidConfig Config);
+
 internal static class RichContentBuilder
 {
-    public static List<IContent> BuildMarkdownWithHighlightedCode(
-        AppServices services,
+    /// <summary>
+    /// Prepares raw Markdown for direct <see cref="MarkdownContent"/> display:
+    /// always enforces the mandatory link whitelist (Spec 12.2) and applies
+    /// Markdown normalization (Spec 3.3) when enabled in feature flags.
+    /// </summary>
+    public static string PrepareProseForMarkdownContent(
         string? markdown,
-        bool includeImageActionBars = true)
+        RenderFeatureFlags? flags = null)
     {
         if (string.IsNullOrEmpty(markdown))
         {
-            return [];
+            return string.Empty;
         }
 
-        var segments = MarkdownConversationFormatter.SplitIntoRichSegments(
-            markdown,
-            includeImageActionBars: includeImageActionBars,
-            localPathMetadataLookup: services.TryLookupRemoteImageMetadata);
-        var result = new List<IContent>(segments.Count);
-
-        foreach (var seg in segments)
+        var working = markdown;
+        if (flags?.EnableAdaptiveProseRendering == true)
         {
-            if (seg.Kind == MarkdownSegmentKind.CodeBlock || seg.IsCodeBlock)
+            working = MarkdownNormalizer.Normalize(working).NormalizedMarkdown;
+        }
+
+        // Security policy (Spec 12.2): ALWAYS enforce link whitelist before handing Markdown to CmdPal
+        return SafeLinkPolicy.SanitizeMarkdownLinks(working).SanitizedMarkdown;
+    }
+
+    public static List<IContent> BuildMarkdownWithHighlightedCode(
+        AppServices services,
+        string? markdown,
+        bool includeImageActionBars = true,
+        RenderFeatureFlags? flagsOverride = null,
+        FluentCodeCardOptions? codeCardOptionsOverride = null,
+        AdaptiveCardObjectPool? cardPool = null,
+        IReadOnlyList<CitationSource>? citationSources = null)
+    {
+        var (items, _) = BuildWithDiagnostics(
+            services,
+            markdown,
+            includeImageActionBars,
+            flagsOverride,
+            codeCardOptionsOverride,
+            collectPayloads: false,
+            cardPool: cardPool,
+            citationSources: citationSources);
+        return items;
+    }
+
+    /// <summary>
+    /// Builds a structured conversation turn list supporting Fluent Reasoning Panels (Spec 12.3),
+    /// ChatGPT-layout Adaptive Prose Cards (Spec 3.1/3.2), Fluent Code Cards (Spec 3.4),
+    /// and Citation Source Pills (Spec 12.4) with object-pool reference reuse.
+    /// </summary>
+    public static List<IContent> BuildStructuredMessages(
+        AppServices services,
+        ChatSession session,
+        IReadOnlyList<ChatMessage> messages,
+        GlobalChatSettings global,
+        ConversationFormatOptions formatOptions,
+        Func<string, MermaidCacheEntry> mermaidResolver,
+        Func<string, string?> dataUriImageResolver,
+        Func<RemoteImageRequest, RemoteImageResolution> remoteImageResolver,
+        AdaptiveCardObjectPool? cardPool,
+        IReadOnlyDictionary<long, bool>? reasoningExpandedOverrides,
+        Action<long, bool>? onReasoningToggled,
+        string? prefixBannerMarkdown = null)
+    {
+        var flags = global.GetRenderFeatureFlags();
+        var items = new List<IContent>(messages.Count * 3);
+
+        if (!string.IsNullOrWhiteSpace(prefixBannerMarkdown))
+        {
+            items.Add(new MarkdownContent(PrepareProseForMarkdownContent(prefixBannerMarkdown, flags)));
+        }
+
+        var fluentCodeOpts = BuildEffectiveCodeCardOptions(services, flags);
+
+        foreach (var msg in messages)
+        {
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.Ordinal))
             {
-                result.Add(new CodeBlockFormContent(services, seg.Content, seg.Language, seg.LineCount));
+                continue;
             }
-            else if (seg.Kind == MarkdownSegmentKind.ImageActionBar && seg.Image is not null)
+
+            if (string.Equals(msg.Role, ChatMessageRole.SystemDivider, StringComparison.Ordinal))
             {
-                result.Add(new ImageActionFormContent(services, seg.Image));
+                items.Add(new MarkdownContent(CoreStrings.MdContextResetBanner));
+                continue;
             }
-            else if (!string.IsNullOrWhiteSpace(seg.Content))
+
+            if (string.Equals(msg.Role, ChatMessageRole.ContextSummary, StringComparison.Ordinal))
             {
-                result.Add(new MarkdownContent(seg.Content));
+                var summaryMd = MarkdownConversationFormatter.FormatMessagesSegment(
+                    session,
+                    [msg],
+                    liveSnapshot: null,
+                    mermaidResolver,
+                    formatOptions,
+                    dataUriImageResolver,
+                    remoteImageResolver);
+                items.AddRange(BuildMarkdownWithHighlightedCode(
+                    services,
+                    summaryMd,
+                    includeImageActionBars: false,
+                    flagsOverride: flags,
+                    codeCardOptionsOverride: fluentCodeOpts,
+                    cardPool: cardPool));
+                continue;
+            }
+
+            if (string.Equals(msg.Role, ChatMessageRole.User, StringComparison.Ordinal))
+            {
+                var userMd = MarkdownConversationFormatter.FormatMessagesSegment(
+                    session,
+                    [msg],
+                    liveSnapshot: null,
+                    mermaidResolver,
+                    formatOptions,
+                    dataUriImageResolver,
+                    remoteImageResolver);
+                items.AddRange(BuildMarkdownWithHighlightedCode(
+                    services,
+                    userMd,
+                    includeImageActionBars: true,
+                    flagsOverride: flags,
+                    codeCardOptionsOverride: fluentCodeOpts,
+                    cardPool: cardPool));
+                continue;
+            }
+
+            // Assistant message
+            var citations = CitationSourceExtractor.ExtractForTurn(messages, msg.TurnIndex);
+
+            // 1. Optional Fluent Reasoning Panel (Spec 12.3)
+            var hasReasoning = !string.IsNullOrWhiteSpace(msg.ReasoningContent);
+            var suppressInlineReasoning = false;
+            if (hasReasoning && flags.EnableFluentReasoningPanel)
+            {
+                suppressInlineReasoning = true;
+                var isExpanded = reasoningExpandedOverrides is not null &&
+                                 reasoningExpandedOverrides.TryGetValue(msg.Id, out var explicitExpanded)
+                    ? explicitExpanded
+                    : !formatOptions.CollapseCompletedReasoning;
+                var elapsedSec = msg.ElapsedMs > 0 ? msg.ElapsedMs / 1000.0 : 0;
+                var bulbIcon = services.GetFluentIconUri("bulb");
+                var chevDown = services.GetFluentIconUri("chevron_down");
+                var chevUp = services.GetFluentIconUri("chevron_up");
+
+                var reasoningKey = StreamingBlockSplitter.ComputeBlockHash(
+                    msg.ReasoningContent!,
+                    $"reasoning|{msg.Id}|{msg.ElapsedMs}|{flags.ComputeCacheSignature()}|{AppLocalization.CurrentLanguageTag}");
+                IContent panelObj = cardPool is not null
+                    ? cardPool.GetOrAdd(
+                        reasoningKey,
+                        () => new ReasoningPanelFormContent(
+                            services,
+                            msg.Id,
+                            msg.ReasoningContent!,
+                            elapsedSec,
+                            isExpanded,
+                            onReasoningToggled,
+                            bulbIcon,
+                            chevDown,
+                            chevUp))
+                    : new ReasoningPanelFormContent(
+                        services,
+                        msg.Id,
+                        msg.ReasoningContent!,
+                        elapsedSec,
+                        isExpanded,
+                        onReasoningToggled,
+                        bulbIcon,
+                        chevDown,
+                        chevUp);
+
+                if (panelObj is ReasoningPanelFormContent existingPanel)
+                {
+                    existingPanel.SetExpanded(isExpanded);
+                }
+
+                items.Add(panelObj);
+            }
+
+            // 2. Main assistant reply body
+            var msgForBody = suppressInlineReasoning
+                ? new ChatMessage
+                {
+                    Id = msg.Id,
+                    SessionId = msg.SessionId,
+                    TurnIndex = msg.TurnIndex,
+                    Role = msg.Role,
+                    Content = msg.Content,
+                    ReasoningContent = null,
+                    ProviderId = msg.ProviderId,
+                    Model = msg.Model,
+                    Status = msg.Status,
+                    ErrorMessage = msg.ErrorMessage,
+                    ElapsedMs = msg.ElapsedMs,
+                    InputTokens = msg.InputTokens,
+                    OutputTokens = msg.OutputTokens,
+                    CachedTokens = msg.CachedTokens,
+                    AttachmentsJson = msg.AttachmentsJson,
+                    CreatedAtUtc = msg.CreatedAtUtc,
+                    UpdatedAtUtc = msg.UpdatedAtUtc,
+                }
+                : msg;
+
+            var bodyMd = MarkdownConversationFormatter.FormatMessagesSegment(
+                session,
+                [msgForBody],
+                liveSnapshot: null,
+                mermaidResolver,
+                formatOptions,
+                dataUriImageResolver,
+                remoteImageResolver);
+
+            if (!flags.EnableCitationPills && citations.Count > 0)
+            {
+                bodyMd += CitationSourceExtractor.BuildFallbackMarkdownList(citations);
+            }
+
+            items.AddRange(BuildMarkdownWithHighlightedCode(
+                services,
+                bodyMd,
+                includeImageActionBars: true,
+                flagsOverride: flags,
+                codeCardOptionsOverride: fluentCodeOpts,
+                cardPool: cardPool,
+                citationSources: flags.EnableCitationPills ? citations : null));
+
+            // 3. Footer Citation Source Pills card (Spec 12.4)
+            if (flags.EnableCitationPills && citations.Count > 0)
+            {
+                var globeUri = services.GetFluentIconUri("globe");
+                var citPayload = CitationSourcesCardBuilder.Build(
+                    citations,
+                    allowRemoteFavicons: global.AllowRemoteImageLoading,
+                    fallbackGlobeIconUrl: globeUri);
+                if (citPayload is not null)
+                {
+                    var citKey = StreamingBlockSplitter.ComputeBlockHash(
+                        citPayload.TemplateJson,
+                        $"citations|{msg.Id}|{global.AllowRemoteImageLoading}|{AppLocalization.CurrentLanguageTag}");
+                    var citCard = cardPool is not null
+                        ? cardPool.GetOrAdd(citKey, () => new CitationSourcesFormContent(citPayload))
+                        : new CitationSourcesFormContent(citPayload);
+                    items.Add(citCard);
+                }
+            }
+        }
+
+        return items;
+    }
+
+    public static (List<IContent> Items, RichBuildDiagnostics Diagnostics) BuildWithDiagnostics(
+        AppServices services,
+        string? markdown,
+        bool includeImageActionBars = true,
+        RenderFeatureFlags? flagsOverride = null,
+        FluentCodeCardOptions? codeCardOptionsOverride = null,
+        bool collectPayloads = true,
+        AdaptiveCardObjectPool? cardPool = null,
+        IReadOnlyList<CitationSource>? citationSources = null)
+    {
+        var flags = flagsOverride ?? services.SettingsManager.GetSnapshot().GetRenderFeatureFlags();
+        var emptyNorm = new MarkdownNormalizationStats(0, 0, 0, 0, 0);
+
+        if (string.IsNullOrEmpty(markdown))
+        {
+            return (
+                [],
+                new RichBuildDiagnostics(
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    emptyNorm,
+                    [],
+                    [],
+                    [],
+                    flags));
+        }
+
+        // 1. Optional Markdown normalization (Spec 3.3)
+        var sw = Stopwatch.StartNew();
+        var working = markdown;
+        var normStats = emptyNorm;
+        if (flags.EnableAdaptiveProseRendering)
+        {
+            var normResult = MarkdownNormalizer.Normalize(working);
+            working = normResult.NormalizedMarkdown;
+            normStats = normResult.Stats;
+        }
+
+        var normalizeMs = sw.Elapsed.TotalMilliseconds;
+        sw.Restart();
+
+        // 2. Mandatory link whitelist across all Markdown prose (Spec 12.2, always active)
+        var linkResult = SafeLinkPolicy.SanitizeMarkdownLinks(working);
+        working = linkResult.SanitizedMarkdown;
+        var allLinkDiagnostics = new List<SafeLinkDiagnostic>(linkResult.Diagnostics);
+        var sanitizeMs = sw.Elapsed.TotalMilliseconds;
+        sw.Restart();
+
+        // 3. Inspect any mermaid code blocks for config whitelist diagnostics when requested
+        var mermaidConfigs = new List<MermaidBlockConfigDiagnostic>();
+        if (collectPayloads)
+        {
+            var codeBlocks = MarkdownConversationFormatter.ExtractAllCodeBlocks(markdown);
+            for (var i = 0; i < codeBlocks.Count; i++)
+            {
+                if (string.Equals(codeBlocks[i].Language, "mermaid", StringComparison.OrdinalIgnoreCase))
+                {
+                    mermaidConfigs.Add(new MermaidBlockConfigDiagnostic(
+                        i + 1,
+                        MermaidConfigWhitelist.ParseAndFilter(codeBlocks[i].Code)));
+                }
+            }
+        }
+
+        var codeOptions = codeCardOptionsOverride ?? BuildEffectiveCodeCardOptions(services, flags);
+        var result = new List<IContent>();
+        var mdCount = 0;
+        var adaptiveProseCount = 0;
+        var adaptiveElements = 0;
+        var fallbackCount = 0;
+        var codeCount = 0;
+        var imgBarCount = 0;
+        var totalJsonBytes = 0;
+        var jsonPayloads = collectPayloads ? new List<string>() : [];
+        var poolScope = $"{flags.ComputeCacheSignature()}|{AppLocalization.CurrentLanguageTag}|{codeOptions.ShowLineNumbers}|{SystemThemeDetector.IsSystemDarkTheme()}";
+
+        if (flags.EnableAdaptiveProseRendering)
+        {
+            // M2 Path: Markdig -> ChatGPT-layout Adaptive Card compiler
+            var style = new ChatGptAdaptiveStyle(
+                EnableInlineCitationPills: flags.EnableCitationPills && citationSources is { Count: > 0 });
+            var compiled = AdaptiveMarkdownCompiler.Compile(working, style, citationSources);
+            allLinkDiagnostics.AddRange(compiled.LinkDiagnostics);
+            fallbackCount = compiled.FallbackBlockCount;
+
+            foreach (var seg in compiled.Segments)
+            {
+                if (seg.Kind == CompiledSegmentKind.AdaptiveProseCard && !string.IsNullOrEmpty(seg.TemplateJson))
+                {
+                    var key = StreamingBlockSplitter.ComputeBlockHash(seg.TemplateJson + seg.DataJson, $"prose|{poolScope}");
+                    var card = cardPool is not null
+                        ? cardPool.GetOrAdd(key, () => new AdaptiveProseFormContent(services, seg))
+                        : new AdaptiveProseFormContent(services, seg);
+                    result.Add(card);
+                    adaptiveProseCount++;
+                    adaptiveElements += seg.ElementCount;
+                    var bytes = seg.TemplateJson.Length + (seg.DataJson?.Length ?? 0);
+                    totalJsonBytes += bytes;
+                    if (collectPayloads)
+                    {
+                        jsonPayloads.Add(string.Create(CultureInfo.InvariantCulture, $"// AdaptiveProseCard (elements={seg.ElementCount}, bytes={bytes})\n{seg.TemplateJson}"));
+                    }
+                }
+                else if (seg.Kind == CompiledSegmentKind.CodeBlock && seg.RawContent is not null)
+                {
+                    var fullInfo = !string.IsNullOrWhiteSpace(seg.FullInfoString) ? seg.FullInfoString : seg.Language;
+                    if (flags.CodeBlockStyle == CodeBlockStyle.VitePressMac)
+                    {
+                        var key = StreamingBlockSplitter.ComputeBlockHash($"{fullInfo}\0{seg.RawContent}", $"vpcode|{poolScope}");
+                        var cardObj = cardPool is not null
+                            ? cardPool.GetOrAdd(key, () => new VitePressCodeBlockFormContent(services, seg.RawContent, fullInfo, flags.ShowCodeLineNumbers))
+                            : new VitePressCodeBlockFormContent(services, seg.RawContent, fullInfo, flags.ShowCodeLineNumbers);
+                        result.Add(cardObj);
+                        codeCount++;
+                        if (cardObj is VitePressCodeBlockFormContent vpCard)
+                        {
+                            totalJsonBytes += vpCard.PayloadJsonBytes;
+                            if (collectPayloads)
+                            {
+                                jsonPayloads.Add($"// VitePressCodeBlock ({fullInfo}, Bands={vpCard.BandCount}, Collapsible={vpCard.IsCollapsible})\n{vpCard.TemplateJson}");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var parsedDoc = VitePressCodeParser.ParseCodeDocument(seg.RawContent, fullInfo);
+                        var effectiveOpts = codeOptions with { ShowLineNumbers = parsedDoc.ResolveShowLineNumbers(codeOptions.ShowLineNumbers) };
+                        var key = StreamingBlockSplitter.ComputeBlockHash($"{fullInfo}\0{parsedDoc.CleanCode}", $"code|{poolScope}");
+                        var cardObj = cardPool is not null
+                            ? cardPool.GetOrAdd(key, () => new CodeBlockFormContent(services, parsedDoc.CleanCode, parsedDoc.ResolvedLanguageId, parsedDoc.LineCount, effectiveOpts))
+                            : new CodeBlockFormContent(services, parsedDoc.CleanCode, parsedDoc.ResolvedLanguageId, parsedDoc.LineCount, effectiveOpts);
+                        result.Add(cardObj);
+                        codeCount++;
+                        if (cardObj is CodeBlockFormContent cbc)
+                        {
+                            totalJsonBytes += cbc.PayloadJsonBytes;
+                            if (collectPayloads)
+                            {
+                                jsonPayloads.Add($"// CodeBlock ({seg.Language}, Fluent={cbc.IsFluentDesign}, Collapsible={cbc.IsCollapsible})\n{cbc.TemplateJson}");
+                            }
+                        }
+                    }
+                }
+                else if (seg.Kind == CompiledSegmentKind.CodeGroup && seg.CodeGroupTabs is { Count: > 0 })
+                {
+                    if (flags.CodeBlockStyle == CodeBlockStyle.VitePressMac)
+                    {
+                        var groupSeed = string.Join("\u001E", seg.CodeGroupTabs.Select(static t => $"{t.TabTitle}\0{t.ImageUrl}\0{t.CodeBlock?.CleanCode}"));
+                        var key = StreamingBlockSplitter.ComputeBlockHash(groupSeed, $"vpgroup|{poolScope}");
+                        var groupObj = cardPool is not null
+                            ? cardPool.GetOrAdd(key, () => new VitePressCodeGroupFormContent(services, seg.CodeGroupTabs, flags.ShowCodeLineNumbers))
+                            : new VitePressCodeGroupFormContent(services, seg.CodeGroupTabs, flags.ShowCodeLineNumbers);
+                        result.Add(groupObj);
+                        codeCount++;
+                        if (groupObj is VitePressCodeGroupFormContent vpGroup)
+                        {
+                            totalJsonBytes += vpGroup.PayloadJsonBytes;
+                            if (collectPayloads)
+                            {
+                                jsonPayloads.Add($"// VitePressCodeGroup (tabs={vpGroup.TabCount}, active={vpGroup.ActiveTabIndex})\n{vpGroup.TemplateJson}");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        foreach (var tab in seg.CodeGroupTabs)
+                        {
+                            if (tab.CodeBlock is not null)
+                            {
+                                var tabOpts = codeOptions with { ShowLineNumbers = tab.CodeBlock.ResolveShowLineNumbers(codeOptions.ShowLineNumbers) };
+                                var tabCard = new CodeBlockFormContent(services, tab.CodeBlock.CleanCode, tab.CodeBlock.ResolvedLanguageId, tab.CodeBlock.LineCount, tabOpts);
+                                result.Add(tabCard);
+                                codeCount++;
+                                totalJsonBytes += tabCard.PayloadJsonBytes;
+                            }
+                            else if (!string.IsNullOrWhiteSpace(tab.ImageMarkdown))
+                            {
+                                result.Add(new MarkdownContent(tab.ImageMarkdown));
+                                mdCount++;
+                            }
+                        }
+                    }
+                }
+                else if (seg.Kind == CompiledSegmentKind.MathBlock && !string.IsNullOrWhiteSpace(seg.RawContent))
+                {
+                    if (flags.EnableNativeMathRendering)
+                    {
+                        var rendered = services.MathRenderer.RenderOrGetCached(seg.RawContent, isDisplayMode: true);
+                        if (rendered.Success && !string.IsNullOrWhiteSpace(rendered.CachedFilePath))
+                        {
+                            var fileUri = new Uri(rendered.CachedFilePath, UriKind.Absolute).AbsoluteUri;
+                            result.Add(new MarkdownContent($"![Math Formula]({fileUri}?--x-cmdpal-fit=fit&--x-cmdpal-maxwidth=680)"));
+                            mdCount++;
+                            continue;
+                        }
+                    }
+
+                    result.Add(new MarkdownContent($"$$\n{seg.RawContent}\n$$"));
+                    mdCount++;
+                }
+                else if (!string.IsNullOrWhiteSpace(seg.RawContent))
+                {
+                    // Fallback blocks (images, mermaid blocks, >8 col tables, >4 depth, math blocks)
+                    var subSegments = MarkdownConversationFormatter.SplitIntoRichSegments(
+                        seg.RawContent,
+                        includeImageActionBars: includeImageActionBars,
+                        localPathMetadataLookup: services.TryLookupRemoteImageMetadata);
+                    foreach (var sub in subSegments)
+                    {
+                        if (sub.Kind == MarkdownSegmentKind.ImageActionBar && sub.Image is not null)
+                        {
+                            var bar = new ImageActionFormContent(services, sub.Image);
+                            result.Add(bar);
+                            imgBarCount++;
+                            totalJsonBytes += (bar.TemplateJson?.Length ?? 0) + (bar.DataJson?.Length ?? 0);
+                        }
+                        else if (!string.IsNullOrWhiteSpace(sub.Content))
+                        {
+                            result.Add(new MarkdownContent(sub.Content));
+                            mdCount++;
+                        }
+                    }
+                }
+            }
+        }
+        else
+        {
+            // Legacy prose path (still applies mandatory SafeLinkPolicy & optional FluentCodeCard)
+            var segments = MarkdownConversationFormatter.SplitIntoRichSegments(
+                working,
+                includeImageActionBars: includeImageActionBars,
+                localPathMetadataLookup: services.TryLookupRemoteImageMetadata);
+
+            foreach (var seg in segments)
+            {
+                if (seg.Kind == MarkdownSegmentKind.CodeBlock || seg.IsCodeBlock)
+                {
+                    var fullInfo = !string.IsNullOrWhiteSpace(seg.FullInfoString) ? seg.FullInfoString : seg.Language;
+                    if (flags.CodeBlockStyle == CodeBlockStyle.VitePressMac)
+                    {
+                        var key = StreamingBlockSplitter.ComputeBlockHash($"{fullInfo}\0{seg.Content}", $"vpcode|{poolScope}");
+                        var cardObj = cardPool is not null
+                            ? cardPool.GetOrAdd(key, () => new VitePressCodeBlockFormContent(services, seg.Content, fullInfo, flags.ShowCodeLineNumbers))
+                            : new VitePressCodeBlockFormContent(services, seg.Content, fullInfo, flags.ShowCodeLineNumbers);
+                        result.Add(cardObj);
+                        codeCount++;
+                        if (cardObj is VitePressCodeBlockFormContent vpCard)
+                        {
+                            totalJsonBytes += vpCard.PayloadJsonBytes;
+                            if (collectPayloads)
+                            {
+                                jsonPayloads.Add($"// VitePressCodeBlock ({fullInfo}, Bands={vpCard.BandCount}, Collapsible={vpCard.IsCollapsible})\n{vpCard.TemplateJson}");
+                            }
+                        }
+                    }
+                    else
+                    {
+                        var key = StreamingBlockSplitter.ComputeBlockHash($"{seg.Language}\0{seg.Content}", $"code|{poolScope}");
+                        var cardObj = cardPool is not null
+                            ? cardPool.GetOrAdd(key, () => new CodeBlockFormContent(services, seg.Content, seg.Language, seg.LineCount, codeOptions))
+                            : new CodeBlockFormContent(services, seg.Content, seg.Language, seg.LineCount, codeOptions);
+                        result.Add(cardObj);
+                        codeCount++;
+                        if (cardObj is CodeBlockFormContent cbc)
+                        {
+                            totalJsonBytes += cbc.PayloadJsonBytes;
+                            if (collectPayloads)
+                            {
+                                jsonPayloads.Add($"// CodeBlock ({seg.Language}, Fluent={cbc.IsFluentDesign}, Collapsible={cbc.IsCollapsible})\n{cbc.TemplateJson}");
+                            }
+                        }
+                    }
+                }
+                else if (seg.Kind == MarkdownSegmentKind.ImageActionBar && seg.Image is not null)
+                {
+                    var bar = new ImageActionFormContent(services, seg.Image);
+                    result.Add(bar);
+                    imgBarCount++;
+                    totalJsonBytes += (bar.TemplateJson?.Length ?? 0) + (bar.DataJson?.Length ?? 0);
+                    if (collectPayloads && !string.IsNullOrEmpty(bar.TemplateJson))
+                    {
+                        jsonPayloads.Add($"// ImageActionBar\n{bar.TemplateJson}");
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(seg.Content))
+                {
+                    result.Add(new MarkdownContent(seg.Content));
+                    mdCount++;
+                }
             }
         }
 
         if (result.Count == 0)
         {
-            result.Add(new MarkdownContent(markdown));
+            result.Add(new MarkdownContent(working));
+            mdCount = 1;
         }
 
-        return result;
+        var segmentMs = sw.Elapsed.TotalMilliseconds;
+        var diag = new RichBuildDiagnostics(
+            NormalizeMs: normalizeMs,
+            SanitizeMs: sanitizeMs,
+            SegmentAndBuildMs: segmentMs,
+            TotalContentCount: result.Count,
+            MarkdownSegmentCount: mdCount,
+            AdaptiveProseCardCount: adaptiveProseCount,
+            AdaptiveElementCount: adaptiveElements,
+            FallbackBlockCount: fallbackCount,
+            CodeCardCount: codeCount,
+            ImageActionBarCount: imgBarCount,
+            TotalAdaptiveCardJsonBytes: totalJsonBytes,
+            NormalizationStats: normStats,
+            LinkDiagnostics: allLinkDiagnostics,
+            MermaidConfigDiagnostics: mermaidConfigs,
+            AdaptiveCardJsonPayloads: jsonPayloads,
+            EffectiveFlags: flags);
+
+        return (result, diag);
     }
+
+    public static FluentCodeCardOptions BuildEffectiveCodeCardOptions(AppServices services, RenderFeatureFlags flags) =>
+        flags.CodeBlockStyle == CodeBlockStyle.Legacy && !flags.EnableFluentCodeCard
+            ? FluentCodeCardOptions.Legacy
+            : (flags.EnableFluentCodeCard || flags.CodeBlockStyle == CodeBlockStyle.Fluent
+                ? FluentCodeCardOptions.FluentDefault with
+                {
+                    ShowLineNumbers = flags.ShowCodeLineNumbers,
+                    CopyIconUrl = services.GetFluentIconUri("copy"),
+                }
+                : FluentCodeCardOptions.Legacy);
 
     public static string BuildImagesStateSignature(IReadOnlyList<ExtractedMarkdownImage> images)
     {

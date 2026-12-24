@@ -26,7 +26,7 @@ public sealed class EChartCanvasControl
 
     public EChartCanvasControl(Func<float, float, float, IChartCanvas>? canvasFactory = null)
     {
-        _canvasFactory = canvasFactory ?? (static (w, h, dpi) => new NativeGdiPlusChartCanvas(w, h, dpi));
+        _canvasFactory = canvasFactory ?? (static (w, h, dpi) => DiagramCanvasFactory.CreateChartCanvas(w, h, dpi));
     }
 
     public RenderedChartBitmap RenderToPng(

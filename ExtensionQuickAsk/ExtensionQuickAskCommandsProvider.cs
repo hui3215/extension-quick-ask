@@ -30,6 +30,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
     private readonly TokenUsageStatsPage _tokenUsageStatsPage;
     private readonly MemoriesListPage _memoriesListPage;
     private readonly TodoListPage _todoListPage;
+    private readonly RenderDebuggerPage _renderDebuggerPage;
     private readonly SwitchModelPage _switchDefaultModelPage;
     private readonly ClearAllSessionsCommand _clearAllCommand;
     private readonly CommandItem _quickAskItem;
@@ -40,9 +41,10 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
     private readonly CommandItem _memoriesItem;
     private readonly CommandItem _todoItem;
     private readonly CommandItem _providerConfigItem;
+    private readonly CommandItem _renderDebuggerItem;
     private readonly QuickAskFallbackItem _fallbackAskItem;
     private readonly AiChatDockManager _dockManager;
-    private readonly ICommandItem[] _topLevelCommands;
+    private ICommandItem[] _topLevelCommands;
     private readonly IFallbackCommandItem[] _fallbackCommands;
     private bool _disposed;
 
@@ -70,6 +72,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         _tokenUsageStatsPage = new TokenUsageStatsPage(_services, RefreshTokenUsageItem, subscribeLiveEvents: true);
         _memoriesListPage = new MemoriesListPage(_services, RefreshMemoriesItem, subscribeLiveEvents: true);
         _todoListPage = new TodoListPage(_services, RefreshTodoItem, subscribeLiveEvents: true);
+        _renderDebuggerPage = new RenderDebuggerPage(_services);
         _switchDefaultModelPage = new SwitchModelPage(_services, sessionId: null);
         _fallbackAskItem = new QuickAskFallbackItem(_services);
 
@@ -138,25 +141,21 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
             Icon = IconCatalog.ProviderConfig,
         };
 
+        _renderDebuggerItem = new CommandItem(_renderDebuggerPage)
+        {
+            Icon = IconCatalog.Tools,
+        };
+
         ApplyLocalizedTopLevelChrome();
 
-        _topLevelCommands =
-        [
-            _quickAskItem,
-            _continueRecentItem,
-            _sessionsItem,
-            _activeTasksItem,
-            _todoItem,
-            _memoriesItem,
-            _tokenUsageItem,
-            _providerConfigItem,
-        ];
+        _topLevelCommands = BuildTopLevelCommands(_services.SettingsManager.GetSnapshot().GetRenderFeatureFlags());
 
         _fallbackCommands = [_fallbackAskItem];
         _services.TaskManager.SessionUpdated += OnSessionUpdated;
         _services.TaskManager.TokenUsageRecorded += RefreshTokenUsageItem;
         _services.TaskManager.MemoriesChanged += RefreshMemoriesItem;
         _services.TaskManager.TodosChanged += RefreshTodoItem;
+        _services.RenderSettingsChanged += OnRenderSettingsChanged;
         AppLocalization.LanguageChanged += OnLanguageChanged;
         RefreshContinueRecentItem();
         RefreshTokenUsageItem();
@@ -262,6 +261,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             _disposed = true;
             AppLocalization.LanguageChanged -= OnLanguageChanged;
+            _services.RenderSettingsChanged -= OnRenderSettingsChanged;
             _services.TaskManager.SessionUpdated -= OnSessionUpdated;
             _services.TaskManager.TokenUsageRecorded -= RefreshTokenUsageItem;
             _services.TaskManager.MemoriesChanged -= RefreshMemoriesItem;
@@ -303,6 +303,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         _tokenUsageStatsPage.RefreshLocalizedChrome();
         _memoriesListPage.RefreshLocalizedChrome();
         _todoListPage.RefreshLocalizedChrome();
+        _renderDebuggerPage.RefreshLocalizedChrome();
         _switchDefaultModelPage.RefreshLocalizedChrome();
 
         RefreshContinueRecentItem();
@@ -391,6 +392,8 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
 
         _providerConfigItem.Title = UiStrings.TopProviderConfigTitle;
         _providerConfigItem.Subtitle = UiStrings.TopProviderConfigSubtitle;
+        _renderDebuggerItem.Title = UiStrings.TopRenderDebuggerTitle;
+        _renderDebuggerItem.Subtitle = UiStrings.TopRenderDebuggerSubtitle;
         _providerConfigItem.MoreCommands =
         [
             new CommandContextItem(_switchDefaultModelPage)
@@ -409,6 +412,56 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                 Title = UiStrings.TopOpenGlobalSettingsTitle,
                 Icon = IconCatalog.Settings,
             },
+        ];
+    }
+
+    private void OnRenderSettingsChanged(RenderFeatureFlags flags)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var next = BuildTopLevelCommands(flags);
+        if (next.Length != _topLevelCommands.Length)
+        {
+            _topLevelCommands = next;
+            RaiseItemsChanged();
+        }
+    }
+
+    private ICommandItem[] BuildTopLevelCommands(RenderFeatureFlags flags)
+    {
+        var showDebugger = flags.ShowRenderDebugger;
+#if DEBUG
+        showDebugger = true;
+#endif
+        if (!showDebugger)
+        {
+            return
+            [
+                _quickAskItem,
+                _continueRecentItem,
+                _sessionsItem,
+                _activeTasksItem,
+                _todoItem,
+                _memoriesItem,
+                _tokenUsageItem,
+                _providerConfigItem,
+            ];
+        }
+
+        return
+        [
+            _quickAskItem,
+            _continueRecentItem,
+            _sessionsItem,
+            _activeTasksItem,
+            _todoItem,
+            _memoriesItem,
+            _tokenUsageItem,
+            _providerConfigItem,
+            _renderDebuggerItem,
         ];
     }
 

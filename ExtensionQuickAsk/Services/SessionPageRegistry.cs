@@ -164,6 +164,36 @@ internal sealed partial class SessionPageRegistry : IDisposable
         }
     }
 
+    public void RefreshAllForRenderSettingsChange()
+    {
+        List<ChatSessionPage> pages;
+        lock (_lock)
+        {
+            if (_disposed || _map.Count == 0)
+            {
+                return;
+            }
+
+            pages = new List<ChatSessionPage>(_map.Count);
+            foreach (var entry in _lruList)
+            {
+                pages.Add(entry.Page);
+            }
+        }
+
+        for (var i = 0; i < pages.Count; i++)
+        {
+            try
+            {
+                pages[i].RefreshForRenderSettingsChange();
+            }
+            catch
+            {
+                // Keep refreshing remaining cached pages even if one fails
+            }
+        }
+    }
+
     public void ClearAll()
     {
         List<ChatSessionPage> pages;

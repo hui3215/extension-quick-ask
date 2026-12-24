@@ -550,9 +550,10 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
     private bool UpdateRenderedContentLocked(string fullMarkdown, bool isStreaming)
     {
+        var renderFlags = _services.SettingsManager.GetSnapshot().GetRenderFeatureFlags();
         if (isStreaming)
         {
-            _markdownContent.Body = fullMarkdown;
+            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
             if (!_isStreamingLayoutActive)
             {
                 _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
@@ -589,7 +590,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
         if (!hasRichCards)
         {
-            _markdownContent.Body = fullMarkdown;
+            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
             var alreadySimple = _contentItems.Length == 2 &&
                                 ReferenceEquals(_contentItems[0], _markdownContent) &&
                                 ReferenceEquals(_contentItems[1], _followUpForm);

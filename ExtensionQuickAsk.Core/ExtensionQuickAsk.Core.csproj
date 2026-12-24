@@ -7,14 +7,19 @@
     <IsAotCompatible>true</IsAotCompatible>
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <EnableAotAnalyzer>true</EnableAotAnalyzer>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="CSharpMath.Rendering" />
+    <PackageReference Include="Markdig" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="Microsoft.Windows.CsWin32" PrivateAssets="all" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" />
   </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="..\catalog\models.yaml" LogicalName="ExtensionQuickAsk.Core.Catalog.models.yaml" Link="Catalog\models.yaml" />
+    <EmbeddedResource Include="Rendering\Corpus\*.md" />
   </ItemGroup>
 </Project>

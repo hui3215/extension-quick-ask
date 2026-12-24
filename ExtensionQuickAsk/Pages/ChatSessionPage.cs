@@ -6,6 +6,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Rendering;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
@@ -48,9 +49,14 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private bool _prefixHasPendingRemoteImages;
 
     // Stable historical prefix cache to avoid rescanning Mermaid/code blocks on every streaming tick
+    private readonly AdaptiveCardObjectPool _cardPool = new();
+    private readonly Dictionary<long, bool> _reasoningExpandedByMessageId = [];
     private string _cachedPrefixKey = string.Empty;
     private string _cachedPrefixMarkdown = string.Empty;
     private List<IContent> _cachedPrefixItems = [];
+    private long _lastStreamingFreezeTickMs;
+    private string _lastFrozenActivePrefix = string.Empty;
+    private List<IContent> _cachedActiveFrozenItems = [];
     private bool _isStreamingLayoutActive;
     private string _lastStaticMarkdown = string.Empty;
     private IReadOnlyList<ExtractedMarkdownImage> _lastRenderedImages = [];
@@ -120,6 +126,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _cachedPrefixKey = string.Empty;
             _cachedPrefixMarkdown = string.Empty;
             _cachedPrefixItems = [];
+            _lastFrozenActivePrefix = string.Empty;
+            _cachedActiveFrozenItems = [];
+            _cardPool.Clear();
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
             _lastBuiltCommandsStatus = (SessionRunStatus)(-1);
@@ -130,6 +139,33 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         if (!string.IsNullOrWhiteSpace(activeId))
         {
             RefreshView(rebuildCommands: true);
+        }
+    }
+
+    internal void RefreshForRenderSettingsChange()
+    {
+        string? activeId;
+        lock (_refreshLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _cachedPrefixKey = string.Empty;
+            _cachedPrefixMarkdown = string.Empty;
+            _cachedPrefixItems = [];
+            _lastFrozenActivePrefix = string.Empty;
+            _cachedActiveFrozenItems = [];
+            _cardPool.Clear();
+            _isStreamingLayoutActive = false;
+            _lastStaticMarkdown = string.Empty;
+            activeId = _sessionId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(activeId))
+        {
+            RefreshView(rebuildCommands: false);
         }
     }
 
@@ -373,7 +409,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         {
             var current = _collapseReasoningOverride ?? _services.SettingsManager.GetSnapshot().CollapseReasoningWhenDone;
             _collapseReasoningOverride = !current;
+            _reasoningExpandedByMessageId.Clear();
             _cachedPrefixKey = string.Empty;
+            _lastStaticMarkdown = string.Empty;
         }
 
         RefreshView(rebuildCommands: true);
@@ -510,6 +548,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         GlobalChatSettings global,
         ConversationFormatOptions formatOptions)
     {
+        var renderFlags = global.GetRenderFeatureFlags();
+        var renderFlagSig = renderFlags.ComputeCacheSignature();
+
         // During active streaming, keep finalized historical turns as syntax-highlighted cards
         // and mutate ONLY _markdownContent.Body in-place for the active turn (zero flicker/scroll reset).
         if (live is not null && recentMessages.Count > 0 && recentMessages[^1].Id == live.ActiveMessageId)
@@ -520,7 +561,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             if (stableCount > 0)
             {
                 var lastStable = recentMessages[stableCount - 1];
-                var key = $"{session.Id}|{session.TurnCount}|{global.MaxRenderedTurns}|{stableCount}|{lastStable.Id}|{lastStable.UpdatedAtUtc}|{formatOptions.CollapseCompletedReasoning}|{_mermaidRevision}|{_remoteImageRevision}";
+                var key = $"{session.Id}|{session.TurnCount}|{global.MaxRenderedTurns}|{stableCount}|{lastStable.Id}|{lastStable.UpdatedAtUtc}|{formatOptions.CollapseCompletedReasoning}|{_mermaidRevision}|{_remoteImageRevision}|{renderFlagSig}";
 
                 if (!string.Equals(_cachedPrefixKey, key, StringComparison.Ordinal))
                 {
@@ -557,7 +598,39 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
                     _cachedPrefixKey = key;
                     _cachedPrefixMarkdown = prefixBuilder.ToString();
-                    _cachedPrefixItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, _cachedPrefixMarkdown);
+                    var useStructured = renderFlags.EnableAdaptiveProseRendering ||
+                                        renderFlags.EnableFluentReasoningPanel ||
+                                        renderFlags.EnableCitationPills;
+                    _cachedPrefixItems = useStructured
+                        ? RichContentBuilder.BuildStructuredMessages(
+                            _services,
+                            session,
+                            stableSlice,
+                            global,
+                            formatOptions,
+                            code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                            _services.DataUriImageCache.MaterializeDataUri,
+                            req =>
+                            {
+                                var res = _services.RemoteImageCache.ResolveOrQueue(req);
+                                if (res.State == RemoteImageLoadState.Loading)
+                                {
+                                    prefixPendingRemote = true;
+                                }
+
+                                return res;
+                            },
+                            _cardPool,
+                            _reasoningExpandedByMessageId,
+                            OnReasoningPanelToggled,
+                            prefixBannerMarkdown: session.TurnCount > global.MaxRenderedTurns
+                                ? UiStrings.ChatHistoryTruncatedNotice(global.MaxRenderedTurns, session.TurnCount)
+                                : null)
+                        : RichContentBuilder.BuildMarkdownWithHighlightedCode(
+                            _services,
+                            _cachedPrefixMarkdown,
+                            flagsOverride: renderFlags,
+                            cardPool: _cardPool);
                     _prefixHasPendingRemoteImages = prefixPendingRemote;
                     prefixRebuilt = true;
                 }
@@ -580,9 +653,53 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 _services.DataUriImageCache.MaterializeDataUri,
                 _services.RemoteImageCache.ResolveOrQueue);
 
-            _markdownContent.Body = activeSegment;
+            // Spec 12.3: during active reasoning-only streaming, show lightweight 6-line preview when Fluent Reasoning is enabled
+            if (renderFlags.EnableFluentReasoningPanel &&
+                string.IsNullOrWhiteSpace(live.CurrentContent) &&
+                !string.IsNullOrWhiteSpace(live.CurrentReasoning))
+            {
+                activeSegment = FluentReasoningCardBuilder.FormatStreamingReasoningPreview(
+                    live.CurrentReasoning,
+                    live.ElapsedMs / 1000.0);
+            }
 
-            if (!_isStreamingLayoutActive || prefixRebuilt)
+            // Spec §3.3 & §11.1 #3: during streaming, freeze closed top-level blocks into pooled cards (throttled >= 300ms)
+            var activeFrozenChanged = false;
+            if (renderFlags.EnableAdaptiveProseRendering)
+            {
+                var split = StreamingBlockSplitter.SplitClosedPrefixAndActiveTail(activeSegment);
+                var nowTick = Environment.TickCount64;
+                if (!string.IsNullOrEmpty(split.FrozenPrefixMarkdown) &&
+                    !string.Equals(_lastFrozenActivePrefix, split.FrozenPrefixMarkdown, StringComparison.Ordinal) &&
+                    nowTick - _lastStreamingFreezeTickMs >= 300)
+                {
+                    _lastStreamingFreezeTickMs = nowTick;
+                    _lastFrozenActivePrefix = split.FrozenPrefixMarkdown;
+                    _cachedActiveFrozenItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(
+                        _services,
+                        split.FrozenPrefixMarkdown,
+                        flagsOverride: renderFlags,
+                        cardPool: _cardPool);
+                    activeFrozenChanged = true;
+                }
+
+                _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(
+                    string.IsNullOrEmpty(_lastFrozenActivePrefix) ? activeSegment : split.ActiveTailMarkdown,
+                    renderFlags);
+            }
+            else
+            {
+                if (_cachedActiveFrozenItems.Count > 0)
+                {
+                    _lastFrozenActivePrefix = string.Empty;
+                    _cachedActiveFrozenItems = [];
+                    activeFrozenChanged = true;
+                }
+
+                _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(activeSegment, renderFlags);
+            }
+
+            if (!_isStreamingLayoutActive || prefixRebuilt || activeFrozenChanged)
             {
                 var combinedForImages = string.IsNullOrEmpty(_cachedPrefixMarkdown)
                     ? activeSegment
@@ -591,8 +708,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     combinedForImages,
                     localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
 
-                var nextItems = new List<IContent>(_cachedPrefixItems.Count + 2);
+                var nextItems = new List<IContent>(_cachedPrefixItems.Count + _cachedActiveFrozenItems.Count + 2);
                 nextItems.AddRange(_cachedPrefixItems);
+                nextItems.AddRange(_cachedActiveFrozenItems);
                 nextItems.Add(_markdownContent);
                 nextItems.Add(_followUpForm);
                 _contentItems = [.. nextItems];
@@ -606,6 +724,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
         // Non-streaming / finalized state: split completed code blocks & standalone image action bars.
         _prefixHasPendingRemoteImages = false;
+        _lastFrozenActivePrefix = string.Empty;
+        _cachedActiveFrozenItems = [];
         var fullMarkdown = MarkdownConversationFormatter.FormatConversation(
             session,
             recentMessages,
@@ -617,15 +737,46 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _services.DataUriImageCache.MaterializeDataUri,
             _services.RemoteImageCache.ResolveOrQueue);
 
-        if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, fullMarkdown, StringComparison.Ordinal))
+        var useStructuredFinal = renderFlags.EnableAdaptiveProseRendering ||
+                                 renderFlags.EnableFluentReasoningPanel ||
+                                 renderFlags.EnableCitationPills;
+        var reasoningOverrideSig = _reasoningExpandedByMessageId.Count == 0
+            ? string.Empty
+            : string.Join(',', _reasoningExpandedByMessageId.OrderBy(static kv => kv.Key).Select(static kv => $"{kv.Key}:{(kv.Value ? 1 : 0)}"));
+        var staticCacheKey = $"{renderFlagSig}|{reasoningOverrideSig}\n{fullMarkdown}";
+        if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, staticCacheKey, StringComparison.Ordinal))
         {
             return false;
         }
 
-        _lastStaticMarkdown = fullMarkdown;
+        _lastStaticMarkdown = staticCacheKey;
         _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
             fullMarkdown,
             localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
+
+        if (useStructuredFinal)
+        {
+            var structuredItems = RichContentBuilder.BuildStructuredMessages(
+                _services,
+                session,
+                recentMessages,
+                global,
+                formatOptions,
+                code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                _services.DataUriImageCache.MaterializeDataUri,
+                _services.RemoteImageCache.ResolveOrQueue,
+                _cardPool,
+                _reasoningExpandedByMessageId,
+                OnReasoningPanelToggled,
+                prefixBannerMarkdown: session.TurnCount > global.MaxRenderedTurns
+                    ? UiStrings.ChatHistoryTruncatedNotice(global.MaxRenderedTurns, session.TurnCount)
+                    : null);
+            structuredItems.Add(_followUpForm);
+            _contentItems = [.. structuredItems];
+            _isStreamingLayoutActive = false;
+            return true;
+        }
+
         var segments = MarkdownConversationFormatter.SplitIntoRichSegments(
             fullMarkdown,
             localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
@@ -633,7 +784,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
         if (!hasRichCards)
         {
-            _markdownContent.Body = fullMarkdown;
+            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
             var alreadySimple = _contentItems.Length == 2 &&
                                 ReferenceEquals(_contentItems[0], _markdownContent) &&
                                 ReferenceEquals(_contentItems[1], _followUpForm);
@@ -647,7 +798,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             return true;
         }
 
-        var builtItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, fullMarkdown);
+        var builtItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, fullMarkdown, flagsOverride: renderFlags, cardPool: _cardPool);
         builtItems.Add(_followUpForm);
         _contentItems = [.. builtItems];
         _isStreamingLayoutActive = false;
@@ -844,6 +995,14 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             Size = ContentSize.Small,
             Metadata = [.. metadata],
         };
+    }
+
+    private void OnReasoningPanelToggled(long messageId, bool isExpanded)
+    {
+        lock (_refreshLock)
+        {
+            _reasoningExpandedByMessageId[messageId] = isExpanded;
+        }
     }
 
     private void OnDiagramRendered()

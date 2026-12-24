@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Rendering.CodeBlocks;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -27,7 +28,8 @@ public sealed record MarkdownContentSegment(
     int LineCount = 0,
     int CodeBlockIndex = 0,
     MarkdownSegmentKind Kind = MarkdownSegmentKind.Markdown,
-    ExtractedMarkdownImage? Image = null);
+    ExtractedMarkdownImage? Image = null,
+    string FullInfoString = "");
 
 public sealed record ConversationFormatOptions(
     bool CollapseCompletedReasoning = true,
@@ -282,6 +284,11 @@ public static partial class MarkdownConversationFormatter
 
         foreach (var msg in allMessages)
         {
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             if (string.Equals(msg.Role, ChatMessageRole.SystemDivider, StringComparison.Ordinal))
             {
                 sb.Append(CoreStrings.MdExportContextDivider);
@@ -430,6 +437,7 @@ public static partial class MarkdownConversationFormatter
         var fenceOpenLineStart = 0;
         var codeBodyStart = 0;
         var fenceLang = string.Empty;
+        var fenceFullInfo = string.Empty;
 
         while (pos < len)
         {
@@ -470,9 +478,9 @@ public static partial class MarkdownConversationFormatter
                             fenceOpenLineStart = lineStart;
                             codeBodyStart = nextPos;
                             var trimmedInfo = infoSpan.Trim().ToString();
-                            fenceLang = string.IsNullOrEmpty(trimmedInfo)
-                                ? string.Empty
-                                : trimmedInfo.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries)[0];
+                            fenceFullInfo = trimmedInfo;
+                            var parsedFence = VitePressCodeParser.ParseFenceInfo(trimmedInfo);
+                            fenceLang = parsedFence.NormalizedLanguage;
                         }
                     }
                 }
@@ -518,7 +526,8 @@ public static partial class MarkdownConversationFormatter
                                 Language: fenceLang,
                                 LineCount: lineCount,
                                 CodeBlockIndex: ++codeBlockIndex,
-                                Kind: MarkdownSegmentKind.CodeBlock));
+                                Kind: MarkdownSegmentKind.CodeBlock,
+                                FullInfoString: fenceFullInfo));
                             proseStart = nextPos;
                         }
 
@@ -778,9 +787,8 @@ public static partial class MarkdownConversationFormatter
         }
 
         var trimmedInfo = infoSpan.Trim().ToString();
-        fenceLang = string.IsNullOrEmpty(trimmedInfo)
-            ? string.Empty
-            : trimmedInfo.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries)[0];
+        var parsedFence = VitePressCodeParser.ParseFenceInfo(trimmedInfo);
+        fenceLang = parsedFence.IsMarkdownImageTab ? "md:img" : parsedFence.NormalizedLanguage;
 
         bodyStart = nextPos;
         var pos = nextPos;
@@ -989,15 +997,19 @@ public static partial class MarkdownConversationFormatter
 
     private static ExtractedCodeBlock BuildExtractedCodeBlock(int index, string rawLang, string code)
     {
-        var lang = string.IsNullOrWhiteSpace(rawLang) ? "text" : rawLang.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
-        var lines = code.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var fenceInfo = VitePressCodeParser.ParseFenceInfo(rawLang);
+        var lang = string.IsNullOrWhiteSpace(fenceInfo.NormalizedLanguage) ? "text" : fenceInfo.NormalizedLanguage;
+        var cleanCode = code.Contains("[!code", StringComparison.OrdinalIgnoreCase)
+            ? VitePressCodeParser.ParseCodeDocument(code, rawLang).CleanCode
+            : code;
+        var lines = cleanCode.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var preview = lines.FirstOrDefault(l => !string.IsNullOrWhiteSpace(l))?.Trim() ?? string.Empty;
         if (preview.Length > 72)
         {
             preview = preview[..71] + "…";
         }
 
-        return new ExtractedCodeBlock(index, lang, code, lines.Length, preview);
+        return new ExtractedCodeBlock(index, lang, cleanCode, lines.Length, preview);
     }
 
     public static string FormatRelativeTime(long unixMs)
@@ -1084,6 +1096,11 @@ public static partial class MarkdownConversationFormatter
     {
         foreach (var msg in messages)
         {
+            if (string.Equals(msg.Role, ChatMessageRole.Tool, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
             if (string.Equals(msg.Role, ChatMessageRole.SystemDivider, StringComparison.Ordinal))
             {
                 sb.Append(CoreStrings.MdContextResetBanner);

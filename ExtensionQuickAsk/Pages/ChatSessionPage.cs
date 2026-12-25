@@ -80,8 +80,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private bool _lastBuiltHasReasoning;
     private bool _lastBuiltReasoningCollapsed;
     private string _lastBuiltImagesSignature = string.Empty;
-    private SessionRunStatus _lastScrollTrackedStatus = (SessionRunStatus)(-1);
-    private long _lastScrollTrackedMessageId = -1;
     private bool _disposed;
 
     public ChatSessionPage(AppServices services, string sessionId)
@@ -187,12 +185,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _services.TaskManager.MarkSessionViewing(_sessionId);
             RefreshView(rebuildCommands: true, suppressItemsChanged: true);
             _followUpForm.ActivateEnterToSend();
-
-            var live = _services.TaskManager.GetLiveSnapshot(_sessionId);
-            if (live is not null && live.Status is SessionRunStatus.Pending or SessionRunStatus.Streaming)
-            {
-                _services.AutoScrollService.NotifyStreamStartedOrOpened(_sessionId, Title);
-            }
         }
 
         lock (_refreshLock)
@@ -205,7 +197,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     {
         var shouldRaiseItemsChanged = false;
         var itemCount = 0;
-        var scrollNotice = default(StreamScrollNotice);
         var updateDetailsAndCommands = false;
         Details? nextDetails = null;
         IContextItem[]? nextCommands = null;
@@ -233,9 +224,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 _lastRenderedImages = [];
                 _lastBuiltImagesSignature = string.Empty;
                 _prefixHasPendingRemoteImages = false;
-                _lastScrollTrackedStatus = (SessionRunStatus)(-1);
-                _lastScrollTrackedMessageId = -1;
-                scrollNotice = new StreamScrollNotice(StreamScrollEventKind.ClearSession, _sessionId);
                 shouldRaiseItemsChanged = !suppressItemsChanged;
                 itemCount = _contentItems.Length;
             }
@@ -289,55 +277,13 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     live,
                     stats,
                     global,
-                    formatOptions,
-                    out var streamingTextGrew);
+                    formatOptions);
 
                 if (structureChanged && !suppressItemsChanged)
                 {
                     shouldRaiseItemsChanged = true;
                     itemCount = _contentItems.Length;
                 }
-
-                var isViewingThis = string.Equals(_services.TaskManager.CurrentlyViewingSessionId, _sessionId, StringComparison.Ordinal);
-                var wasStreaming = _lastScrollTrackedStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
-                var isNowStreaming = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
-                var activeMessageId = live?.ActiveMessageId ?? -1;
-
-                if (isViewingThis)
-                {
-                    if (isNowStreaming)
-                    {
-                        var isNewTurnOrStream = !wasStreaming ||
-                                                (activeMessageId > 0 && activeMessageId != _lastScrollTrackedMessageId);
-                        if (isNewTurnOrStream || structureChanged)
-                        {
-                            scrollNotice = new StreamScrollNotice(
-                                StreamScrollEventKind.StartedOrOpened,
-                                session.Id,
-                                session.Title,
-                                LayoutRebuilt: structureChanged);
-                        }
-                        else if (streamingTextGrew)
-                        {
-                            scrollNotice = new StreamScrollNotice(
-                                StreamScrollEventKind.ContentUpdated,
-                                session.Id,
-                                session.Title,
-                                LayoutRebuilt: false);
-                        }
-                    }
-                    else if (wasStreaming)
-                    {
-                        scrollNotice = new StreamScrollNotice(
-                            StreamScrollEventKind.Completed,
-                            session.Id,
-                            session.Title,
-                            LayoutRebuilt: structureChanged);
-                    }
-                }
-
-                _lastScrollTrackedStatus = effectiveStatus;
-                _lastScrollTrackedMessageId = activeMessageId;
 
                 UpdateStreamingStatusLocked(effectiveStatus, live);
                 _followUpForm.SyncSessionState();
@@ -403,8 +349,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         catch (COMException)
         {
         }
-
-        _services.AutoScrollService.Dispatch(scrollNotice);
     }
 
     public void Dispose()
@@ -572,10 +516,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         ChatRuntimeSnapshot? live,
         ContextWindowStats stats,
         GlobalChatSettings global,
-        ConversationFormatOptions formatOptions,
-        out bool streamingTextGrew)
+        ConversationFormatOptions formatOptions)
     {
-        streamingTextGrew = false;
         var renderFlags = global.GetRenderFeatureFlags();
         var renderFlagSig = renderFlags.ComputeCacheSignature();
 
@@ -685,7 +627,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 live.ActiveToolStatus);
             if (!string.Equals(_lastStreamingText, nextStreamingText, StringComparison.Ordinal))
             {
-                streamingTextGrew = nextStreamingText.Length > _lastStreamingText.Length;
                 _lastStreamingText = nextStreamingText;
                 _streamingContent.Text = nextStreamingText;
             }
@@ -943,11 +884,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             }
 
             // Prepare streaming transition BEFORE StartPrompt so StartPrompt's Pending notification
-            // triggers exactly ONE RaiseItemsChanged and ONE AutoScroll notice (never back-to-back rebuilds).
+            // triggers exactly ONE RaiseItemsChanged (never back-to-back rebuilds).
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
-            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
-            _lastScrollTrackedMessageId = -1;
             activeForm = _followUpForm;
         }
 

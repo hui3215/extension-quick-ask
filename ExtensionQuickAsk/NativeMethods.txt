@@ -3,7 +3,6 @@ IUIAutomation
 IUIAutomationElement
 IUIAutomationElementArray
 IUIAutomationCondition
-IUIAutomationScrollPattern
 IUIAutomationValuePattern
 IUIAutomationTextPattern
 IUIAutomationTextRange
@@ -12,7 +11,6 @@ TreeScope
 UIA_PROPERTY_ID
 UIA_PATTERN_ID
 UIA_CONTROLTYPE_ID
-UIA_ScrollPatternNoScroll
 CoInitializeEx
 CoUninitialize
 CoCreateInstance

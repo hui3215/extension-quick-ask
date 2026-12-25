@@ -79,11 +79,6 @@ internal static partial class UiStrings
         "正文开始输出或完成后自动将思考过程折叠为单行摘要，按 Ctrl+Shift+T 可随时展开/收起",
         "Collapse reasoning traces into a single-line summary once content streams or finishes (toggle anytime with Ctrl+Shift+T)");
 
-    public static string SettingAutoScrollLabel => AppLocalization.T("流式回复时自动滚动到底部", "Auto-Scroll During Streaming");
-    public static string SettingAutoScrollDesc => AppLocalization.T(
-        "AI 流式输出时自动跟随最新内容；若手动向上滚动阅读前文则自动暂停跟随，滚回底部或发起新追问后恢复",
-        "Follow new content automatically during streaming; pauses if you scroll up manually and resumes at the bottom or on next turn");
-
     public static string SettingMermaidModeLabel => AppLocalization.T("Mermaid 图表渲染隐私策略", "Mermaid Diagram Rendering Privacy");
     public static string SettingMermaidModeDesc => AppLocalization.T(
         "默认仅使用本地离线渲染，绝不将图表源码外发；若选择在线模式，图表源码将发送给第三方公网服务，且不受 Fluent 主题、宽松模式与配置白名单控制",

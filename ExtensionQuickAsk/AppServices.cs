@@ -116,9 +116,6 @@ internal sealed partial class AppServices : IDisposable
 
         TaskManager.BackgroundNotificationRequested += info =>
             DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
-        AutoScrollService = new CommandPaletteAutoScrollService(
-            () => SettingsManager.GetSnapshot(),
-            () => TaskManager.CurrentlyViewingSessionId);
         EnterToSendService = new CommandPaletteEnterToSendService(
             () => TaskManager.CurrentlyViewingSessionId);
         PageRegistry = new SessionPageRegistry(this);
@@ -220,8 +217,6 @@ internal sealed partial class AppServices : IDisposable
 
     public SessionPageRegistry PageRegistry { get; }
 
-    public CommandPaletteAutoScrollService AutoScrollService { get; }
-
     public CommandPaletteEnterToSendService EnterToSendService { get; }
 
     public void InvalidateQuickAskMetadataCache() => FallbackMetadataCache.Invalidate();
@@ -261,7 +256,6 @@ internal sealed partial class AppServices : IDisposable
         FallbackMetadataCache.Dispose();
         _todoReminderService.Dispose();
         PageRegistry.Dispose();
-        AutoScrollService.Dispose();
         EnterToSendService.Dispose();
         TaskManager.Dispose();
         RemoteImageCache.Dispose();

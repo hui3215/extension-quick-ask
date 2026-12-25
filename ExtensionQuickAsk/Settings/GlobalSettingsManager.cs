@@ -31,7 +31,6 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private readonly ToggleSetting _silentDesktopNotifications;
     private readonly ToggleSetting _hideAfterCopy;
     private readonly ToggleSetting _collapseReasoningWhenDone;
-    private readonly ToggleSetting _autoScrollDuringStreaming;
     private readonly ChoiceSetSetting _mermaidRenderMode;
     private readonly ToggleSetting _allowRemoteImageLoading;
     private readonly ToggleSetting _enableLongTermMemory;
@@ -181,12 +180,6 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             Namespaced("collapseReasoningWhenDone"),
             UiStrings.SettingCollapseReasoningLabel,
             UiStrings.SettingCollapseReasoningDesc,
-            true);
-
-        _autoScrollDuringStreaming = new ToggleSetting(
-            Namespaced("autoScrollDuringStreaming"),
-            UiStrings.SettingAutoScrollLabel,
-            UiStrings.SettingAutoScrollDesc,
             true);
 
         _mermaidRenderMode = new ChoiceSetSetting(
@@ -348,7 +341,6 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         Settings.Add(_silentDesktopNotifications);
         Settings.Add(_hideAfterCopy);
         Settings.Add(_collapseReasoningWhenDone);
-        Settings.Add(_autoScrollDuringStreaming);
         Settings.Add(_mermaidRenderMode);
         Settings.Add(_allowRemoteImageLoading);
         Settings.Add(_enableLongTermMemory);
@@ -501,7 +493,6 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         _silentDesktopNotifications.Value = false;
         _hideAfterCopy.Value = true;
         _collapseReasoningWhenDone.Value = true;
-        _autoScrollDuringStreaming.Value = true;
         _mermaidRenderMode.Value = "localOnly";
         _allowRemoteImageLoading.Value = true;
         _enableLongTermMemory.Value = true;
@@ -569,9 +560,6 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
         _collapseReasoningWhenDone.Label = UiStrings.SettingCollapseReasoningLabel;
         _collapseReasoningWhenDone.Description = UiStrings.SettingCollapseReasoningDesc;
-
-        _autoScrollDuringStreaming.Label = UiStrings.SettingAutoScrollLabel;
-        _autoScrollDuringStreaming.Description = UiStrings.SettingAutoScrollDesc;
 
         _mermaidRenderMode.Label = UiStrings.SettingMermaidModeLabel;
         _mermaidRenderMode.Description = UiStrings.SettingMermaidModeDesc;
@@ -877,7 +865,6 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             SilentDesktopNotifications = _silentDesktopNotifications.Value,
             HideAfterCopy = _hideAfterCopy.Value,
             CollapseReasoningWhenDone = _collapseReasoningWhenDone.Value,
-            AutoScrollDuringStreaming = _autoScrollDuringStreaming.Value,
             MermaidRenderMode = mermaidMode,
             AllowRemoteImageLoading = _allowRemoteImageLoading.Value,
             EnableLongTermMemory = _enableLongTermMemory.Value,

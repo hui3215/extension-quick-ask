@@ -45,8 +45,6 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private bool _lastCmdUseWebSearch = true;
     private bool? _lastCmdUseReasoning;
     private string _lastCmdImagesSignature = string.Empty;
-    private SessionRunStatus _lastScrollTrackedStatus = (SessionRunStatus)(-1);
-    private long _lastScrollTrackedMessageId = -1;
     private bool _disposed;
 
     public NewSessionPage(AppServices services)
@@ -114,15 +112,13 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         }
         else
         {
-            ApplyRefreshOutcome(outcome, suppressItemsChanged: false, dispatchScroll: false);
+            ApplyRefreshOutcome(outcome, suppressItemsChanged: false);
         }
     }
 
     public override IContent[] GetContent()
     {
         IContent[] result;
-        string? streamingSessionId = null;
-        string? streamingTitle = null;
         RefreshOutcome outcome = default;
 
         lock (_lock)
@@ -151,22 +147,10 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _services.TaskManager.MarkSessionViewing(_activeSessionId);
             outcome = RefreshActiveSessionLocked(rebuildCommands: true);
             _followUpForm.ActivateEnterToSend();
-            var live = _services.TaskManager.GetLiveSnapshot(_activeSessionId);
-            if (live is not null && live.Status is SessionRunStatus.Pending or SessionRunStatus.Streaming)
-            {
-                streamingSessionId = _activeSessionId;
-                streamingTitle = Title;
-            }
-
             result = _contentItems;
         }
 
-        ApplyRefreshOutcome(outcome, suppressItemsChanged: true, dispatchScroll: false);
-        if (streamingSessionId is not null)
-        {
-            _services.AutoScrollService.NotifyStreamStartedOrOpened(streamingSessionId, streamingTitle);
-        }
-
+        ApplyRefreshOutcome(outcome, suppressItemsChanged: true);
         return result;
     }
 
@@ -184,8 +168,6 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _lastCmdStatus = (SessionRunStatus)(-1);
             _lastCmdTurns = -1;
             _lastCmdImagesSignature = string.Empty;
-            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
-            _lastScrollTrackedMessageId = -1;
             _createForm = new NewSessionCardForm(_services, OnSessionCreated);
             Title = UiStrings.LegacyPinnedNewSessionTitle;
             Icon = IconCatalog.NewSession;
@@ -193,7 +175,6 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             Details = null;
         }
 
-        _services.AutoScrollService.ClearSession(previousSessionId);
         _services.EnterToSendService.ClearActiveComposer(previousSessionId);
         RaiseItemsChanged();
     }
@@ -258,8 +239,6 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
     private void OnSessionCreated(string sessionId)
     {
-        string? pageTitle;
-        bool isRunning;
         RefreshOutcome outcome;
         lock (_lock)
         {
@@ -268,29 +247,20 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _lastStaticMarkdown = string.Empty;
             _lastRenderedImages = [];
             _lastCmdImagesSignature = string.Empty;
-            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
-            _lastScrollTrackedMessageId = -1;
             _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
             _contentItems = [_markdownContent, _followUpForm];
             _services.TaskManager.MarkSessionViewing(sessionId);
             outcome = RefreshActiveSessionLocked(rebuildCommands: true);
             _followUpForm.ActivateEnterToSend();
-            pageTitle = Title;
-            isRunning = _services.TaskManager.IsSessionRunning(sessionId);
         }
 
-        ApplyRefreshOutcome(outcome, suppressItemsChanged: true, dispatchScroll: false);
+        ApplyRefreshOutcome(outcome, suppressItemsChanged: true);
         try
         {
             RaiseItemsChanged();
         }
         catch (COMException)
         {
-        }
-
-        if (isRunning)
-        {
-            _services.AutoScrollService.NotifyStreamStartedOrOpened(sessionId, pageTitle);
         }
     }
 
@@ -312,13 +282,11 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             }
 
             // Prepare streaming transition BEFORE StartPrompt so StartPrompt's Pending notification
-            // performs exactly ONE RaiseItemsChanged and ONE AutoScroll notice.
+            // performs exactly ONE RaiseItemsChanged.
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
             _lastRenderedImages = [];
             _lastCmdImagesSignature = string.Empty;
-            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
-            _lastScrollTrackedMessageId = -1;
             activeForm = _followUpForm;
         }
 
@@ -350,7 +318,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         ApplyRefreshOutcome(outcome);
     }
 
-    private void ApplyRefreshOutcome(RefreshOutcome outcome, bool suppressItemsChanged = false, bool dispatchScroll = true)
+    private void ApplyRefreshOutcome(RefreshOutcome outcome, bool suppressItemsChanged = false)
     {
         try
         {
@@ -372,11 +340,6 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         catch (COMException)
         {
         }
-
-        if (dispatchScroll)
-        {
-            _services.AutoScrollService.Dispatch(outcome.ScrollNotice);
-        }
     }
 
     private RefreshOutcome RefreshActiveSessionLocked(bool rebuildCommands)
@@ -389,18 +352,14 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         var session = _services.Repository.GetSession(_activeSessionId);
         if (session is null)
         {
-            var deletedId = _activeSessionId;
             _activeSessionId = null;
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
             _lastRenderedImages = [];
             _lastCmdImagesSignature = string.Empty;
-            _lastScrollTrackedStatus = (SessionRunStatus)(-1);
-            _lastScrollTrackedMessageId = -1;
             Title = UiStrings.LegacyPinnedNewSessionTitle;
             IsLoading = false;
             return new RefreshOutcome(
-                new StreamScrollNotice(StreamScrollEventKind.ClearSession, deletedId),
                 StructureChanged: false,
                 ItemCount: 0,
                 UpdateDetails: true,
@@ -467,8 +426,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             global,
             formatOptions,
             fullMarkdown,
-            isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming,
-            out var streamingTextGrew);
+            isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming);
 
         _followUpForm.SyncSessionState();
 
@@ -526,49 +484,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 renderedImages: _lastRenderedImages);
         }
 
-        var isViewingThis = string.Equals(_services.TaskManager.CurrentlyViewingSessionId, _activeSessionId, StringComparison.Ordinal);
-        var wasStreaming = _lastScrollTrackedStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
-        var isNowStreaming = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
-        var activeMessageId = live?.ActiveMessageId ?? -1;
-        var scrollNotice = default(StreamScrollNotice);
-
-        if (isViewingThis)
-        {
-            if (isNowStreaming)
-            {
-                var isNewTurnOrStream = !wasStreaming ||
-                                        (activeMessageId > 0 && activeMessageId != _lastScrollTrackedMessageId);
-                if (isNewTurnOrStream || structureChanged)
-                {
-                    scrollNotice = new StreamScrollNotice(
-                        StreamScrollEventKind.StartedOrOpened,
-                        session.Id,
-                        session.Title,
-                        LayoutRebuilt: structureChanged);
-                }
-                else if (streamingTextGrew)
-                {
-                    scrollNotice = new StreamScrollNotice(
-                        StreamScrollEventKind.ContentUpdated,
-                        session.Id,
-                        session.Title,
-                        LayoutRebuilt: false);
-                }
-            }
-            else if (wasStreaming)
-            {
-                scrollNotice = new StreamScrollNotice(
-                    StreamScrollEventKind.Completed,
-                    session.Id,
-                    session.Title,
-                    LayoutRebuilt: structureChanged);
-            }
-        }
-
-        _lastScrollTrackedStatus = effectiveStatus;
-        _lastScrollTrackedMessageId = activeMessageId;
         return new RefreshOutcome(
-            scrollNotice,
             structureChanged,
             _contentItems.Length,
             updateDetailsAndCommands,
@@ -578,7 +494,6 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     }
 
     private readonly record struct RefreshOutcome(
-        StreamScrollNotice ScrollNotice,
         bool StructureChanged,
         int ItemCount,
         bool UpdateDetails,
@@ -597,10 +512,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         GlobalChatSettings global,
         ConversationFormatOptions formatOptions,
         string fullMarkdown,
-        bool isStreaming,
-        out bool streamingTextGrew)
+        bool isStreaming)
     {
-        streamingTextGrew = false;
         var renderFlags = global.GetRenderFeatureFlags();
         if (isStreaming && live is not null && recentMessages.Count > 0 && recentMessages[^1].Id == live.ActiveMessageId)
         {
@@ -622,7 +535,6 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 live.ActiveToolStatus);
             if (!string.Equals(_lastStreamingText, nextStreamingText, StringComparison.Ordinal))
             {
-                streamingTextGrew = nextStreamingText.Length > _lastStreamingText.Length;
                 _lastStreamingText = nextStreamingText;
                 _streamingContent.Text = nextStreamingText;
             }

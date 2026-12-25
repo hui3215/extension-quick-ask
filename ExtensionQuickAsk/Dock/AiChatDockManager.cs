@@ -28,6 +28,7 @@ internal sealed partial class AiChatDockManager : IDisposable
     private readonly ListItem _quickAskIconButton;
     private readonly LocalizedDockBand _dockBand;
     private readonly Lock _updateLock = new();
+    private string _lastDockMenuSignature = string.Empty;
     private bool _disposed;
 
     public AiChatDockManager(
@@ -91,13 +92,17 @@ internal sealed partial class AiChatDockManager : IDisposable
 
             var summary = _services.TaskManager.GetDockSummary();
             var multiTasks = summary.TotalAttentionCount > 1;
+            IIconInfo? nextIcon = _primaryStatusItem.Icon;
+            string nextTitle = _primaryStatusItem.Title;
+            string nextSubtitle = _primaryStatusItem.Subtitle;
+            ICommand? nextCommand = _primaryStatusItem.Command;
 
             if (summary.IsAllIdle)
             {
-                _primaryStatusItem.Icon = IconCatalog.AppBrand;
-                _primaryStatusItem.Title = UiStrings.DockIdleTitle;
-                _primaryStatusItem.Subtitle = UiStrings.DockIdleSubtitle;
-                _primaryStatusItem.Command = _quickAskLauncherPage;
+                nextIcon = IconCatalog.AppBrand;
+                nextTitle = UiStrings.DockIdleTitle;
+                nextSubtitle = UiStrings.DockIdleSubtitle;
+                nextCommand = _quickAskLauncherPage;
             }
             else if (multiTasks)
             {
@@ -117,54 +122,79 @@ internal sealed partial class AiChatDockManager : IDisposable
                     parts.Add(UiStrings.DockMultiError(summary.ErrorCount));
                 }
 
-                _primaryStatusItem.Icon = summary.StreamingCount > 0
+                nextIcon = summary.StreamingCount > 0
                     ? IconCatalog.StatusStreaming
                     : summary.ErrorCount > 0
                         ? IconCatalog.StatusError
                         : IconCatalog.StatusUnread;
-                _primaryStatusItem.Title = string.Join(" · ", parts);
-                _primaryStatusItem.Subtitle = UiStrings.TopViewActiveTasksTitle;
-                _primaryStatusItem.Command = _activeTasksPage;
+                nextTitle = string.Join(" · ", parts);
+                nextSubtitle = UiStrings.TopViewActiveTasksTitle;
+                nextCommand = _activeTasksPage;
             }
             else if (summary.StreamingCount == 1 && summary.PrimaryFocusSession is not null)
             {
                 var focus = summary.PrimaryFocusSession;
                 var snap = summary.PrimaryFocusSnapshot;
-                _primaryStatusItem.Icon = IconCatalog.StatusStreaming;
-                _primaryStatusItem.Title = UiStrings.DockStreamingTitle(IconCatalog.FormatShortTitle(focus.Title, 10));
-                _primaryStatusItem.Subtitle = snap is not null
+                nextIcon = IconCatalog.StatusStreaming;
+                nextTitle = UiStrings.DockStreamingTitle(IconCatalog.FormatShortTitle(focus.Title, 10));
+                nextSubtitle = snap is not null
                     ? UiStrings.DockStreamingProgress(snap.TotalGeneratedChars, IconCatalog.FormatElapsedSeconds(snap.ElapsedMs))
                     : UiStrings.DockConnecting;
-                _primaryStatusItem.Command = _services.PageRegistry.GetOrCreate(focus.Id);
+                nextCommand = _services.PageRegistry.GetOrCreate(focus.Id);
             }
             else if (summary.UnreadCount == 1 && summary.PrimaryFocusSession is not null)
             {
                 var focus = summary.PrimaryFocusSession;
-                _primaryStatusItem.Icon = IconCatalog.StatusUnread;
-                _primaryStatusItem.Title = UiStrings.DockUnreadTitle(IconCatalog.FormatShortTitle(focus.Title, 10));
-                _primaryStatusItem.Subtitle = UiStrings.DockUnreadSubtitle;
-                _primaryStatusItem.Command = _services.PageRegistry.GetOrCreate(focus.Id);
+                nextIcon = IconCatalog.StatusUnread;
+                nextTitle = UiStrings.DockUnreadTitle(IconCatalog.FormatShortTitle(focus.Title, 10));
+                nextSubtitle = UiStrings.DockUnreadSubtitle;
+                nextCommand = _services.PageRegistry.GetOrCreate(focus.Id);
             }
             else if (summary.ErrorCount == 1 && summary.PrimaryFocusSession is not null)
             {
                 var focus = summary.PrimaryFocusSession;
-                _primaryStatusItem.Icon = IconCatalog.StatusError;
-                _primaryStatusItem.Title = UiStrings.DockErrorTitle;
-                _primaryStatusItem.Subtitle = UiStrings.DockErrorSubtitle(IconCatalog.FormatShortTitle(focus.Title, 12));
-                _primaryStatusItem.Command = _services.PageRegistry.GetOrCreate(focus.Id);
+                nextIcon = IconCatalog.StatusError;
+                nextTitle = UiStrings.DockErrorTitle;
+                nextSubtitle = UiStrings.DockErrorSubtitle(IconCatalog.FormatShortTitle(focus.Title, 12));
+                nextCommand = _services.PageRegistry.GetOrCreate(focus.Id);
             }
             else if (summary.PausedCount > 0 && summary.PrimaryFocusSession is not null)
             {
                 var focus = summary.PrimaryFocusSession;
-                _primaryStatusItem.Icon = IconCatalog.StatusPaused;
-                _primaryStatusItem.Title = UiStrings.DockPausedTitle(summary.PausedCount);
-                _primaryStatusItem.Subtitle = UiStrings.DockPausedSubtitle(IconCatalog.FormatShortTitle(focus.Title, 12));
-                _primaryStatusItem.Command = summary.PausedCount == 1
+                nextIcon = IconCatalog.StatusPaused;
+                nextTitle = UiStrings.DockPausedTitle(summary.PausedCount);
+                nextSubtitle = UiStrings.DockPausedSubtitle(IconCatalog.FormatShortTitle(focus.Title, 12));
+                nextCommand = summary.PausedCount == 1
                     ? _services.PageRegistry.GetOrCreate(focus.Id)
                     : _activeTasksPage;
             }
 
-            _primaryStatusItem.MoreCommands = BuildDockContextMenu(summary);
+            if (!ReferenceEquals(_primaryStatusItem.Icon, nextIcon))
+            {
+                _primaryStatusItem.Icon = nextIcon;
+            }
+
+            if (!string.Equals(_primaryStatusItem.Title, nextTitle, StringComparison.Ordinal))
+            {
+                _primaryStatusItem.Title = nextTitle;
+            }
+
+            if (!string.Equals(_primaryStatusItem.Subtitle, nextSubtitle, StringComparison.Ordinal))
+            {
+                _primaryStatusItem.Subtitle = nextSubtitle;
+            }
+
+            if (!ReferenceEquals(_primaryStatusItem.Command, nextCommand))
+            {
+                _primaryStatusItem.Command = nextCommand;
+            }
+
+            var menuSig = $"{AppLocalization.CurrentLanguageTag}|{summary.IsAllIdle}|{summary.StreamingCount}|{summary.PrimaryFocusSession?.Id}|{summary.PrimaryFocusSession?.Title}";
+            if (!string.Equals(_lastDockMenuSignature, menuSig, StringComparison.Ordinal))
+            {
+                _lastDockMenuSignature = menuSig;
+                _primaryStatusItem.MoreCommands = BuildDockContextMenu(summary);
+            }
         }
     }
 

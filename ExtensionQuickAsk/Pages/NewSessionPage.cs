@@ -19,6 +19,11 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 {
     private readonly AppServices _services;
     private readonly MarkdownContent _markdownContent = new(string.Empty);
+    private readonly PlainTextContent _streamingContent = new()
+    {
+        FontFamily = FontFamily.UserInterface,
+        WrapWords = true,
+    };
     private readonly Lock _lock = new();
     private readonly AdaptiveCardObjectPool _cardPool = new();
     private readonly Dictionary<long, bool> _reasoningExpandedByMessageId = [];
@@ -30,6 +35,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private IContent? _activeTurnHeaderCard;
     private bool? _collapseReasoningOverride;
     private bool _isStreamingLayoutActive;
+    private string _lastStreamingText = string.Empty;
     private string _lastStaticMarkdown = string.Empty;
     private IReadOnlyList<ExtractedMarkdownImage> _lastRenderedImages = [];
     private SessionRunStatus _lastCmdStatus = (SessionRunStatus)(-1);
@@ -414,10 +420,28 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         var hasReasoning = !string.IsNullOrWhiteSpace(live?.CurrentReasoning) ||
                            recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
 
-        Title = session.Title;
-        Icon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model);
-        AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId, session.Model);
-        IsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+        var nextIcon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model);
+        var nextAccent = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId, session.Model);
+        var nextIsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+        if (!string.Equals(Title, session.Title, StringComparison.Ordinal))
+        {
+            Title = session.Title;
+        }
+
+        if (!ReferenceEquals(Icon, nextIcon))
+        {
+            Icon = nextIcon;
+        }
+
+        if (!AreOptionalColorsEqual(AccentColor, nextAccent))
+        {
+            AccentColor = nextAccent;
+        }
+
+        if (IsLoading != nextIsLoading)
+        {
+            IsLoading = nextIsLoading;
+        }
 
         var formatOptions = new ConversationFormatOptions(
             CollapseCompletedReasoning: collapseReasoning,
@@ -443,7 +467,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             global,
             formatOptions,
             fullMarkdown,
-            isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming);
+            isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming,
+            out var streamingTextGrew);
 
         _followUpForm.SyncSessionState();
 
@@ -513,11 +538,22 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             {
                 var isNewTurnOrStream = !wasStreaming ||
                                         (activeMessageId > 0 && activeMessageId != _lastScrollTrackedMessageId);
-                scrollNotice = new StreamScrollNotice(
-                    isNewTurnOrStream ? StreamScrollEventKind.StartedOrOpened : StreamScrollEventKind.ContentUpdated,
-                    session.Id,
-                    session.Title,
-                    LayoutRebuilt: structureChanged);
+                if (isNewTurnOrStream || structureChanged)
+                {
+                    scrollNotice = new StreamScrollNotice(
+                        StreamScrollEventKind.StartedOrOpened,
+                        session.Id,
+                        session.Title,
+                        LayoutRebuilt: structureChanged);
+                }
+                else if (streamingTextGrew)
+                {
+                    scrollNotice = new StreamScrollNotice(
+                        StreamScrollEventKind.ContentUpdated,
+                        session.Id,
+                        session.Title,
+                        LayoutRebuilt: false);
+                }
             }
             else if (wasStreaming)
             {
@@ -550,6 +586,10 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         bool UpdateCommands,
         IContextItem[]? NextCommands);
 
+    private static bool AreOptionalColorsEqual(OptionalColor a, OptionalColor b) =>
+        a.HasValue == b.HasValue &&
+        (!a.HasValue || (a.Color.A == b.Color.A && a.Color.R == b.Color.R && a.Color.G == b.Color.G && a.Color.B == b.Color.B));
+
     private bool UpdateRenderedContentLocked(
         ChatSession session,
         IReadOnlyList<ChatMessage> recentMessages,
@@ -557,8 +597,10 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         GlobalChatSettings global,
         ConversationFormatOptions formatOptions,
         string fullMarkdown,
-        bool isStreaming)
+        bool isStreaming,
+        out bool streamingTextGrew)
     {
+        streamingTextGrew = false;
         var renderFlags = global.GetRenderFeatureFlags();
         if (isStreaming && live is not null && recentMessages.Count > 0 && recentMessages[^1].Id == live.ActiveMessageId)
         {
@@ -572,15 +614,18 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 _activeTurnHeaderCard = RichContentBuilder.BuildStandaloneAssistantHeader(activeHeaderInfo, _cardPool);
             }
 
-            var activeSegment = MarkdownConversationFormatter.FormatMessagesSegment(
-                session,
-                [activeMsg],
-                live,
-                code => _services.MermaidRenderer.GetOrQueueRender(code, global),
-                formatOptions with { IncludeAssistantHeader = false },
-                _services.DataUriImageCache.MaterializeDataUri,
-                _services.RemoteImageCache.ResolveOrQueue);
-            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(activeSegment, renderFlags);
+            var nextStreamingText = MarkdownConversationFormatter.FormatStreamingPlainText(
+                live.CurrentContent,
+                live.CurrentReasoning,
+                live.ElapsedMs,
+                formatOptions.CollapseCompletedReasoning,
+                live.ActiveToolStatus);
+            if (!string.Equals(_lastStreamingText, nextStreamingText, StringComparison.Ordinal))
+            {
+                streamingTextGrew = nextStreamingText.Length > _lastStreamingText.Length;
+                _lastStreamingText = nextStreamingText;
+                _streamingContent.Text = nextStreamingText;
+            }
 
             if (!_isStreamingLayoutActive || headerChanged)
             {
@@ -613,7 +658,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                     nextItems.Add(_activeTurnHeaderCard);
                 }
 
-                nextItems.Add(_markdownContent);
+                nextItems.Add(_streamingContent);
                 nextItems.Add(_followUpForm);
                 _contentItems = [.. nextItems];
                 return true;
@@ -624,6 +669,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
         _activeTurnHeaderKey = string.Empty;
         _activeTurnHeaderCard = null;
+        _lastStreamingText = string.Empty;
         var themeSig = SystemThemeDetector.IsSystemDarkTheme() ? "d" : "l";
         var cacheKey = $"{renderFlags.ComputeCacheSignature()}|{themeSig}\n{fullMarkdown}";
         if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, cacheKey, StringComparison.Ordinal))

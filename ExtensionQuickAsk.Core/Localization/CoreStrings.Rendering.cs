@@ -176,4 +176,13 @@ public static partial class CoreStrings
     public static string ComposerThinkingAlwaysOnTooltip => AppLocalization.T(
         "当前模型默认始终开启深度思考",
         "Deep thinking is always enabled on this model");
+
+    // Layout-safe PlainTextContent live streaming strings
+    public static string StreamingWaitingPlainText => AppLocalization.T(
+        "⏳ 正在连接模型，等待首字输出…",
+        "⏳ Connecting to model, waiting for first token…");
+
+    public static string StreamingReasoningCollapsedPlainText => AppLocalization.T(
+        "💭 思考过程已收起（生成完成后可展开查看）",
+        "💭 Reasoning collapsed (expandable once finished)");
 }

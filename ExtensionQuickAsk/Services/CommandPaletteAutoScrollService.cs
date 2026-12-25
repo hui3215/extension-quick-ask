@@ -35,17 +35,17 @@ internal readonly record struct StreamScrollNotice(
 /// </summary>
 internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposable
 {
-    // Layout-safe WinUI 3 ScrollPresenter cadence: give XAML multiple VSync frames to finish
+    // Layout-safe WinUI 3 ScrollPresenter cadence: give XAML 11+ VSync frames to finish
     // Measure/Arrange and image decoding after RaiseItemsChanged and between SetScrollPercent calls
     // so we never trigger Microsoft.UI.Xaml.LayoutCycleException (0x802B0014).
-    private const int AnimationFrameIntervalMs = 85;
-    private const int StreamContentDelayMs = 150;
-    private const int InitialPass1DelayMs = 280;
-    private const int InitialPass2DelayMs = 600;
-    private const int CompletePass1DelayMs = 280;
-    private const int CompletePass2DelayMs = 600;
-    private const long LayoutRebuildQuietWindowMs = 260;
-    private const long TransientErrorBackoffMs = 420;
+    private const int AnimationFrameIntervalMs = 180;
+    private const int StreamContentDelayMs = 220;
+    private const int InitialPass1DelayMs = 320;
+    private const int InitialPass2DelayMs = 680;
+    private const int CompletePass1DelayMs = 320;
+    private const int CompletePass2DelayMs = 680;
+    private const long LayoutRebuildQuietWindowMs = 320;
+    private const long TransientErrorBackoffMs = 500;
     private const long AccessDeniedBackoffMs = 10_000;
 
     private const int HrAccessDenied = unchecked((int)0x80070005);

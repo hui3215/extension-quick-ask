@@ -29,6 +29,11 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 {
     private readonly AppServices _services;
     private readonly MarkdownContent _markdownContent = new(UiStrings.ChatLoadingMarkdown);
+    private readonly PlainTextContent _streamingContent = new()
+    {
+        FontFamily = FontFamily.UserInterface,
+        WrapWords = true,
+    };
     private readonly Lock _refreshLock = new();
     private readonly StatusMessage _streamingStatusMessage = new()
     {
@@ -42,6 +47,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private DeferredPromptRequest? _deferredRequest;
     private bool _subscribed;
     private bool _statusShown;
+    private string _lastStatusMessageText = string.Empty;
+    private string? _lastStatusToolText;
+    private long _lastStatusUpdateTickMs;
     private bool _isWebFetching;
     private bool? _collapseReasoningOverride;
     private long _mermaidRevision;
@@ -57,6 +65,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private string _activeTurnHeaderKey = string.Empty;
     private IContent? _activeTurnHeaderCard;
     private bool _isStreamingLayoutActive;
+    private string _lastStreamingText = string.Empty;
     private string _lastStaticMarkdown = string.Empty;
     private IReadOnlyList<ExtractedMarkdownImage> _lastRenderedImages = [];
 
@@ -263,10 +272,10 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 var hasReasoning = !string.IsNullOrWhiteSpace(live?.CurrentReasoning) ||
                                    recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
 
-                Title = session.Title;
-                Icon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model, providerCfg);
-                AccentColor = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId, session.Model);
-                IsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+                var nextIcon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model, providerCfg);
+                var nextAccent = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId, session.Model);
+                var nextIsLoading = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+                UpdatePageChromeIfChangedLocked(session.Title, nextIcon, nextAccent, nextIsLoading);
 
                 var formatOptions = new ConversationFormatOptions(
                     CollapseCompletedReasoning: collapseReasoning,
@@ -280,7 +289,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     live,
                     stats,
                     global,
-                    formatOptions);
+                    formatOptions,
+                    out var streamingTextGrew);
 
                 if (structureChanged && !suppressItemsChanged)
                 {
@@ -299,11 +309,22 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     {
                         var isNewTurnOrStream = !wasStreaming ||
                                                 (activeMessageId > 0 && activeMessageId != _lastScrollTrackedMessageId);
-                        scrollNotice = new StreamScrollNotice(
-                            isNewTurnOrStream ? StreamScrollEventKind.StartedOrOpened : StreamScrollEventKind.ContentUpdated,
-                            session.Id,
-                            session.Title,
-                            LayoutRebuilt: structureChanged);
+                        if (isNewTurnOrStream || structureChanged)
+                        {
+                            scrollNotice = new StreamScrollNotice(
+                                StreamScrollEventKind.StartedOrOpened,
+                                session.Id,
+                                session.Title,
+                                LayoutRebuilt: structureChanged);
+                        }
+                        else if (streamingTextGrew)
+                        {
+                            scrollNotice = new StreamScrollNotice(
+                                StreamScrollEventKind.ContentUpdated,
+                                session.Id,
+                                session.Title,
+                                LayoutRebuilt: false);
+                        }
                     }
                     else if (wasStreaming)
                     {
@@ -551,8 +572,10 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         ChatRuntimeSnapshot? live,
         ContextWindowStats stats,
         GlobalChatSettings global,
-        ConversationFormatOptions formatOptions)
+        ConversationFormatOptions formatOptions,
+        out bool streamingTextGrew)
     {
+        streamingTextGrew = false;
         var renderFlags = global.GetRenderFeatureFlags();
         var renderFlagSig = renderFlags.ComputeCacheSignature();
 
@@ -651,39 +674,29 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 activeHeaderChanged = true;
             }
 
-            var activeFormatOptions = formatOptions with { IncludeAssistantHeader = false };
-            var activeSegment = MarkdownConversationFormatter.FormatMessagesSegment(
-                session,
-                [activeMsg],
-                live,
-                code => _services.MermaidRenderer.GetOrQueueRender(code, global),
-                activeFormatOptions,
-                _services.DataUriImageCache.MaterializeDataUri,
-                _services.RemoteImageCache.ResolveOrQueue);
-
-            // Spec 12.3: during active reasoning-only streaming, show lightweight 6-line preview when Fluent Reasoning is enabled
-            if (renderFlags.EnableFluentReasoningPanel &&
-                string.IsNullOrWhiteSpace(live.CurrentContent) &&
-                !string.IsNullOrWhiteSpace(live.CurrentReasoning))
-            {
-                activeSegment = FluentReasoningCardBuilder.FormatStreamingReasoningPreview(
-                    live.CurrentReasoning,
-                    live.ElapsedMs / 1000.0);
-            }
-
-            // Keep streaming layout strictly structural-mutation-free: mutate ONLY _markdownContent.Body
-            // in-place during streaming to avoid mid-stream RaiseItemsChanged / WinUI ScrollView LayoutCycleException.
+            // Stream active turn through native PlainTextContent (zero MarkdownTextBlock / InlineUIContainer
+            // visual-tree teardown on streaming ticks, eliminating WinUI 3 LayoutCycleException 0x802B0014).
             // Full Adaptive Prose, VitePress code cards, reasoning panel, and citations render cleanly on completion.
-            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(activeSegment, renderFlags);
+            var nextStreamingText = MarkdownConversationFormatter.FormatStreamingPlainText(
+                live.CurrentContent,
+                live.CurrentReasoning,
+                live.ElapsedMs,
+                formatOptions.CollapseCompletedReasoning,
+                live.ActiveToolStatus);
+            if (!string.Equals(_lastStreamingText, nextStreamingText, StringComparison.Ordinal))
+            {
+                streamingTextGrew = nextStreamingText.Length > _lastStreamingText.Length;
+                _lastStreamingText = nextStreamingText;
+                _streamingContent.Text = nextStreamingText;
+            }
 
             if (!_isStreamingLayoutActive || prefixRebuilt || activeHeaderChanged)
             {
-                var combinedForImages = string.IsNullOrEmpty(_cachedPrefixMarkdown)
-                    ? activeSegment
-                    : $"{_cachedPrefixMarkdown}\n\n{activeSegment}";
-                _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
-                    combinedForImages,
-                    localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
+                _lastRenderedImages = string.IsNullOrEmpty(_cachedPrefixMarkdown)
+                    ? []
+                    : MarkdownImageProcessor.ExtractAllImages(
+                        _cachedPrefixMarkdown,
+                        localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
 
                 var nextItems = new List<IContent>(_cachedPrefixItems.Count + 3);
                 nextItems.AddRange(_cachedPrefixItems);
@@ -692,7 +705,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     nextItems.Add(_activeTurnHeaderCard);
                 }
 
-                nextItems.Add(_markdownContent);
+                nextItems.Add(_streamingContent);
                 nextItems.Add(_followUpForm);
                 _contentItems = [.. nextItems];
                 _isStreamingLayoutActive = true;
@@ -707,6 +720,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _prefixHasPendingRemoteImages = false;
         _activeTurnHeaderKey = string.Empty;
         _activeTurnHeaderCard = null;
+        _lastStreamingText = string.Empty;
         var fullMarkdown = MarkdownConversationFormatter.FormatConversation(
             session,
             recentMessages,
@@ -760,6 +774,39 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         return true;
     }
 
+    private void UpdatePageChromeIfChangedLocked(
+        string nextTitle,
+        IconInfo nextIcon,
+        OptionalColor nextAccent,
+        bool nextIsLoading)
+    {
+        // Command Palette Toolkit's BaseObservable setters unconditionally raise cross-process COM PropChanged;
+        // guard every chrome property so streaming deltas do not churn ShellPage header layout at 10Hz.
+        if (!string.Equals(Title, nextTitle, StringComparison.Ordinal))
+        {
+            Title = nextTitle;
+        }
+
+        if (!ReferenceEquals(Icon, nextIcon))
+        {
+            Icon = nextIcon;
+        }
+
+        if (!AreOptionalColorsEqual(AccentColor, nextAccent))
+        {
+            AccentColor = nextAccent;
+        }
+
+        if (IsLoading != nextIsLoading)
+        {
+            IsLoading = nextIsLoading;
+        }
+    }
+
+    private static bool AreOptionalColorsEqual(OptionalColor a, OptionalColor b) =>
+        a.HasValue == b.HasValue &&
+        (!a.HasValue || (a.Color.A == b.Color.A && a.Color.R == b.Color.R && a.Color.G == b.Color.G && a.Color.B == b.Color.B));
+
     private void UpdateStreamingStatusLocked(SessionRunStatus effectiveStatus, ChatRuntimeSnapshot? live)
     {
         var isStreaming = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
@@ -768,20 +815,33 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         if (isStreaming && isViewingThis)
         {
             string text;
+            var currentTool = live?.ActiveToolStatus;
             if (effectiveStatus == SessionRunStatus.Pending || live is null)
             {
                 text = UiStrings.ChatConnectingStatus;
             }
-            else if (!string.IsNullOrWhiteSpace(live.ActiveToolStatus))
+            else if (!string.IsNullOrWhiteSpace(currentTool))
             {
-                text = UiStrings.ChatToolActiveStatus(live.ActiveToolStatus, IconCatalog.FormatElapsedSeconds(live.ElapsedMs));
+                text = UiStrings.ChatToolActiveStatus(currentTool, IconCatalog.FormatElapsedSeconds(live.ElapsedMs));
             }
             else
             {
                 text = UiStrings.ChatStreamingStatus(live.TotalGeneratedChars, IconCatalog.FormatElapsedSeconds(live.ElapsedMs));
             }
 
-            _streamingStatusMessage.Message = text;
+            var nowTick = Environment.TickCount64;
+            var toolChanged = !string.Equals(_lastStatusToolText, currentTool, StringComparison.Ordinal);
+            var shouldUpdateMessage = !_statusShown ||
+                                      toolChanged ||
+                                      (nowTick - _lastStatusUpdateTickMs >= 500 &&
+                                       !string.Equals(_lastStatusMessageText, text, StringComparison.Ordinal));
+            if (shouldUpdateMessage)
+            {
+                _lastStatusToolText = currentTool;
+                _lastStatusMessageText = text;
+                _lastStatusUpdateTickMs = nowTick;
+                _streamingStatusMessage.Message = text;
+            }
 
             if (!_statusShown)
             {
@@ -810,6 +870,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         }
 
         _statusShown = false;
+        _lastStatusMessageText = string.Empty;
+        _lastStatusToolText = null;
+        _lastStatusUpdateTickMs = 0;
         try
         {
             ExtensionHost.HideStatus(_streamingStatusMessage);

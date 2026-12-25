@@ -354,6 +354,31 @@ public sealed class BrandIconAndFollowUpComposerTests
         Assert.Equal(InlineEnterActionKind.ClearEmptyNewline, emptyEnter.Action);
     }
 
+    [Fact]
+    public void FormatStreamingPlainText_AvoidsMarkdownBlockquotes_AndDeduplicatesCollapsedToolReasoning()
+    {
+        // 1. Waiting for first token
+        var waiting = MarkdownConversationFormatter.FormatStreamingPlainText(null, null, 0, collapseCompletedReasoning: true);
+        Assert.False(string.IsNullOrWhiteSpace(waiting));
+        Assert.DoesNotContain("> ", waiting, StringComparison.Ordinal);
+
+        // 2. Reasoning-only streaming emits last 6 lines without "> " blockquote prefix or "---"
+        var reasoningLines = string.Join('\n', Enumerable.Range(1, 10).Select(i => $"step {i}"));
+        var thinking = MarkdownConversationFormatter.FormatStreamingPlainText(string.Empty, reasoningLines, 1200, collapseCompletedReasoning: true);
+        Assert.DoesNotContain("\n> ", thinking, StringComparison.Ordinal);
+        Assert.DoesNotContain("---", thinking, StringComparison.Ordinal);
+        Assert.Contains("step 10", thinking, StringComparison.Ordinal);
+        Assert.DoesNotContain("step 1\n", thinking, StringComparison.Ordinal);
+
+        // 3. Tool-round with collapsed reasoning: growing reasoning text must NOT mutate output (zero UI churn)
+        const string toolNotes = "> **Web Search** (Bing) · 6 results\n\n";
+        var snap1 = MarkdownConversationFormatter.FormatStreamingPlainText(toolNotes, "thinking round 1...", 4000, collapseCompletedReasoning: true);
+        var snap2 = MarkdownConversationFormatter.FormatStreamingPlainText(toolNotes, "thinking round 1... much longer reasoning trace 12345", 9000, collapseCompletedReasoning: true);
+        Assert.Equal(snap1, snap2);
+        Assert.DoesNotContain("> **", snap1, StringComparison.Ordinal);
+        Assert.Contains("• Web Search (Bing) · 6 results", snap1, StringComparison.Ordinal);
+    }
+
     private static void AssertValidPng(byte[] bytes, int expectedWidth, int expectedHeight)
     {
         Assert.True(bytes.Length > 40, $"PNG payload too small ({bytes.Length} bytes).");

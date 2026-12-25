@@ -35,19 +35,19 @@ public sealed record AutoScrollPacingOptions(
 
     /// <summary>
     /// Layout-safe pacing for WinUI 3 ScrollView / ScrollPresenter via out-of-process UIA:
-    /// spaces SetScrollPercent calls ~85ms apart so XAML completes Measure/Arrange passes
-    /// cleanly between scroll updates without hitting WinUI 3 LayoutCycleException (0x802B0014).
+    /// spaces SetScrollPercent calls ~180ms apart (~11 VSync frames) so XAML completes
+    /// Measure/Arrange passes cleanly without triggering WinUI 3 LayoutCycleException (0x802B0014).
     /// </summary>
     public static AutoScrollPacingOptions WinUiLayoutSafe { get; } = new(
-        DefaultFrameSeconds: 0.085,
-        MinFrameSeconds: 0.050,
-        MaxFrameSeconds: 0.140,
-        IdleFrameResetGapMs: 240,
-        EaseOutRatePerSecond: 9.0,
-        MinScrollVelocityViewportUnitsPerSecond: 0.65,
-        MaxScrollVelocityViewportUnitsPerSecond: 7.5,
-        StaleCompositorTimeoutMs: 520,
-        MinCommandDeltaPercent: 0.35);
+        DefaultFrameSeconds: 0.180,
+        MinFrameSeconds: 0.120,
+        MaxFrameSeconds: 0.250,
+        IdleFrameResetGapMs: 450,
+        EaseOutRatePerSecond: 8.0,
+        MinScrollVelocityViewportUnitsPerSecond: 1.2,
+        MaxScrollVelocityViewportUnitsPerSecond: 8.5,
+        StaleCompositorTimeoutMs: 700,
+        MinCommandDeltaPercent: 1.2);
 }
 
 /// <summary>

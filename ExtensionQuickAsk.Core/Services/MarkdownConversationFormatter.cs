@@ -1180,6 +1180,103 @@ public static partial class MarkdownConversationFormatter
             : string.Create(CultureInfo.InvariantCulture, $"{secText} · {outputTokens} tok");
     }
 
+    /// <summary>
+    /// Formats an active streaming assistant turn as clean, InlineUIContainer-free plain text
+    /// for Command Palette's native <c>PlainTextContent</c> control. Prevents 10Hz Markdig /
+    /// WinUI <c>MarkdownTextBlock</c> visual-tree teardowns (which trigger WinUI 3
+    /// <c>LayoutCycleException 0x802B0014</c> on blockquotes/thematic breaks during streaming),
+    /// while finalized turns render with full Adaptive Prose, VitePress code cards, and panels.
+    /// </summary>
+    public static string FormatStreamingPlainText(
+        string? content,
+        string? reasoning,
+        long elapsedMs,
+        bool collapseCompletedReasoning,
+        string? activeToolStatus = null)
+    {
+        var hasContent = !string.IsNullOrWhiteSpace(content);
+        var hasReasoning = !string.IsNullOrWhiteSpace(reasoning);
+
+        if (!hasContent && !hasReasoning)
+        {
+            return !string.IsNullOrWhiteSpace(activeToolStatus)
+                ? $"⏳ {activeToolStatus.Trim()}"
+                : CoreStrings.StreamingWaitingPlainText;
+        }
+
+        var sb = new StringBuilder(Math.Max(256, (content?.Length ?? 0) + 256));
+
+        if (!hasContent && hasReasoning)
+        {
+            var trimmedReasoning = reasoning!.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
+            var title = CoreStrings.ReasoningPanelThinkingTitle(elapsedMs / 1000.0);
+            var charLabel = CoreStrings.ReasoningPanelCharCount(trimmedReasoning.Length);
+            sb.Append("💭 ").Append(title).Append(" · ").Append(charLabel);
+            var lines = trimmedReasoning.Split('\n');
+            var start = Math.Max(0, lines.Length - Rendering.FluentReasoningCardBuilder.StreamingPreviewLineLimit);
+            for (var i = start; i < lines.Length; i++)
+            {
+                sb.Append('\n').Append(lines[i]);
+            }
+
+            if (!string.IsNullOrWhiteSpace(activeToolStatus))
+            {
+                sb.Append("\n\n⏳ ").Append(activeToolStatus.Trim());
+            }
+
+            return sb.ToString();
+        }
+
+        if (hasReasoning)
+        {
+            if (collapseCompletedReasoning)
+            {
+                // Static one-line notice during streaming so multi-round tool-calling thinking
+                // bursts do not trigger redundant per-token UI repaints when answer text is idle.
+                sb.Append(CoreStrings.StreamingReasoningCollapsedPlainText).Append("\n\n");
+            }
+            else
+            {
+                var trimmedReasoning = reasoning!.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
+                sb.Append("💭 ").Append(CoreStrings.ReasoningPanelDoneTitle(elapsedMs / 1000.0)).Append('\n')
+                  .Append(trimmedReasoning).Append("\n\n");
+            }
+        }
+
+        var normalizedContent = content!.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').TrimEnd();
+        foreach (var rawLine in normalizedContent.Split('\n'))
+        {
+            sb.Append(CleanStreamingQuotePrefix(rawLine)).Append('\n');
+        }
+
+        if (!string.IsNullOrWhiteSpace(activeToolStatus))
+        {
+            sb.Append("\n⏳ ").Append(activeToolStatus.Trim());
+        }
+
+        return sb.ToString().TrimEnd('\n');
+    }
+
+    private static string CleanStreamingQuotePrefix(string line)
+    {
+        if (!line.StartsWith("> ", StringComparison.Ordinal))
+        {
+            return line;
+        }
+
+        var inner = line[2..].TrimStart();
+        if (inner.StartsWith("**", StringComparison.Ordinal))
+        {
+            var closeIdx = inner.IndexOf("**", 2, StringComparison.Ordinal);
+            if (closeIdx > 2)
+            {
+                return $"• {inner[2..closeIdx]}{inner[(closeIdx + 2)..]}";
+            }
+        }
+
+        return $"• {inner}";
+    }
+
     private static void AppendAssistantMessage(
         StringBuilder sb,
         string modelLabel,

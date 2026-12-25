@@ -183,7 +183,6 @@ try {
                 "$ExtensionName.exe",
                 "coreclr.dll",
                 "e_sqlite3.dll",
-                "Assets/Mermaid/mermaid.min.js",
                 "Assets/Icons/ai-chat-dark.svg"
             )
             foreach ($req in $requiredEntries) {

@@ -30,6 +30,22 @@ public sealed record ContextWindowStats(
     public bool IsNearCapacity => UsageRatio >= 0.80;
 }
 
+public enum SessionThinkingMode
+{
+    Unsupported = 0,
+    Off = 1,
+    On = 2,
+    AlwaysOn = 3,
+}
+
+public sealed record SessionThinkingResolution(
+    SessionThinkingMode Mode,
+    bool SupportsReasoning,
+    bool CanToggleOff,
+    bool IsEnabled,
+    string? EffectiveReasoningEffort,
+    bool IsExplicitOverride);
+
 public sealed record ContextWindowBuildResult(
     AiChatRequest Request,
     ContextWindowStats Stats);
@@ -39,6 +55,109 @@ public static class ContextWindowBuilder
     public const int DefaultMaxImageHistoryTurns = 2;
 
     public static string OmittedImagePlaceholder => CoreStrings.OmittedImagePlaceholder;
+
+    public static SessionThinkingResolution ResolveSessionThinking(
+        ChatSession session,
+        ResolvedModelConfig? resolvedModel)
+    {
+        if (resolvedModel is null ||
+            !resolvedModel.SupportsReasoning.Value ||
+            resolvedModel.ReasoningStrategy == ReasoningMappingStrategy.None)
+        {
+            return new SessionThinkingResolution(
+                SessionThinkingMode.Unsupported,
+                SupportsReasoning: false,
+                CanToggleOff: false,
+                IsEnabled: false,
+                EffectiveReasoningEffort: null,
+                IsExplicitOverride: false);
+        }
+
+        var canToggleOff = resolvedModel.ReasoningStrategy != ReasoningMappingStrategy.AlwaysOn &&
+                           (resolvedModel.SupportedReasoningLevels.Count == 0 ||
+                            resolvedModel.SupportedReasoningLevels.Any(static l => string.Equals(l, "off", StringComparison.OrdinalIgnoreCase)));
+
+        if (!canToggleOff)
+        {
+            return new SessionThinkingResolution(
+                SessionThinkingMode.AlwaysOn,
+                SupportsReasoning: true,
+                CanToggleOff: false,
+                IsEnabled: true,
+                EffectiveReasoningEffort: resolvedModel.ReasoningEffort.Value,
+                IsExplicitOverride: resolvedModel.ReasoningEffort.Source == ModelValueSource.UserOverride);
+        }
+
+        if (session.UseReasoning.HasValue)
+        {
+            if (!session.UseReasoning.Value)
+            {
+                return new SessionThinkingResolution(
+                    SessionThinkingMode.Off,
+                    SupportsReasoning: true,
+                    CanToggleOff: true,
+                    IsEnabled: false,
+                    EffectiveReasoningEffort: "off",
+                    IsExplicitOverride: true);
+            }
+
+            var enabledEffort = PickEnabledReasoningEffort(resolvedModel);
+            return new SessionThinkingResolution(
+                SessionThinkingMode.On,
+                SupportsReasoning: true,
+                CanToggleOff: true,
+                IsEnabled: true,
+                EffectiveReasoningEffort: enabledEffort,
+                IsExplicitOverride: true);
+        }
+
+        var defaultLevel = ModelCatalogDisplayHelpers.NormalizeReasoningLevel(resolvedModel.ReasoningEffort.Value);
+        var defaultEnabled = defaultLevel is not null && !string.Equals(defaultLevel, "off", StringComparison.OrdinalIgnoreCase);
+        return new SessionThinkingResolution(
+            defaultEnabled ? SessionThinkingMode.On : SessionThinkingMode.Off,
+            SupportsReasoning: true,
+            CanToggleOff: true,
+            IsEnabled: defaultEnabled,
+            EffectiveReasoningEffort: resolvedModel.ReasoningEffort.Value,
+            IsExplicitOverride: resolvedModel.ReasoningEffort.Source == ModelValueSource.UserOverride);
+    }
+
+    private static string PickEnabledReasoningEffort(ResolvedModelConfig resolvedModel)
+    {
+        var current = ModelCatalogDisplayHelpers.NormalizeReasoningLevel(resolvedModel.ReasoningEffort.Value);
+        if (current is not null && !string.Equals(current, "off", StringComparison.OrdinalIgnoreCase))
+        {
+            return current;
+        }
+
+        var smart = ModelCatalogDisplayHelpers.NormalizeReasoningLevel(resolvedModel.SmartDefaultReasoningEffort.Value);
+        if (smart is not null && !string.Equals(smart, "off", StringComparison.OrdinalIgnoreCase))
+        {
+            return smart;
+        }
+
+        var levels = resolvedModel.SupportedReasoningLevels;
+        if (levels.Any(static l => string.Equals(l, "medium", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "medium";
+        }
+
+        if (levels.Any(static l => string.Equals(l, "high", StringComparison.OrdinalIgnoreCase)))
+        {
+            return "high";
+        }
+
+        foreach (var candidate in levels)
+        {
+            var norm = ModelCatalogDisplayHelpers.NormalizeReasoningLevel(candidate);
+            if (norm is not null && !string.Equals(norm, "off", StringComparison.OrdinalIgnoreCase))
+            {
+                return norm;
+            }
+        }
+
+        return "medium";
+    }
 
     public static ContextWindowBuildResult BuildRequest(
         ChatSession session,
@@ -234,8 +353,7 @@ public static class ContextWindowBuilder
         double? effectiveTemp = supportsTemp
             ? (resolvedModel?.Temperature.Value ?? globalSettings.Temperature)
             : null;
-        var supportsReasoning = resolvedModel?.SupportsReasoning.Value ?? false;
-        var isExplicitEffort = supportsReasoning && resolvedModel?.ReasoningEffort.Source == ModelValueSource.UserOverride;
+        var thinking = ResolveSessionThinking(session, resolvedModel);
 
         var request = new AiChatRequest(
             Model: session.Model,
@@ -244,10 +362,10 @@ public static class ContextWindowBuilder
             Temperature: effectiveTemp,
             Tools: null,
             MaxOutputTokens: effectiveMaxOutputTokens,
-            ReasoningEffort: supportsReasoning ? resolvedModel?.ReasoningEffort.Value : null,
-            IsReasoningEffortExplicit: isExplicitEffort,
-            ReasoningStrategy: supportsReasoning ? (resolvedModel?.ReasoningStrategy ?? ReasoningMappingStrategy.None) : ReasoningMappingStrategy.None,
-            ReasoningBudgetTokens: supportsReasoning ? resolvedModel?.ReasoningBudgetTokens : null,
+            ReasoningEffort: thinking.SupportsReasoning ? thinking.EffectiveReasoningEffort : null,
+            IsReasoningEffortExplicit: thinking.SupportsReasoning && thinking.IsExplicitOverride,
+            ReasoningStrategy: thinking.SupportsReasoning ? (resolvedModel?.ReasoningStrategy ?? ReasoningMappingStrategy.None) : ReasoningMappingStrategy.None,
+            ReasoningBudgetTokens: thinking.SupportsReasoning ? resolvedModel?.ReasoningBudgetTokens : null,
             SupportsTemperature: supportsTemp);
 
         var stats = new ContextWindowStats(

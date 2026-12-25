@@ -132,4 +132,22 @@ public sealed class IconAssetIntegrityTests
             Assert.False(string.IsNullOrWhiteSpace(viewBoxAttr), $"SVG '{rel}' must specify a viewBox.");
         }
     }
+
+    [Fact]
+    public void BrandIconAssetPaths_MapsEveryBrandKeyToExistingLightAndDarkSvg()
+    {
+        var root = FindRepoRoot();
+        var appDir = Path.Combine(root, "ExtensionQuickAsk");
+
+        foreach (var key in Enum.GetValues<BrandIconKey>())
+        {
+            foreach (var isDark in new[] { false, true })
+            {
+                var rel = BrandIconAssetPaths.GetRelativeSvgPath(key, isDark);
+                Assert.False(string.IsNullOrWhiteSpace(rel));
+                var fullPath = Path.Combine(appDir, rel);
+                Assert.True(File.Exists(fullPath), $"Missing brand SVG for {key} (isDark={isDark}): {rel}");
+            }
+        }
+    }
 }

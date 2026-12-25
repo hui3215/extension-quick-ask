@@ -52,6 +52,11 @@ public sealed record ChatGptAdaptiveStyle(
     public static readonly string[] BulletGlyphs = ["•", "◦", "▪", "‣"];
 }
 
+public sealed record AssistantHeaderInfo(
+    string ModelLabel,
+    string? BrandIconUri = null,
+    string? MetricsText = null);
+
 public sealed record AdaptiveCompileResult(
     IReadOnlyList<CompiledMarkdownSegment> Segments,
     int AdaptiveCardCount,
@@ -79,11 +84,18 @@ public static class AdaptiveMarkdownCompiler
     public static AdaptiveCompileResult Compile(
         string? markdown,
         ChatGptAdaptiveStyle? style = null,
-        IReadOnlyList<CitationSource>? citationSources = null)
+        IReadOnlyList<CitationSource>? citationSources = null,
+        AssistantHeaderInfo? leadingHeader = null)
     {
         var st = style ?? ChatGptAdaptiveStyle.Default;
         if (string.IsNullOrWhiteSpace(markdown))
         {
+            if (leadingHeader is not null)
+            {
+                var headerSeg = BuildStandaloneAssistantHeaderCard(leadingHeader);
+                return new AdaptiveCompileResult([headerSeg], 1, 0, headerSeg.ElementCount, []);
+            }
+
             return new AdaptiveCompileResult([], 0, 0, 0, []);
         }
 
@@ -96,6 +108,11 @@ public static class AdaptiveMarkdownCompiler
         var fallbackCount = 0;
         var adaptiveCount = 0;
         var totalElements = 0;
+
+        if (leadingHeader is not null)
+        {
+            builder.AppendAssistantHeader(leadingHeader);
+        }
 
         void FlushProseCard()
         {
@@ -205,6 +222,14 @@ public static class AdaptiveMarkdownCompiler
 
         FlushProseCard();
         return new AdaptiveCompileResult(segments, adaptiveCount, fallbackCount, totalElements, linkDiagnostics);
+    }
+
+    public static CompiledMarkdownSegment BuildStandaloneAssistantHeaderCard(AssistantHeaderInfo header)
+    {
+        ArgumentNullException.ThrowIfNull(header);
+        using var builder = new ProseCardBatchBuilder(ChatGptAdaptiveStyle.Default, citations: null, linkDiagnostics: []);
+        builder.AppendAssistantHeader(header);
+        return builder.TryFlush()!;
     }
 
     private static bool ShouldFallbackTopLevelBlock(Block block, ChatGptAdaptiveStyle style, out string reason)
@@ -406,6 +431,71 @@ public static class AdaptiveMarkdownCompiler
             _hasContent &&
             (_elementCount >= _style.MaxElementsPerCard ||
              (_templateBuffer?.WrittenCount ?? 0) + _approxDataChars >= _style.MaxApproxCardBytes);
+
+        public void AppendAssistantHeader(AssistantHeaderInfo header)
+        {
+            EnsureStarted();
+            var tw = _writer!;
+            var isFirst = !_hasContent;
+
+            tw.WriteStartObject();
+            tw.WriteString("type", "ColumnSet");
+            tw.WriteString("spacing", isFirst ? "none" : "medium");
+            tw.WriteStartArray("columns");
+
+            if (!string.IsNullOrWhiteSpace(header.BrandIconUri))
+            {
+                tw.WriteStartObject();
+                tw.WriteString("type", "Column");
+                tw.WriteString("width", "auto");
+                tw.WriteString("verticalContentAlignment", "center");
+                tw.WriteStartArray("items");
+                tw.WriteStartObject();
+                tw.WriteString("type", "Image");
+                tw.WriteString("url", header.BrandIconUri);
+                tw.WriteString("width", "20px");
+                tw.WriteString("height", "20px");
+                tw.WriteString("altText", string.Empty);
+                tw.WriteEndObject();
+                tw.WriteEndArray();
+                tw.WriteEndObject();
+            }
+
+            tw.WriteStartObject();
+            tw.WriteString("type", "Column");
+            tw.WriteString("width", "stretch");
+            if (!string.IsNullOrWhiteSpace(header.BrandIconUri))
+            {
+                tw.WriteString("spacing", "small");
+            }
+
+            tw.WriteString("verticalContentAlignment", "center");
+            tw.WriteStartArray("items");
+            tw.WriteStartObject();
+            tw.WriteString("type", "RichTextBlock");
+            tw.WriteStartArray("inlines");
+
+            WriteSimpleTextRun(tw, header.ModelLabel, new InlineStyleState(Bold: true, FontSize: "medium"));
+            if (!string.IsNullOrWhiteSpace(header.MetricsText))
+            {
+                WriteSimpleTextRun(tw, "  ", new InlineStyleState(FontSize: "medium"));
+                WriteSimpleTextRun(
+                    tw,
+                    header.MetricsText!,
+                    new InlineStyleState(Bold: true, Monospace: true, Color: "good"));
+            }
+
+            tw.WriteEndArray();
+            tw.WriteEndObject();
+            tw.WriteEndArray();
+            tw.WriteEndObject();
+
+            tw.WriteEndArray();
+            tw.WriteEndObject();
+
+            _elementCount += string.IsNullOrWhiteSpace(header.BrandIconUri) ? 2 : 3;
+            _hasContent = true;
+        }
 
         public bool TryAppendTopLevelBlock(Block block)
         {

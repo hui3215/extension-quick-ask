@@ -96,6 +96,7 @@ internal static class SqliteSchemaInitializer
 
         EnsureColumnExists(connection, "Sessions", "UseMemory", "INTEGER NOT NULL DEFAULT 1");
         EnsureColumnExists(connection, "Sessions", "UseWebSearch", "INTEGER NOT NULL DEFAULT 1");
+        EnsureColumnExists(connection, "Sessions", "UseReasoning", "INTEGER NULL");
 
         ExecuteNonQuery(connection, """
             CREATE TABLE IF NOT EXISTS PromptTemplates (

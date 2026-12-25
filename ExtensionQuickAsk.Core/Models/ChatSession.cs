@@ -49,6 +49,12 @@ public sealed class ChatSession
 
     public bool UseWebSearch { get; set; } = true;
 
+    /// <summary>
+    /// Optional per-session reasoning/thinking override: null = inherit model default,
+    /// true = force thinking enabled, false = force thinking disabled (when model allows "off").
+    /// </summary>
+    public bool? UseReasoning { get; set; }
+
     public long CreatedAtUtc { get; set; }
 
     public long UpdatedAtUtc { get; set; }

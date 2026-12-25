@@ -158,4 +158,22 @@ public static partial class CoreStrings
     public static string MermaidUnsupportedOrInvalidHeader => AppLocalization.T(
         "无法识别的 Mermaid 图表类型或首行声明无效。",
         "Unrecognized Mermaid diagram type or invalid header declaration.");
+
+    // Inline Follow-Up Composer
+    public static string ComposerPlaceholder => AppLocalization.T(
+        "继续追问…",
+        "Ask a follow-up…");
+    public static string ComposerSendTitle => AppLocalization.T("发送", "Send");
+    public static string ComposerSendTooltip => AppLocalization.T("发送追问（Enter）", "Send follow-up (Enter)");
+    public static string ComposerThinkingTitle => AppLocalization.T("思考", "Think");
+    public static string ComposerThinkingLabelForLocale(bool isZh) => isZh ? "思考" : "Think";
+    public static string ComposerThinkingOnTooltip => AppLocalization.T(
+        "深度思考：已开启（点击关闭）",
+        "Deep thinking: On (click to turn off)");
+    public static string ComposerThinkingOffTooltip => AppLocalization.T(
+        "深度思考：已关闭（点击开启）",
+        "Deep thinking: Off (click to turn on)");
+    public static string ComposerThinkingAlwaysOnTooltip => AppLocalization.T(
+        "当前模型默认始终开启深度思考",
+        "Deep thinking is always enabled on this model");
 }

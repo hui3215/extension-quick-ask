@@ -36,21 +36,24 @@ public sealed record ConversationFormatOptions(
     bool IncludeInlineHeader = false,
     bool IncludeInlineStreamingStatus = false,
     bool ShowMermaidSourceWhenRendered = false,
-    bool HideDuplicateMarkdownSource = true)
+    bool HideDuplicateMarkdownSource = true,
+    bool IncludeAssistantHeader = true)
 {
     public static ConversationFormatOptions CleanCanvas { get; } = new(
         CollapseCompletedReasoning: true,
         IncludeInlineHeader: false,
         IncludeInlineStreamingStatus: false,
         ShowMermaidSourceWhenRendered: false,
-        HideDuplicateMarkdownSource: true);
+        HideDuplicateMarkdownSource: true,
+        IncludeAssistantHeader: true);
 
     public static ConversationFormatOptions LegacyInline { get; } = new(
         CollapseCompletedReasoning: false,
         IncludeInlineHeader: true,
         IncludeInlineStreamingStatus: true,
         ShowMermaidSourceWhenRendered: true,
-        HideDuplicateMarkdownSource: false);
+        HideDuplicateMarkdownSource: false,
+        IncludeAssistantHeader: true);
 }
 
 public static partial class MarkdownConversationFormatter
@@ -1157,6 +1160,26 @@ public static partial class MarkdownConversationFormatter
         }
     }
 
+    public static string? FormatAssistantMetrics(long elapsedMs, MessageStatus status, int outputTokens = 0)
+    {
+        if (elapsedMs <= 0 || status == MessageStatus.Streaming)
+        {
+            return null;
+        }
+
+        var secVal = elapsedMs / 1000.0;
+        var secText = string.Create(CultureInfo.InvariantCulture, $"{secVal:F1}s");
+        if (outputTokens <= 0)
+        {
+            return secText;
+        }
+
+        var tps = secVal >= 0.2 ? outputTokens / secVal : 0;
+        return tps >= 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{secText} · {outputTokens} tok · {tps:F0} tok/s")
+            : string.Create(CultureInfo.InvariantCulture, $"{secText} · {outputTokens} tok");
+    }
+
     private static void AppendAssistantMessage(
         StringBuilder sb,
         string modelLabel,
@@ -1172,25 +1195,28 @@ public static partial class MarkdownConversationFormatter
         Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null,
         bool normalizeImagesForCmdPal = true)
     {
-        sb.Append("### ").Append(modelLabel);
-        if (elapsedMs > 0 && status != MessageStatus.Streaming)
+        if (opts.IncludeAssistantHeader)
         {
-            var secVal = elapsedMs / 1000.0;
-            sb.Append(" · `").Append(secVal.ToString("F1", CultureInfo.InvariantCulture)).Append("s`");
-            if (outputTokens > 0)
+            sb.Append("### ").Append(modelLabel);
+            if (elapsedMs > 0 && status != MessageStatus.Streaming)
             {
-                var tps = secVal >= 0.2 ? outputTokens / secVal : 0;
-                sb.Append(" · `").Append(outputTokens).Append(" tok");
-                if (tps >= 1)
+                var secVal = elapsedMs / 1000.0;
+                sb.Append(" · `").Append(secVal.ToString("F1", CultureInfo.InvariantCulture)).Append("s`");
+                if (outputTokens > 0)
                 {
-                    sb.Append(" · ").Append(tps.ToString("F0", CultureInfo.InvariantCulture)).Append(" tok/s");
+                    var tps = secVal >= 0.2 ? outputTokens / secVal : 0;
+                    sb.Append(" · `").Append(outputTokens).Append(" tok");
+                    if (tps >= 1)
+                    {
+                        sb.Append(" · ").Append(tps.ToString("F0", CultureInfo.InvariantCulture)).Append(" tok/s");
+                    }
+
+                    sb.Append('`');
                 }
-
-                sb.Append('`');
             }
-        }
 
-        sb.Append("\n\n");
+            sb.Append("\n\n");
+        }
 
         if (!string.IsNullOrWhiteSpace(reasoning))
         {

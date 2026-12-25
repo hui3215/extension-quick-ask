@@ -159,6 +159,8 @@ public interface IChatRepository : ITokenUsageRepository, IMemoryRepository, ITo
 
     void SetSessionUseWebSearch(string sessionId, bool useWebSearch);
 
+    void SetSessionUseReasoning(string sessionId, bool? useReasoning);
+
     void ClearSessionMessages(string sessionId);
 
     void DeleteSession(string sessionId);

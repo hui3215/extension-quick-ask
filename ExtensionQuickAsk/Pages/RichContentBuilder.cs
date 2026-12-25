@@ -71,7 +71,8 @@ internal static class RichContentBuilder
         RenderFeatureFlags? flagsOverride = null,
         FluentCodeCardOptions? codeCardOptionsOverride = null,
         AdaptiveCardObjectPool? cardPool = null,
-        IReadOnlyList<CitationSource>? citationSources = null)
+        IReadOnlyList<CitationSource>? citationSources = null,
+        AssistantHeaderInfo? leadingHeader = null)
     {
         var (items, _) = BuildWithDiagnostics(
             services,
@@ -81,8 +82,43 @@ internal static class RichContentBuilder
             codeCardOptionsOverride,
             collectPayloads: false,
             cardPool: cardPool,
-            citationSources: citationSources);
+            citationSources: citationSources,
+            leadingHeader: leadingHeader);
         return items;
+    }
+
+    public static AssistantHeaderInfo BuildAssistantHeaderInfo(
+        AppServices services,
+        ChatSession session,
+        ChatMessage? message,
+        bool isStreaming = false)
+    {
+        var providerId = !string.IsNullOrWhiteSpace(message?.ProviderId) ? message!.ProviderId : session.ProviderId;
+        var modelLabel = !string.IsNullOrWhiteSpace(message?.Model) ? message!.Model! : session.Model;
+        var providerCfg = !string.IsNullOrWhiteSpace(providerId) ? services.Repository.GetProviderConfig(providerId) : null;
+        var brandKey = ModelBrandResolver.ResolveModelBrandKey(modelLabel, providerCfg);
+        var brandIconUri = services.GetBrandIconUri(brandKey);
+        var metrics = isStreaming || message is null
+            ? null
+            : MarkdownConversationFormatter.FormatAssistantMetrics(message.ElapsedMs, message.Status, message.OutputTokens);
+        return new AssistantHeaderInfo(modelLabel, brandIconUri, metrics);
+    }
+
+    public static IContent BuildStandaloneAssistantHeader(
+        AssistantHeaderInfo header,
+        AdaptiveCardObjectPool? cardPool = null,
+        string? poolScope = null)
+    {
+        if (cardPool is null)
+        {
+            return new AssistantHeaderFormContent(header);
+        }
+
+        var scope = poolScope ?? $"{AppLocalization.CurrentLanguageTag}|{SystemThemeDetector.IsSystemDarkTheme()}";
+        var key = StreamingBlockSplitter.ComputeBlockHash(
+            $"{header.ModelLabel}|{header.BrandIconUri}|{header.MetricsText}",
+            $"assthdr|{scope}");
+        return cardPool.GetOrAdd(key, () => new AssistantHeaderFormContent(header));
     }
 
     /// <summary>
@@ -169,12 +205,17 @@ internal static class RichContentBuilder
 
             // Assistant message
             var citations = CitationSourceExtractor.ExtractForTurn(messages, msg.TurnIndex);
+            var headerInfo = BuildAssistantHeaderInfo(services, session, msg, isStreaming: false);
 
             // 1. Optional Fluent Reasoning Panel (Spec 12.3)
             var hasReasoning = !string.IsNullOrWhiteSpace(msg.ReasoningContent);
             var suppressInlineReasoning = false;
+            var emittedStandaloneHeader = false;
             if (hasReasoning && flags.EnableFluentReasoningPanel)
             {
+                items.Add(BuildStandaloneAssistantHeader(headerInfo, cardPool));
+                emittedStandaloneHeader = true;
+
                 suppressInlineReasoning = true;
                 var isExpanded = reasoningExpandedOverrides is not null &&
                                  reasoningExpandedOverrides.TryGetValue(msg.Id, out var explicitExpanded)
@@ -244,12 +285,13 @@ internal static class RichContentBuilder
                 }
                 : msg;
 
+            var bodyFormatOptions = formatOptions with { IncludeAssistantHeader = false };
             var bodyMd = MarkdownConversationFormatter.FormatMessagesSegment(
                 session,
                 [msgForBody],
                 liveSnapshot: null,
                 mermaidResolver,
-                formatOptions,
+                bodyFormatOptions,
                 dataUriImageResolver,
                 remoteImageResolver);
 
@@ -265,7 +307,8 @@ internal static class RichContentBuilder
                 flagsOverride: flags,
                 codeCardOptionsOverride: fluentCodeOpts,
                 cardPool: cardPool,
-                citationSources: flags.EnableCitationPills ? citations : null));
+                citationSources: flags.EnableCitationPills ? citations : null,
+                leadingHeader: emittedStandaloneHeader ? null : headerInfo));
 
             // 3. Footer Citation Source Pills card (Spec 12.4)
             if (flags.EnableCitationPills && citations.Count > 0)
@@ -299,17 +342,21 @@ internal static class RichContentBuilder
         FluentCodeCardOptions? codeCardOptionsOverride = null,
         bool collectPayloads = true,
         AdaptiveCardObjectPool? cardPool = null,
-        IReadOnlyList<CitationSource>? citationSources = null)
+        IReadOnlyList<CitationSource>? citationSources = null,
+        AssistantHeaderInfo? leadingHeader = null)
     {
         var flags = flagsOverride ?? services.SettingsManager.GetSnapshot().GetRenderFeatureFlags();
         var emptyNorm = new MarkdownNormalizationStats(0, 0, 0, 0, 0);
 
         if (string.IsNullOrEmpty(markdown))
         {
+            var emptyItems = leadingHeader is not null
+                ? new List<IContent> { BuildStandaloneAssistantHeader(leadingHeader, cardPool) }
+                : new List<IContent>();
             return (
-                [],
+                emptyItems,
                 new RichBuildDiagnostics(
-                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, emptyItems.Count, 0, emptyItems.Count, 0, 0, 0, 0, 0,
                     emptyNorm,
                     [],
                     [],
@@ -371,7 +418,7 @@ internal static class RichContentBuilder
             // M2 Path: Markdig -> ChatGPT-layout Adaptive Card compiler
             var style = new ChatGptAdaptiveStyle(
                 EnableInlineCitationPills: flags.EnableCitationPills && citationSources is { Count: > 0 });
-            var compiled = AdaptiveMarkdownCompiler.Compile(working, style, citationSources);
+            var compiled = AdaptiveMarkdownCompiler.Compile(working, style, citationSources, leadingHeader);
             allLinkDiagnostics.AddRange(compiled.LinkDiagnostics);
             fallbackCount = compiled.FallbackBlockCount;
 
@@ -518,6 +565,11 @@ internal static class RichContentBuilder
         else
         {
             // Legacy prose path (still applies mandatory SafeLinkPolicy & optional FluentCodeCard)
+            if (leadingHeader is not null)
+            {
+                result.Add(BuildStandaloneAssistantHeader(leadingHeader, cardPool, poolScope));
+            }
+
             var segments = MarkdownConversationFormatter.SplitIntoRichSegments(
                 working,
                 includeImageActionBars: includeImageActionBars,

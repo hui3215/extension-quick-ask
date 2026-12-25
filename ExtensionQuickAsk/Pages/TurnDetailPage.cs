@@ -141,44 +141,7 @@ internal sealed partial class TurnDetailPage : ContentPage
         });
 
         Commands = [.. commands];
-
-        var providerId = turn.AssistantMessage?.ProviderId ?? session.ProviderId;
-        var model = turn.AssistantMessage?.Model ?? session.Model;
-        var tags = new List<ITag>
-        {
-            new Tag(UiStrings.CommonTurnNumber(_turnIndex)),
-            IconCatalog.CreateModelTag(providerId, model),
-        };
-        if (hasReasoning)
-        {
-            tags.Add(new Tag(UiStrings.CommonHasReasoningTag)
-            {
-                Icon = IconCatalog.ReasoningCapability,
-                Foreground = IconCatalog.PinnedColor,
-                Background = IconCatalog.PinnedBackground,
-            });
-        }
-
-        Details = new Details
-        {
-            Title = session.Title,
-            HeroImage = IconCatalog.GetModelIcon(providerId, model),
-            Body = UiStrings.TurnDetailBodyHint(_turnIndex),
-            Size = ContentSize.Small,
-            Metadata =
-            [
-                new DetailsElement
-                {
-                    Key = UiStrings.TurnDetailTurnModelKey,
-                    Data = new DetailsTags { Tags = [.. tags] },
-                },
-                new DetailsElement
-                {
-                    Key = UiStrings.CommonTime,
-                    Data = new DetailsLink { Text = MarkdownConversationFormatter.FormatAbsoluteTime(turn.CreatedAtUtc) },
-                },
-            ],
-        };
+        Details = null;
     }
 
     private void RefreshBody(bool registerWeakMermaidRefresh, bool raiseItemsChanged = true)
@@ -224,7 +187,50 @@ internal sealed partial class TurnDetailPage : ContentPage
             markdown,
             turnIndex: _turnIndex,
             localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
-        _contentItems = [.. RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, markdown)];
+
+        var turnMessages = new List<Core.Models.ChatMessage>(2);
+        if (turn.UserMessage is not null)
+        {
+            turnMessages.Add(turn.UserMessage);
+        }
+
+        if (turn.AssistantMessage is not null)
+        {
+            turnMessages.Add(turn.AssistantMessage);
+        }
+
+        if (turnMessages.Count > 0)
+        {
+            var formatOpts = new ConversationFormatOptions(
+                CollapseCompletedReasoning: _collapseReasoning,
+                IncludeInlineHeader: false,
+                IncludeInlineStreamingStatus: false,
+                ShowMermaidSourceWhenRendered: false);
+            var metaBanner = Core.Localization.CoreStrings.MdTurnDetailHeading(session.Title.Replace("*", "\\*", StringComparison.Ordinal).Replace("`", "\\`", StringComparison.Ordinal), turn.TurnIndex) +
+                             Core.Localization.CoreStrings.MdTurnDetailTimePrefix +
+                             MarkdownConversationFormatter.FormatAbsoluteTime(turn.CreatedAtUtc) +
+                             "\n\n---\n\n";
+            _contentItems =
+            [
+                .. RichContentBuilder.BuildStructuredMessages(
+                    _services,
+                    session,
+                    turnMessages,
+                    global,
+                    formatOpts,
+                    code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                    _services.DataUriImageCache.MaterializeDataUri,
+                    req => _services.RemoteImageCache.ResolveOrQueue(req),
+                    cardPool: null,
+                    reasoningExpandedOverrides: null,
+                    onReasoningToggled: null,
+                    prefixBannerMarkdown: metaBanner),
+            ];
+        }
+        else
+        {
+            _contentItems = [.. RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, markdown)];
+        }
 
         var nextImagesSignature = RichContentBuilder.BuildImagesStateSignature(_renderedImages);
         if (raiseItemsChanged && !string.Equals(prevImagesSignature, nextImagesSignature, StringComparison.Ordinal))

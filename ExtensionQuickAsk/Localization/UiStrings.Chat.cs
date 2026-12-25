@@ -153,10 +153,13 @@ internal static partial class UiStrings
 
     // InlineFollowUpForm
     public static string InlineFollowUpPlaceholder => AppLocalization.T(
-        "继续追问…（也可随时按 Enter 打开极速追问台）",
-        "Ask a follow-up… (or press Enter for Quick Follow-Up)");
+        "继续追问…",
+        "Ask a follow-up…");
     public static string InlineFollowUpSend => AppLocalization.T("发送", "Send");
     public static string InlineFollowUpEmptyToast => AppLocalization.T("请输入追问内容", "Please enter a follow-up message");
+    public static string InlineFollowUpThinkingAlwaysOnToast => AppLocalization.T(
+        "当前模型默认始终开启深度思考，无法关闭",
+        "Deep thinking is always enabled on this model");
 
     // QuickFollowUpPage
     public static (string Title, string Subtitle, string Prompt)[] GetQuickFollowUpPresets() =>

@@ -4,6 +4,10 @@ IUIAutomationElement
 IUIAutomationElementArray
 IUIAutomationCondition
 IUIAutomationScrollPattern
+IUIAutomationValuePattern
+IUIAutomationTextPattern
+IUIAutomationTextRange
+IUIAutomationTreeWalker
 TreeScope
 UIA_PROPERTY_ID
 UIA_PATTERN_ID

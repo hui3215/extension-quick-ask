@@ -5,7 +5,9 @@ using System.Runtime.InteropServices;
 using System.Text.Json.Nodes;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
+using ExtensionQuickAsk.Core.Rendering;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Utilities;
 using ExtensionQuickAsk.Localization;
 using ExtensionQuickAsk.Services;
 using Microsoft.CommandPalette.Extensions;
@@ -18,10 +20,14 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private readonly AppServices _services;
     private readonly MarkdownContent _markdownContent = new(string.Empty);
     private readonly Lock _lock = new();
+    private readonly AdaptiveCardObjectPool _cardPool = new();
+    private readonly Dictionary<long, bool> _reasoningExpandedByMessageId = [];
     private NewSessionCardForm _createForm;
     private InlineFollowUpForm _followUpForm;
     private IContent[] _contentItems;
     private string? _activeSessionId;
+    private string _activeTurnHeaderKey = string.Empty;
+    private IContent? _activeTurnHeaderCard;
     private bool? _collapseReasoningOverride;
     private bool _isStreamingLayoutActive;
     private string _lastStaticMarkdown = string.Empty;
@@ -31,6 +37,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private bool _lastCmdHasReasoning;
     private bool _lastCmdReasoningCollapsed;
     private bool _lastCmdUseWebSearch = true;
+    private bool? _lastCmdUseReasoning;
     private string _lastCmdImagesSignature = string.Empty;
     private SessionRunStatus _lastScrollTrackedStatus = (SessionRunStatus)(-1);
     private long _lastScrollTrackedMessageId = -1;
@@ -117,6 +124,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             if (_activeSessionId is null)
             {
                 _services.TaskManager.MarkSessionDismissed();
+                _services.EnterToSendService.ClearActiveComposer();
                 _createForm = new NewSessionCardForm(_services, OnSessionCreated);
                 Title = UiStrings.LegacyPinnedNewSessionTitle;
                 Icon = IconCatalog.NewSession;
@@ -136,6 +144,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
             _services.TaskManager.MarkSessionViewing(_activeSessionId);
             outcome = RefreshActiveSessionLocked(rebuildCommands: true);
+            _followUpForm.ActivateEnterToSend();
             var live = _services.TaskManager.GetLiveSnapshot(_activeSessionId);
             if (live is not null && live.Status is SessionRunStatus.Pending or SessionRunStatus.Streaming)
             {
@@ -179,6 +188,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         }
 
         _services.AutoScrollService.ClearSession(previousSessionId);
+        _services.EnterToSendService.ClearActiveComposer(previousSessionId);
         RaiseItemsChanged();
     }
 
@@ -192,6 +202,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             }
 
             _disposed = true;
+            _services.EnterToSendService.ClearActiveComposer(_activeSessionId);
             _services.TaskManager.SessionUpdated -= OnSessionUpdated;
             _services.MermaidRenderer.DiagramRendered -= OnDiagramRendered;
             _services.RemoteImageCache.ImageUpdated -= OnRemoteImageUpdated;
@@ -257,6 +268,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _contentItems = [_markdownContent, _followUpForm];
             _services.TaskManager.MarkSessionViewing(sessionId);
             outcome = RefreshActiveSessionLocked(rebuildCommands: true);
+            _followUpForm.ActivateEnterToSend();
             pageTitle = Title;
             isRunning = _services.TaskManager.IsSessionRunning(sessionId);
         }
@@ -292,6 +304,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
             _contentItems = [_markdownContent, _followUpForm];
             outcome = RefreshActiveSessionLocked(rebuildCommands: true);
+            _followUpForm.ActivateEnterToSend();
             sessionId = _activeSessionId;
             pageTitle = Title;
         }
@@ -423,8 +436,15 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _services.RemoteImageCache.ResolveOrQueue);
 
         var structureChanged = UpdateRenderedContentLocked(
+            session,
+            recentMessages,
+            live,
+            global,
+            formatOptions,
             fullMarkdown,
             isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming);
+
+        _followUpForm.SyncSessionState();
 
         var updateDetailsAndCommands = false;
         Details? nextDetails = null;
@@ -437,6 +457,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _lastCmdHasReasoning != hasReasoning ||
             _lastCmdReasoningCollapsed != collapseReasoning ||
             _lastCmdUseWebSearch != session.UseWebSearch ||
+            _lastCmdUseReasoning != session.UseReasoning ||
             !string.Equals(_lastCmdImagesSignature, imagesSignature, StringComparison.Ordinal))
         {
             _lastCmdStatus = effectiveStatus;
@@ -444,32 +465,11 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _lastCmdHasReasoning = hasReasoning;
             _lastCmdReasoningCollapsed = collapseReasoning;
             _lastCmdUseWebSearch = session.UseWebSearch;
+            _lastCmdUseReasoning = session.UseReasoning;
             _lastCmdImagesSignature = imagesSignature;
 
-            var statusTag = IconCatalog.CreateStatusTag(effectiveStatus, live);
-            var tags = new List<ITag>();
-            if (statusTag is not null)
-            {
-                tags.Add(statusTag);
-            }
-
-            tags.Add(IconCatalog.CreateModelTag(session.ProviderId, session.Model));
             updateDetailsAndCommands = true;
-            nextDetails = new Details
-            {
-                Title = session.Title,
-                HeroImage = IconCatalog.GetModelIcon(session.ProviderId, session.Model),
-                Body = UiStrings.QuickAskContextCarryMd(stats.ActiveTurns, stats.MaxTurns, stats.EstimatedTokens),
-                Size = ContentSize.Small,
-                Metadata =
-                [
-                    new DetailsElement
-                    {
-                        Key = UiStrings.CommonStatusAndModel,
-                        Data = new DetailsTags { Tags = [.. tags] },
-                    },
-                ],
-            };
+            nextDetails = null;
 
             var newSessionCmd = new AnonymousCommand(ResetToCreateForm)
             {
@@ -548,63 +548,110 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         bool UpdateCommands,
         IContextItem[]? NextCommands);
 
-    private bool UpdateRenderedContentLocked(string fullMarkdown, bool isStreaming)
+    private bool UpdateRenderedContentLocked(
+        ChatSession session,
+        IReadOnlyList<ChatMessage> recentMessages,
+        ChatRuntimeSnapshot? live,
+        GlobalChatSettings global,
+        ConversationFormatOptions formatOptions,
+        string fullMarkdown,
+        bool isStreaming)
     {
-        var renderFlags = _services.SettingsManager.GetSnapshot().GetRenderFeatureFlags();
-        if (isStreaming)
+        var renderFlags = global.GetRenderFeatureFlags();
+        if (isStreaming && live is not null && recentMessages.Count > 0 && recentMessages[^1].Id == live.ActiveMessageId)
         {
-            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
-            if (!_isStreamingLayoutActive)
+            var stableCount = recentMessages.Count - 1;
+            var stableSlice = stableCount > 0 ? recentMessages.Take(stableCount).ToList() : [];
+            var prefixItems = stableSlice.Count > 0
+                ? RichContentBuilder.BuildStructuredMessages(
+                    _services,
+                    session,
+                    stableSlice,
+                    global,
+                    formatOptions,
+                    code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                    _services.DataUriImageCache.MaterializeDataUri,
+                    _services.RemoteImageCache.ResolveOrQueue,
+                    _cardPool,
+                    _reasoningExpandedByMessageId,
+                    (msgId, expanded) => _reasoningExpandedByMessageId[msgId] = expanded)
+                : [];
+
+            var activeMsg = recentMessages[^1];
+            var activeHeaderInfo = RichContentBuilder.BuildAssistantHeaderInfo(_services, session, activeMsg, isStreaming: true);
+            var activeHeaderKey = $"{activeMsg.Id}|{activeHeaderInfo.ModelLabel}|{activeHeaderInfo.BrandIconUri}";
+            var headerChanged = !string.Equals(_activeTurnHeaderKey, activeHeaderKey, StringComparison.Ordinal) || _activeTurnHeaderCard is null;
+            if (headerChanged)
+            {
+                _activeTurnHeaderKey = activeHeaderKey;
+                _activeTurnHeaderCard = RichContentBuilder.BuildStandaloneAssistantHeader(activeHeaderInfo, _cardPool);
+            }
+
+            var activeSegment = MarkdownConversationFormatter.FormatMessagesSegment(
+                session,
+                [activeMsg],
+                live,
+                code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                formatOptions with { IncludeAssistantHeader = false },
+                _services.DataUriImageCache.MaterializeDataUri,
+                _services.RemoteImageCache.ResolveOrQueue);
+            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(activeSegment, renderFlags);
+
+            if (!_isStreamingLayoutActive || headerChanged)
             {
                 _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
                     fullMarkdown,
                     localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
                 _isStreamingLayoutActive = true;
                 _lastStaticMarkdown = string.Empty;
-                var alreadySimple = _contentItems.Length == 2 &&
-                                    ReferenceEquals(_contentItems[0], _markdownContent) &&
-                                    ReferenceEquals(_contentItems[1], _followUpForm);
-                if (!alreadySimple)
+                var nextItems = new List<IContent>(prefixItems.Count + 3);
+                nextItems.AddRange(prefixItems);
+                if (_activeTurnHeaderCard is not null)
                 {
-                    _contentItems = [_markdownContent, _followUpForm];
-                    return true;
+                    nextItems.Add(_activeTurnHeaderCard);
                 }
+
+                nextItems.Add(_markdownContent);
+                nextItems.Add(_followUpForm);
+                _contentItems = [.. nextItems];
+                return true;
             }
 
             return false;
         }
 
-        if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, fullMarkdown, StringComparison.Ordinal))
+        _activeTurnHeaderKey = string.Empty;
+        _activeTurnHeaderCard = null;
+        var themeSig = SystemThemeDetector.IsSystemDarkTheme() ? "d" : "l";
+        var cacheKey = $"{renderFlags.ComputeCacheSignature()}|{themeSig}\n{fullMarkdown}";
+        if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, cacheKey, StringComparison.Ordinal))
         {
             return false;
         }
 
-        _lastStaticMarkdown = fullMarkdown;
+        _lastStaticMarkdown = cacheKey;
         _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
             fullMarkdown,
             localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
-        var segments = MarkdownConversationFormatter.SplitIntoRichSegments(
-            fullMarkdown,
-            localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
-        var hasRichCards = segments.Any(static s => s.Kind != MarkdownSegmentKind.Markdown || s.IsCodeBlock);
 
-        if (!hasRichCards)
+        var builtItems = RichContentBuilder.BuildStructuredMessages(
+            _services,
+            session,
+            recentMessages,
+            global,
+            formatOptions,
+            code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+            _services.DataUriImageCache.MaterializeDataUri,
+            _services.RemoteImageCache.ResolveOrQueue,
+            _cardPool,
+            _reasoningExpandedByMessageId,
+            (msgId, expanded) => _reasoningExpandedByMessageId[msgId] = expanded);
+        if (builtItems.Count == 0)
         {
             _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
-            var alreadySimple = _contentItems.Length == 2 &&
-                                ReferenceEquals(_contentItems[0], _markdownContent) &&
-                                ReferenceEquals(_contentItems[1], _followUpForm);
-            _isStreamingLayoutActive = false;
-            if (alreadySimple)
-            {
-                return false;
-            }
-
-            _contentItems = [_markdownContent, _followUpForm];
-            return true;
+            builtItems.Add(_markdownContent);
         }
 
-        var builtItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(_services, fullMarkdown);
         builtItems.Add(_followUpForm);
         _contentItems = [.. builtItems];
         _isStreamingLayoutActive = false;

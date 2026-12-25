@@ -71,6 +71,12 @@ internal sealed partial class AppServices : IDisposable
         FluentIconRenderer = new FluentIconPngRenderer(
             Path.Combine(basePath, "FluentIconCache"),
             isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme);
+        BrandIconRenderer = new BrandIconPngRenderer(
+            Path.Combine(basePath, "BrandIconCache"),
+            AppContext.BaseDirectory,
+            isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme);
+        FollowUpComposerAssets = new FollowUpComposerAssetStore(
+            Path.Combine(basePath, "FollowUpComposerAssets"));
         MathRenderer = new NativeMathRenderer(
             Path.Combine(basePath, "MathCache"),
             isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme);
@@ -104,6 +110,8 @@ internal sealed partial class AppServices : IDisposable
             DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
         AutoScrollService = new CommandPaletteAutoScrollService(
             () => SettingsManager.GetSnapshot(),
+            () => TaskManager.CurrentlyViewingSessionId);
+        EnterToSendService = new CommandPaletteEnterToSendService(
             () => TaskManager.CurrentlyViewingSessionId);
         PageRegistry = new SessionPageRegistry(this);
         _todoReminderService = new TodoReminderService(
@@ -151,11 +159,17 @@ internal sealed partial class AppServices : IDisposable
 
     public FluentIconPngRenderer FluentIconRenderer { get; }
 
+    public BrandIconPngRenderer BrandIconRenderer { get; }
+
+    public FollowUpComposerAssetStore FollowUpComposerAssets { get; }
+
     public NativeMathRenderer MathRenderer { get; }
 
     public VitePressNativeAssetStore VitePressAssets { get; }
 
     public string? GetFluentIconUri(string iconName) => FluentIconRenderer.GetOrRenderIconUri(iconName);
+
+    public string? GetBrandIconUri(BrandIconKey key) => BrandIconRenderer.GetOrRenderBrandIconUri(key);
 
     public DataUriImageCache DataUriImageCache { get; }
 
@@ -164,6 +178,8 @@ internal sealed partial class AppServices : IDisposable
     public SessionPageRegistry PageRegistry { get; }
 
     public CommandPaletteAutoScrollService AutoScrollService { get; }
+
+    public CommandPaletteEnterToSendService EnterToSendService { get; }
 
     public void InvalidateQuickAskMetadataCache() => FallbackMetadataCache.Invalidate();
 
@@ -180,6 +196,7 @@ internal sealed partial class AppServices : IDisposable
         _todoReminderService.Dispose();
         PageRegistry.Dispose();
         AutoScrollService.Dispose();
+        EnterToSendService.Dispose();
         TaskManager.Dispose();
         RemoteImageCache.Dispose();
         NativeMermaidEngine.Dispose();

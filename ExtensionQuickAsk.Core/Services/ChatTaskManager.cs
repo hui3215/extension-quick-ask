@@ -546,6 +546,18 @@ public sealed class ChatTaskManager : IDisposable
         NotifySessionUpdated(sessionId, GetEffectiveStatus(sessionId), isContentDelta: false, requiresListRefresh: false);
     }
 
+    public void SetSessionUseReasoning(string sessionId, bool? useReasoning)
+    {
+        var session = _repository.GetSession(sessionId);
+        if (session is null)
+        {
+            return;
+        }
+
+        _repository.SetSessionUseReasoning(sessionId, useReasoning);
+        NotifySessionUpdated(sessionId, GetEffectiveStatus(sessionId), isContentDelta: false, requiresListRefresh: false);
+    }
+
     public (int Count, int Chars) GetLastSessionMemoryHit(string sessionId) =>
         _lastSessionMemoryHits.TryGetValue(sessionId, out var hit) ? hit : (0, 0);
 

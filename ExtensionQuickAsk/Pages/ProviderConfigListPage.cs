@@ -382,7 +382,7 @@ internal sealed partial class ProviderConfigListPage : ListPage
             Icon = IconCatalog.TokenStats,
         });
 
-        items.Add(new ListItem(_services.SettingsManager.Settings.SettingsPage)
+        items.Add(new ListItem(_services.SettingsPage)
         {
             Section = UiStrings.ProvSectionGlobalPrefs,
             Title = UiStrings.ProvOpenGlobalSettingsTitle,

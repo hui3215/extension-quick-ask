@@ -12,6 +12,7 @@ using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Storage;
+using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -127,6 +128,7 @@ public sealed partial class WebSearchService
         catch (OperationCanceledException)
         {
             sw.Stop();
+            DiagnosticLogger.LogWarning("WebSearch", $"Timeout engine={engineId} elapsed={sw.ElapsedMilliseconds}ms");
             return new WebSearchResponse(
                 false,
                 trimmedQuery,
@@ -139,6 +141,7 @@ public sealed partial class WebSearchService
         catch (Exception ex)
         {
             sw.Stop();
+            DiagnosticLogger.LogError("WebSearch", $"Search failed engine={engineId} elapsed={sw.ElapsedMilliseconds}ms", ex);
             return new WebSearchResponse(
                 false,
                 trimmedQuery,

@@ -7,6 +7,7 @@ using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Serialization;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Catalog;
 
@@ -1087,5 +1088,5 @@ public sealed class ModelCatalogService : IModelCatalogService, IDisposable
     }
 
     private static void LogWarning(string message) =>
-        Debug.WriteLine($"[ModelCatalogService] {message}");
+        DiagnosticLogger.LogWarning("ModelCatalog", message);
 }

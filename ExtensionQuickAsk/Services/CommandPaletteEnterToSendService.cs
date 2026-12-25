@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Utilities;
 using ExtensionQuickAsk.Localization;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -201,7 +202,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                 out var rawUia);
             if (createHr.Failed || rawUia is null)
             {
-                Debug.WriteLine($"[QuickAsk] EnterToSend UIA init failed: 0x{createHr.Value:X8}");
+                DiagnosticLogger.LogWarning("EnterToSend", $"UIA init failed: 0x{createHr.Value:X8}");
                 return;
             }
 
@@ -265,7 +266,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[QuickAsk] EnterToSend worker stopped: {ex.Message}");
+            DiagnosticLogger.LogWarning("EnterToSend", $"Worker stopped: {ex.Message}");
         }
         finally
         {

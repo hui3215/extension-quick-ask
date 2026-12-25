@@ -213,7 +213,7 @@ internal sealed partial class ToolsListPage : DynamicListPage
                     Title = UiStrings.ToolsResetAllItemTitle,
                     Icon = IconCatalog.Regenerate,
                 },
-                new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
+                new CommandContextItem(_services.SettingsPage)
                 {
                     Title = UiStrings.ProvOpenGlobalSettingsTitle,
                     Icon = IconCatalog.Settings,

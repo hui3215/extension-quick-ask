@@ -26,3 +26,28 @@ namespace ExtensionQuickAsk.Core.Serialization;
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
 }
+
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = true)]
+[JsonSerializable(typeof(BackupManifest))]
+[JsonSerializable(typeof(BackupEntityCounts))]
+[JsonSerializable(typeof(BackupFileEntry))]
+[JsonSerializable(typeof(List<BackupFileEntry>))]
+[JsonSerializable(typeof(BackupSecretsEnvelope))]
+[JsonSerializable(typeof(BackupSecretsPayload))]
+[JsonSerializable(typeof(DatabaseDiagnosticsSnapshot))]
+[JsonSerializable(typeof(RedactedErrorEntryDto))]
+[JsonSerializable(typeof(List<RedactedErrorEntryDto>))]
+[JsonSerializable(typeof(LogExportEnvironmentDto))]
+[JsonSerializable(typeof(RedactedProvidersSnapshotDto))]
+[JsonSerializable(typeof(RedactedProviderSummaryDto))]
+[JsonSerializable(typeof(List<RedactedProviderSummaryDto>))]
+[JsonSerializable(typeof(RedactedWebSearchSummaryDto))]
+[JsonSerializable(typeof(List<RedactedWebSearchSummaryDto>))]
+[JsonSerializable(typeof(RedactedAiToolSummaryDto))]
+[JsonSerializable(typeof(List<RedactedAiToolSummaryDto>))]
+internal sealed partial class MaintenanceJsonContext : JsonSerializerContext
+{
+}

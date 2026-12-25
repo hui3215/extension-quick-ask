@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Utilities;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.System.Com;
@@ -328,7 +329,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
 
             if (createHr.Failed || rawUia is null)
             {
-                Debug.WriteLine($"[QuickAsk] AutoScroll UIA init failed: 0x{createHr.Value:X8}");
+                DiagnosticLogger.LogWarning("AutoScroll", $"UIA init failed: 0x{createHr.Value:X8}");
                 return;
             }
 
@@ -423,7 +424,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[QuickAsk] AutoScroll worker stopped: {ex.Message}");
+            DiagnosticLogger.LogWarning("AutoScroll", $"Worker stopped: {ex.Message}");
         }
         finally
         {
@@ -536,7 +537,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
                 if (!_loggedAccessDenied)
                 {
                     _loggedAccessDenied = true;
-                    Debug.WriteLine("[QuickAsk] AutoScroll UIA access denied (Command Palette may be running elevated).");
+                    DiagnosticLogger.LogWarning("AutoScroll", "UIA access denied (Command Palette may be running elevated).");
                 }
 
                 return false;
@@ -566,7 +567,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
         {
             InvalidateCachedTarget();
             ExtendLayoutQuietWindow(now + TransientErrorBackoffMs);
-            Debug.WriteLine($"[QuickAsk] AutoScroll pass error: {ex.Message}");
+            DiagnosticLogger.LogWarning("AutoScroll", $"Pass error: {ex.Message}");
             return false;
         }
     }

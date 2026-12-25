@@ -9,6 +9,7 @@ using ExtensionQuickAsk.Core.Providers;
 using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Skills;
 using ExtensionQuickAsk.Core.Storage;
+using ExtensionQuickAsk.Core.Utilities;
 
 namespace ExtensionQuickAsk.Core.Services;
 
@@ -564,6 +565,18 @@ public sealed class ChatTaskManager : IDisposable
     public void NotifyMemoriesChanged() => MemoriesChanged?.Invoke();
 
     public void NotifyTodosChanged() => TodosChanged?.Invoke();
+
+    public void NotifyAllDataRestored()
+    {
+        _lastSessionMemoryHits.Clear();
+        _lastViewedTimestamps.Clear();
+        _currentlyViewingSessionId = null;
+        MemoriesChanged?.Invoke();
+        TodosChanged?.Invoke();
+        TokenUsageRecorded?.Invoke();
+        NotifySessionUpdated(string.Empty, SessionRunStatus.Idle, isContentDelta: false, requiresListRefresh: true);
+        DockStateChanged?.Invoke();
+    }
 
     public async Task<(bool Success, string Message, int AddedCount, int SkippedCount, bool UsedAi)> ExtractTodosFromSessionAsync(
         string sessionId,
@@ -1804,6 +1817,10 @@ public sealed class ChatTaskManager : IDisposable
             var friendlyError = ex is AiProviderException
                 ? ex.Message
                 : CoreStrings.GenerationErrorPrefix(ex.Message);
+            DiagnosticLogger.LogError(
+                "ChatTask",
+                $"Generation failed provider={resolvedSession?.ProviderId ?? "unknown"} model={resolvedSession?.Model ?? "unknown"} elapsed={sw.ElapsedMilliseconds}ms",
+                ex);
             entry.SetError(friendlyError);
 
             PersistProgress(entry, MessageStatus.Error, friendlyError);

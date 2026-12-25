@@ -141,7 +141,7 @@ internal sealed partial class WebSearchConfigListPage : ListPage
                     Subtitle = UiStrings.WebSearchTestSub,
                     RequestedShortcut = KeyboardShortcuts.TestConnection,
                 },
-                new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
+                new CommandContextItem(_services.SettingsPage)
                 {
                     Title = UiStrings.ProvOpenGlobalSettingsTitle,
                     Subtitle = UiStrings.WebSearchSettingsSub,
@@ -176,7 +176,7 @@ internal sealed partial class WebSearchConfigListPage : ListPage
             });
         }
 
-        items.Add(new ListItem(_services.SettingsManager.Settings.SettingsPage)
+        items.Add(new ListItem(_services.SettingsPage)
         {
             Section = UiStrings.WebSearchSectionGlobal,
             Title = UiStrings.WebSearchOpenSettingsRowTitle,

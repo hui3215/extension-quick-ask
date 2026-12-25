@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Threading.Tasks;
 using ExtensionQuickAsk.Commands;
 using ExtensionQuickAsk.Core.Catalog;
 using ExtensionQuickAsk.Core.Localization;
@@ -25,12 +26,19 @@ internal sealed partial class AppServices : IDisposable
     public AppServices()
     {
         var basePath = Utilities.BaseSettingsPath("ExtensionQuickAsk");
+        BaseStorageDirectory = basePath;
+        DiagnosticLogger.ConfigureLogDirectory(Path.Combine(basePath, "Logs"));
+
+        var appVersion = typeof(AppServices).Assembly.GetName().Version ?? new Version(0, 4, 1, 0);
+        var appVersionText = appVersion.ToString();
+        var isPackaged = DetectPackagedProcess();
+        DiagnosticLogger.LogInfo("Lifecycle", $"AppServices initializing version={appVersionText} packaged={isPackaged}");
+
         SettingsManager = new GlobalSettingsManager();
         _lastRenderFlags = SettingsManager.GetSnapshot().GetRenderFeatureFlags();
         RenderCorpusCustomDirectory = Path.Combine(basePath, "RenderCorpusCustom");
         RenderDebugExportDirectory = Path.Combine(basePath, "RenderDebugExports");
 
-        var appVersion = typeof(AppServices).Assembly.GetName().Version ?? new Version(0, 4, 1, 0);
         ModelCatalog = new ModelCatalogService(
             cacheDirectory: Path.Combine(basePath, "ModelCatalog"),
             httpClientFactory: CreateCatalogHttpClient,
@@ -118,6 +126,29 @@ internal sealed partial class AppServices : IDisposable
             Repository,
             () => SettingsManager.GetSnapshot(),
             () => TaskManager.NotifyTodosChanged());
+
+        LogExportService = new ExtensionLogExportService(
+            baseStorageDirectory: basePath,
+            settingsFilePath: SettingsManager.FilePath,
+            attachmentsDirectory: AttachmentStorage.RootDirectory,
+            exportDirectory: ExportService.ExportDirectory,
+            repository: Repository,
+            renderTelemetry: RenderTelemetry,
+            appVersion: appVersionText,
+            isPackaged: isPackaged);
+
+        BackupService = new ExtensionBackupService(
+            baseStorageDirectory: basePath,
+            settingsFilePath: SettingsManager.FilePath,
+            attachmentsDirectory: AttachmentStorage.RootDirectory,
+            customCorpusDirectory: RenderCorpusCustomDirectory,
+            defaultExportDirectory: ExportService.ExportDirectory,
+            repository: Repository,
+            secretProtector: SecretProtector,
+            appVersion: appVersionText);
+
+        SettingsPage = new ExtensionSettingsPage(this);
+        CommandSettings = new ExtensionCommandSettings(SettingsPage);
     }
 
     private readonly TodoReminderService _todoReminderService;
@@ -125,9 +156,21 @@ internal sealed partial class AppServices : IDisposable
 
     public event Action<RenderFeatureFlags>? RenderSettingsChanged;
 
+    public event Action? DataRestored;
+
+    public string BaseStorageDirectory { get; }
+
     public string RenderCorpusCustomDirectory { get; }
 
     public string RenderDebugExportDirectory { get; }
+
+    public ExtensionLogExportService LogExportService { get; }
+
+    public ExtensionBackupService BackupService { get; }
+
+    public ExtensionSettingsPage SettingsPage { get; }
+
+    public ExtensionCommandSettings CommandSettings { get; }
 
     public ModelCatalogService ModelCatalog { get; }
 
@@ -183,15 +226,38 @@ internal sealed partial class AppServices : IDisposable
 
     public void InvalidateQuickAskMetadataCache() => FallbackMetadataCache.Invalidate();
 
+    public async Task<BackupRestoreResult> RestoreFromBackupAsync(string zipPath, string? passphrase)
+    {
+        await TaskManager.StopAllTasksAsync().ConfigureAwait(false);
+        var result = BackupService.RestoreBackup(zipPath, passphrase);
+
+        // Clear all cached session pages and regenerable render caches
+        PageRegistry.ClearAll();
+        MermaidRenderer.ClearCache();
+        MathRenderer.ClearCache();
+
+        // Reload global settings from restored settings.json with restored provider catalog
+        var restoredProviders = Repository.GetAllProviderConfigs();
+        SettingsManager.ReloadFromDisk(restoredProviders);
+        FallbackMetadataCache.WarmUpSync();
+
+        // Notify all live UI subscribers without requiring a Command Palette restart
+        TaskManager.NotifyAllDataRestored();
+        DataRestored?.Invoke();
+        return result;
+    }
+
     public RemoteImagePathMetadata? TryLookupRemoteImageMetadata(string localPath) =>
         RemoteImageCache.TryGetPathMetadata(localPath, out var meta) ? meta : null;
 
     public void Dispose()
     {
+        DiagnosticLogger.LogInfo("Lifecycle", "AppServices disposing");
         AppLocalization.LanguageChanged -= OnLanguageChanged;
         SettingsManager.Changed -= OnHotpathMetadataMutated;
         TaskManager.MemoriesChanged -= OnHotpathMetadataMutated;
         TaskManager.TodosChanged -= OnHotpathMetadataMutated;
+        SettingsPage.Dispose();
         FallbackMetadataCache.Dispose();
         _todoReminderService.Dispose();
         PageRegistry.Dispose();
@@ -263,5 +329,18 @@ internal sealed partial class AppServices : IDisposable
         {
             Timeout = System.Threading.Timeout.InfiniteTimeSpan,
         };
+    }
+
+    private static bool DetectPackagedProcess()
+    {
+        try
+        {
+            _ = Windows.ApplicationModel.Package.Current;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

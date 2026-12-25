@@ -244,4 +244,109 @@ internal static partial class UiStrings
     public static string ProviderSelectedSuffix(string name) => AppLocalization.IsZh
         ? $"{name}（当前已选）"
         : $"{name} (Selected)";
+
+    // Settings Page Maintenance Card (Logs Export + Backup & Restore)
+    public static string SettingsPageTitle => AppLocalization.T("AI Chat 全局设置", "AI Chat Global Settings");
+    public static string SettingsPageName => AppLocalization.T("设置", "Settings");
+
+    public static string MaintCardTitle => AppLocalization.T("日志诊断与数据备份", "Diagnostics, Logs & Backup");
+    public static string MaintCardSummary(int sessions, int memories, int todos, int logFiles, string logSize) => AppLocalization.IsZh
+        ? $"当前数据：{sessions} 个会话 · {memories} 条记忆 · {todos} 条待办 · 现有日志 {logFiles} 个文件（{logSize}）"
+        : $"Local data: {sessions} sessions · {memories} memories · {todos} todos · {logFiles} log files ({logSize})";
+
+    public static string MaintIncludeKeysToggle => AppLocalization.T(
+        "备份包含 API Key（设密码支持跨设备迁移；不设密码仅同机同账号免密还原）",
+        "Include API keys in backup (set a passphrase for cross-device migration; leave blank for same-PC DPAPI restore)");
+    public static string MaintPassphraseLabel => AppLocalization.T(
+        "备份加密密码（可选，留空则不加密密钥或仅用本机 DPAPI）",
+        "Backup Passphrase (Optional — required for cross-device encrypted API keys)");
+    public static string MaintPassphrasePlaceholder => AppLocalization.T(
+        "输入密码以 AES-256-GCM 加密 API Key（留空则跳过）",
+        "Enter passphrase to encrypt API keys with AES-256-GCM (optional)");
+
+    public static string MaintBtnExportLogs => AppLocalization.T("一键导出全部日志", "Export All Logs");
+    public static string MaintBtnCreateBackup => AppLocalization.T("创建完整备份", "Create Full Backup");
+    public static string MaintBtnPickRestore => AppLocalization.T("从备份还原…", "Restore from Backup…");
+    public static string MaintBtnOpenLogFolder => AppLocalization.T("打开日志目录", "Open Log Folder");
+    public static string MaintBtnOpenExportFolder => AppLocalization.T("打开导出目录", "Open Export Folder");
+    public static string MaintBtnConfirmRestore => AppLocalization.T("确认还原（覆盖现有数据）", "Confirm Restore (Overwrite Local Data)");
+    public static string MaintBtnCancelRestore => AppLocalization.T("取消", "Cancel");
+
+    public static string MaintBusyExportingLogs => AppLocalization.T("正在收集并脱敏导出全部日志…", "Collecting and redacting all extension logs…");
+    public static string MaintBusyCreatingBackup => AppLocalization.T("正在创建一致性数据备份包…", "Creating consistent full backup archive…");
+    public static string MaintBusyPickingBackup => AppLocalization.T("请在文件选择框中选取 .zip 备份包…", "Select a .zip backup archive in the file dialog…");
+    public static string MaintBusyRestoring => AppLocalization.T("正在校验备份、创建回滚保护并还原数据…", "Verifying backup, saving rollback snapshot, and restoring…");
+    public static string MaintBusyOperationInProgress => AppLocalization.T("当前有维护任务正在执行，请稍候…", "Another maintenance operation is already in progress…");
+
+    public static string MaintExportLogsSuccess(int logFiles, int diagFiles, string fileName, string fullPath) => AppLocalization.IsZh
+        ? $"✅ 已导出 {logFiles} 个日志文件与 {diagFiles} 项诊断摘要至 {fileName}（不含 API Key 与聊天正文；路径已复制并在资源管理器中定位）：\n{fullPath}"
+        : $"✅ Exported {logFiles} log files and {diagFiles} diagnostic summaries to {fileName} (no API keys or chat content; path copied & revealed in Explorer):\n{fullPath}";
+    public static string MaintExportLogsSuccessToast(string fileName) => AppLocalization.IsZh
+        ? $"已一键导出日志：{fileName}（路径已复制）"
+        : $"Exported all logs: {fileName} (path copied)";
+    public static string MaintExportLogsFailed(string err) => AppLocalization.IsZh
+        ? $"❌ 日志导出失败：{err}"
+        : $"❌ Failed to export logs: {err}";
+
+    public static string MaintBackupSuccess(string fileName, string sizeText, string secretModeLabel, int sessions, int attachments, string fullPath) => AppLocalization.IsZh
+        ? $"✅ 备份已创建：{fileName}（{sizeText} · {sessions} 个会话 · {attachments} 个附件 · 密钥策略：{secretModeLabel}；路径已复制并在资源管理器中定位）：\n{fullPath}"
+        : $"✅ Backup created: {fileName} ({sizeText} · {sessions} sessions · {attachments} attachments · Keys: {secretModeLabel}; path copied & revealed in Explorer):\n{fullPath}";
+    public static string MaintBackupSuccessToast(string fileName) => AppLocalization.IsZh
+        ? $"完整备份已保存：{fileName}（路径已复制）"
+        : $"Full backup saved: {fileName} (path copied)";
+    public static string MaintBackupFailed(string err) => AppLocalization.IsZh
+        ? $"❌ 创建备份失败：{err}"
+        : $"❌ Backup failed: {err}";
+
+    public static string MaintSecretModeLabel(string secretMode) => secretMode switch
+    {
+        Core.Models.BackupSecretModes.AesGcmPassphrase => AppLocalization.T("AES-256-GCM 密码加密（支持跨设备）", "AES-256-GCM passphrase encrypted (portable)"),
+        Core.Models.BackupSecretModes.DpapiSameUser => AppLocalization.T("本机 DPAPI（仅同设备同账号免密）", "Same-PC Windows DPAPI"),
+        _ => AppLocalization.T("不含 API Key", "API keys excluded"),
+    };
+
+    public static string MaintRestoreConfirmHeading(string fileName) => AppLocalization.IsZh
+        ? $"确认还原备份包：{fileName}"
+        : $"Confirm Restore: {fileName}";
+    public static string MaintRestoreFactTime => AppLocalization.T("备份时间", "Created");
+    public static string MaintRestoreFactVersion => AppLocalization.T("备份版本", "App Version");
+    public static string MaintRestoreFactSize => AppLocalization.T("文件大小", "Archive Size");
+    public static string MaintRestoreFactContents => AppLocalization.T("包含内容", "Contents");
+    public static string MaintRestoreFactSecrets => AppLocalization.T("密钥模式", "API Keys");
+    public static string MaintRestoreContentsValue(int sessions, int messages, int providers, int memories, int todos, int templates, int attachments) => AppLocalization.IsZh
+        ? $"{sessions} 会话 / {messages} 消息 · {providers} 服务商 · {memories} 记忆 · {todos} 待办 · {templates} 模板 · {attachments} 附件"
+        : $"{sessions} sessions / {messages} msgs · {providers} providers · {memories} memories · {todos} todos · {templates} templates · {attachments} attachments";
+    public static string MaintRestoreOverwriteNotice => AppLocalization.T(
+        "⚠️ 还原将全量覆盖当前的全局设置、对话记录、服务商配置、记忆、待办与附件。系统会自动停止运行中的任务并创建临时回滚备份，还原后立即热生效无需重启。",
+        "⚠️ Restore overwrites current global settings, chats, providers, memories, todos, and attachments. Active tasks will be stopped and an automatic rollback snapshot is taken first; changes take effect immediately without restarting.");
+    public static string MaintRestoreNoKeysNotice => AppLocalization.T(
+        "ℹ️ 此备份不包含 API Key，还原后请在「模型与 API 配置」中重新填写密钥。",
+        "ℹ️ This backup does not contain API keys. Re-enter keys in 'AI Models & API Config' after restoring.");
+    public static string MaintRestorePassphraseLabel => AppLocalization.T(
+        "请输入该备份的解密密码",
+        "Enter Backup Decryption Passphrase");
+    public static string MaintRestorePassphrasePlaceholder => AppLocalization.T(
+        "输入创建此备份时设置的加密密码…",
+        "Enter the passphrase used when creating this backup…");
+    public static string MaintRestoreCanceled => AppLocalization.T("已取消还原操作，现有数据未做任何改动。", "Restore canceled. No local data was changed.");
+    public static string MaintRestoreInspectFailed(string err) => AppLocalization.IsZh
+        ? $"❌ 无法读取备份包：{err}"
+        : $"❌ Invalid backup archive: {err}";
+    public static string MaintRestoreFailed(string err) => AppLocalization.IsZh
+        ? $"❌ 还原失败（已自动回滚保持原数据）：{err}"
+        : $"❌ Restore failed (original data preserved): {err}";
+    public static string MaintRestoreSuccess(int sessions, int memories, int todos, int restoredSecrets, int remappedAttachments, string? warningDetail)
+    {
+        var baseMsg = AppLocalization.IsZh
+            ? $"✅ 还原成功并已热生效！已恢复 {sessions} 个会话、{memories} 条记忆、{todos} 条待办（还原密钥 {restoredSecrets} 个，重映射附件 {remappedAttachments} 个）。"
+            : $"✅ Restored and reloaded live! Recovered {sessions} sessions, {memories} memories, {todos} todos ({restoredSecrets} API keys restored, {remappedAttachments} attachment paths remapped).";
+        return string.IsNullOrWhiteSpace(warningDetail) ? baseMsg : $"{baseMsg}\n⚠️ {warningDetail}";
+    }
+
+    public static string MaintRestoreSuccessToast => AppLocalization.T(
+        "备份已还原并立即生效（无需重启）",
+        "Backup restored and reloaded live");
+    public static string MaintRestoreUnreadableKeysWarning(string items) => AppLocalization.IsZh
+        ? $"以下密钥来自其他设备/系统账号的本机 DPAPI，无法解密并已清空，请重新填写：{items}"
+        : $"These API keys were encrypted with another PC/user's DPAPI and were cleared (please re-enter): {items}";
 }

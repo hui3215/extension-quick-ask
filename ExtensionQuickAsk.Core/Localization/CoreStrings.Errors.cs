@@ -254,4 +254,81 @@ public static partial class CoreStrings
             ? string.Create(CultureInfo.InvariantCulture, $"加载失败 (HTTP {(int)statusCode})")
             : string.Create(CultureInfo.InvariantCulture, $"Load failed (HTTP {(int)statusCode})"),
     };
+
+    // Backup, Restore & Log Export
+    public static string BackupFileNotFound => AppLocalization.T(
+        "未找到指定的备份文件。",
+        "The selected backup file was not found.");
+    public static string BackupNotValidZip => AppLocalization.T(
+        "所选文件不是有效的 ZIP 备份包。",
+        "The selected file is not a valid ZIP backup archive.");
+    public static string BackupMissingManifest => AppLocalization.T(
+        "备份包缺少 manifest.json 清单文件，无法识别。",
+        "Backup archive is missing manifest.json and cannot be recognized.");
+    public static string BackupInvalidManifest => AppLocalization.T(
+        "备份清单 manifest.json 格式无效或版本不受支持。",
+        "Backup manifest.json is invalid or has an unsupported format.");
+    public static string BackupUnsupportedSchemaVersion(int version) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"该备份包版本（v{version}）高于当前插件支持的版本，请先更新插件后再还原。")
+        : string.Create(CultureInfo.InvariantCulture, $"Backup schema version (v{version}) is newer than this version of the extension. Please update before restoring.");
+    public static string BackupUnsafeArchivePath(string entryName) => AppLocalization.IsZh
+        ? $"检测到不安全的归档路径（{entryName}），已拦截还原。"
+        : $"Unsafe archive entry path detected ({entryName}); restore blocked.";
+    public static string BackupArchiveTooLarge => AppLocalization.T(
+        "备份包解压后体积超出安全上限，已中止还原。",
+        "Backup archive exceeds the maximum safe uncompressed size; restore aborted.");
+    public static string BackupMissingDatabase => AppLocalization.T(
+        "备份包中缺少核心数据库文件（database/quickask.db）。",
+        "Backup archive is missing the core database file (database/quickask.db).");
+    public static string BackupMissingSecretsFile => AppLocalization.T(
+        "该备份声明包含加密密钥，但归档中缺少 secrets.enc.json。",
+        "Backup manifest declares encrypted secrets, but secrets.enc.json is missing.");
+    public static string BackupChecksumMismatch(string path) => AppLocalization.IsZh
+        ? $"备份文件完整性校验失败（{path} 的 SHA-256 不匹配），文件可能已损坏。"
+        : $"Backup integrity check failed (SHA-256 mismatch for {path}); the archive may be corrupted.";
+    public static string BackupDatabaseIntegrityFailed => AppLocalization.T(
+        "备份中的 SQLite 数据库完整性校验未通过，已中止还原以保护现有数据。",
+        "SQLite integrity check failed for the backup database; restore aborted to protect existing data.");
+    public static string BackupPassphraseRequired => AppLocalization.T(
+        "此备份包包含密码加密的 API Key，请先输入备份密码再还原。",
+        "This backup contains passphrase-encrypted API keys. Please enter the backup passphrase before restoring.");
+    public static string BackupPassphraseIncorrect => AppLocalization.T(
+        "备份密码不正确或密钥数据已被篡改，未修改当前任何数据。",
+        "Incorrect backup passphrase or corrupted secret payload. No existing data was modified.");
+    public static string BackupUnsupportedCryptoAlgorithm(string alg) => AppLocalization.IsZh
+        ? $"不支持的密钥加密算法：{alg}"
+        : $"Unsupported secret encryption algorithm: {alg}";
+    public static string BackupInvalidCryptoParams => AppLocalization.T(
+        "备份密钥加密参数无效。",
+        "Invalid secret encryption parameters in backup.");
+    public static string BackupCorruptedSecretPayload => AppLocalization.T(
+        "备份中的密钥数据已损坏，无法解析。",
+        "Encrypted secret payload in backup is corrupted.");
+    public static string LogExportReadmeContent => AppLocalization.T(
+        """
+        AI Chat (QuickAsk) 诊断日志导出包
+        ====================================
+        本压缩包包含用于排查问题的脱敏日志与运行环境摘要：
+        - environment.json          : 插件版本、系统与运行时信息、存储大小与各表记录数
+        - settings-redacted.json    : 已脱敏的全局设置快照（已隐藏代理凭据与自定义系统提示词）
+        - providers-redacted.json   : 已脱敏的服务商 / 搜索引擎 / AI 工具状态（不含任何 API Key）
+        - render-telemetry.md       : 本地原生渲染引擎遥测统计
+        - recent-errors-redacted.json: 近期脱敏异常摘要（不含任何聊天正文）
+        - logs/                     : 插件滚动日志文件与运行期尾日志（已做 SecretRedactor 二次脱敏）
+
+        隐私承诺：本日志包不包含 API Key、DPAPI 密文、聊天对话正文、长期记忆内容或待办正文。
+        """,
+        """
+        AI Chat (QuickAsk) Diagnostic Log Bundle
+        ========================================
+        This archive contains redacted logs and runtime diagnostics for troubleshooting:
+        - environment.json          : Extension version, OS/runtime info, storage sizes, and entity counts
+        - settings-redacted.json    : Redacted global settings snapshot (proxy credentials & custom prompts redacted)
+        - providers-redacted.json   : Redacted provider / web search / AI tool summary (NO API keys)
+        - render-telemetry.md       : Local native rendering telemetry summary
+        - recent-errors-redacted.json: Recent redacted error metadata (NO conversation text)
+        - logs/                     : Rolling log files and in-memory tail buffer (re-redacted via SecretRedactor)
+
+        Privacy guarantee: No API keys, DPAPI blobs, chat prompts/replies, memories, or todo contents are included.
+        """);
 }

@@ -120,13 +120,24 @@ internal static class NativeFilePicker
         return new AttachmentPickResult(attachments, errors, oversizedImageCount, binaryRejectedCount);
     }
 
-    public static string? PickJsonFile(string? dialogTitle = null)
+    public static string? PickJsonFile(string? dialogTitle = null) =>
+        PickSingleFile(
+            string.IsNullOrWhiteSpace(dialogTitle) ? UiStrings.FilePickerDefaultJsonTitle : dialogTitle,
+            UiStrings.FilePickerJsonFilter,
+            initialDirectory: null);
+
+    public static string? PickZipFile(string? dialogTitle = null, string? initialDirectory = null) =>
+        PickSingleFile(
+            string.IsNullOrWhiteSpace(dialogTitle) ? UiStrings.FilePickerDefaultZipTitle : dialogTitle,
+            UiStrings.FilePickerZipFilter,
+            initialDirectory);
+
+    private static string? PickSingleFile(string effectiveTitle, string filter, string? initialDirectory)
     {
-        var effectiveTitle = string.IsNullOrWhiteSpace(dialogTitle)
-            ? UiStrings.FilePickerDefaultJsonTitle
-            : dialogTitle;
-        var filter = UiStrings.FilePickerJsonFilter;
         var ownerHwnd = GetCurrentOwnerHwnd();
+        var effectiveInitialDir = !string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory)
+            ? initialDirectory
+            : null;
         string? selectedPath = null;
         var thread = new Thread(() =>
         {
@@ -143,6 +154,7 @@ internal static class NativeFilePicker
                     nFilterIndex = 1,
                     lpstrFile = fileBuffer,
                     nMaxFile = bufferChars,
+                    lpstrInitialDir = effectiveInitialDir,
                     lpstrTitle = effectiveTitle,
                     Flags = OfnExplorer | OfnFileMustExist | OfnNoChangeDir,
                 };

@@ -64,7 +64,7 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
             });
         }
 
-        list.Add(new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
+        list.Add(new CommandContextItem(_services.SettingsPage)
         {
             Title = UiStrings.ProvOpenGlobalSettingsTitle,
             Subtitle = UiStrings.ToolFormGlobalSettingsSub,

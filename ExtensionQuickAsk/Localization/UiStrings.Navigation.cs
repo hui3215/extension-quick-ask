@@ -302,6 +302,10 @@ internal static partial class UiStrings
     public static string FilePickerJsonFilter => AppLocalization.T(
         "JSON 备份文件 (*.json)\0*.json\0所有文件 (*.*)\0*.*\0\0",
         "JSON Backup Files (*.json)\0*.json\0All Files (*.*)\0*.*\0\0");
+    public static string FilePickerDefaultZipTitle => AppLocalization.T("选择要还原的 QuickAsk 备份包 (.zip)", "Select QuickAsk Backup Archive (.zip) to Restore");
+    public static string FilePickerZipFilter => AppLocalization.T(
+        "QuickAsk 备份包 (*.zip)\0*.zip\0所有文件 (*.*)\0*.*\0\0",
+        "QuickAsk Backup Archives (*.zip)\0*.zip\0All Files (*.*)\0*.*\0\0");
     public static string FilePickerImagesFilter => AppLocalization.T(
         "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp\0所有文件 (*.*)\0*.*\0\0",
         "Image Files (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp\0All Files (*.*)\0*.*\0\0");

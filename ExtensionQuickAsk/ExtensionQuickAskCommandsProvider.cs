@@ -59,7 +59,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         Id = "com.quickask.aichat";
         DisplayName = UiStrings.ProviderDisplayName;
         Icon = IconCatalog.AppBrand;
-        Settings = _services.SettingsManager.Settings;
+        Settings = _services.CommandSettings;
 
         _quickAskLauncherPage = new QuickAskLauncherPage(_services);
         _quickAskFormPage = new QuickAskPage(_services);
@@ -156,6 +156,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         _services.TaskManager.MemoriesChanged += RefreshMemoriesItem;
         _services.TaskManager.TodosChanged += RefreshTodoItem;
         _services.RenderSettingsChanged += OnRenderSettingsChanged;
+        _services.DataRestored += OnDataRestored;
         AppLocalization.LanguageChanged += OnLanguageChanged;
         RefreshContinueRecentItem();
         RefreshTokenUsageItem();
@@ -261,6 +262,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
         {
             _disposed = true;
             AppLocalization.LanguageChanged -= OnLanguageChanged;
+            _services.DataRestored -= OnDataRestored;
             _services.RenderSettingsChanged -= OnRenderSettingsChanged;
             _services.TaskManager.SessionUpdated -= OnSessionUpdated;
             _services.TaskManager.TokenUsageRecorded -= RefreshTokenUsageItem;
@@ -348,7 +350,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                 Title = UiStrings.TopToolsTitle,
                 Icon = IconCatalog.Tools,
             },
-            new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
+            new CommandContextItem(_services.SettingsPage)
             {
                 Title = UiStrings.TopOpenGlobalSettingsTitle,
                 Icon = IconCatalog.Settings,
@@ -407,7 +409,7 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                 Title = UiStrings.TopToolsTitle,
                 Icon = IconCatalog.Tools,
             },
-            new CommandContextItem(_services.SettingsManager.Settings.SettingsPage)
+            new CommandContextItem(_services.SettingsPage)
             {
                 Title = UiStrings.TopOpenGlobalSettingsTitle,
                 Icon = IconCatalog.Settings,
@@ -428,6 +430,34 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
             _topLevelCommands = next;
             RaiseItemsChanged();
         }
+    }
+
+    private void OnDataRestored()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _quickAskLauncherPage.RefreshLocalizedChrome();
+        _sessionsListPage.RefreshLocalizedChrome();
+        _activeTasksPage.RefreshLocalizedChrome();
+        _providerConfigPage.RefreshLocalizedChrome();
+        _toolsListPage.RefreshLocalizedChrome();
+        _tokenUsageStatsPage.RefreshLocalizedChrome();
+        _memoriesListPage.RefreshLocalizedChrome();
+        _todoListPage.RefreshLocalizedChrome();
+        _switchDefaultModelPage.RefreshLocalizedChrome();
+
+        _dockManager.RefreshDockState();
+        RefreshContinueRecentItem();
+        RefreshTokenUsageItem();
+        RefreshMemoriesItem();
+        RefreshTodoItem();
+
+        var next = BuildTopLevelCommands(_services.SettingsManager.GetSnapshot().GetRenderFeatureFlags());
+        _topLevelCommands = next;
+        RaiseItemsChanged();
     }
 
     private ICommandItem[] BuildTopLevelCommands(RenderFeatureFlags flags)

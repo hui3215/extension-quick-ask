@@ -207,4 +207,9 @@ public interface IChatRepository : ITokenUsageRepository, IMemoryRepository, ITo
     ChatTurn? GetTurn(string sessionId, int turnIndex);
 
     IReadOnlyDictionary<string, ChatTurn> GetLatestTurnsBySessionIds(IReadOnlyList<string> sessionIds);
+
+    // Maintenance, diagnostics & backup
+    DatabaseDiagnosticsSnapshot GetDiagnosticsSnapshot();
+
+    void CreateConsistentBackupTo(string destinationDbPath);
 }

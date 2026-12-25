@@ -427,6 +427,104 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
     public event Action<AppLanguage>? LanguageChanged;
 
+    public void ReloadFromDisk(IReadOnlyList<ProviderConfig>? availableProviders = null)
+    {
+        ResetAllToDefaults();
+
+        if (availableProviders is { Count: > 0 })
+        {
+            SyncAvailableProviders(availableProviders);
+        }
+
+        var (persistedLanguage, persistedDefaultProvider, legacyNotificationsDisabled) = PeekPersistedSettings(FilePath);
+        if (!string.IsNullOrWhiteSpace(persistedDefaultProvider))
+        {
+            lock (_providerChoicesLock)
+            {
+                if (!_defaultProvider.Choices.Any(c => string.Equals(c.Value, persistedDefaultProvider, StringComparison.OrdinalIgnoreCase)))
+                {
+                    var updated = new List<ChoiceSetSetting.Choice>(_defaultProvider.Choices)
+                    {
+                        new(FormatFallbackProviderLabel(persistedDefaultProvider), persistedDefaultProvider),
+                    };
+                    _defaultProvider.Choices = updated;
+                }
+            }
+        }
+
+        if (File.Exists(FilePath))
+        {
+            LoadSettings();
+        }
+
+        if (legacyNotificationsDisabled && !string.Equals(_notificationMode.Value, "muted", StringComparison.OrdinalIgnoreCase))
+        {
+            _notificationMode.Value = "muted";
+        }
+
+        if (string.IsNullOrWhiteSpace(_defaultProvider.Value) && !string.IsNullOrWhiteSpace(persistedDefaultProvider))
+        {
+            _defaultProvider.Value = persistedDefaultProvider;
+        }
+
+        var langChanged = AppLocalization.SetPreference(_language.Value ?? persistedLanguage, notifyListeners: false);
+        RefreshLocalizedMetadata();
+        _ = SyncUnmodifiedDefaultSystemPrompt();
+
+        if (availableProviders is { Count: > 0 })
+        {
+            SyncAvailableProviders(availableProviders);
+        }
+
+        if (langChanged)
+        {
+            var current = AppLocalization.CurrentLanguage;
+            AppLocalization.NotifyLanguageChanged(current);
+            LanguageChanged?.Invoke(current);
+        }
+
+        Changed?.Invoke();
+    }
+
+    private void ResetAllToDefaults()
+    {
+        _language.Value = AppLanguageMetadata.AutoValue;
+        _defaultProvider.Value = AiProviderMetadata.OpenAiId;
+        _defaultSystemPrompt.Value = GlobalChatSettings.GetDefaultSystemPrompt();
+        _temperature.Value = "0.7";
+        _timeoutSeconds.Value = "120";
+        _httpProxy.Value = string.Empty;
+        _maxContextTurns.Value = "10";
+        _maxRenderedTurns.Value = "8";
+        _streamThrottleMs.Value = "100";
+        _notificationMode.Value = "all";
+        _silentDesktopNotifications.Value = false;
+        _hideAfterCopy.Value = true;
+        _collapseReasoningWhenDone.Value = true;
+        _autoScrollDuringStreaming.Value = true;
+        _mermaidRenderMode.Value = "localOnly";
+        _allowRemoteImageLoading.Value = true;
+        _enableLongTermMemory.Value = true;
+        _memoryMaxInjectItems.Value = "8";
+        _memoryMaxInjectChars.Value = "1200";
+        _enableTodoReminders.Value = true;
+        _enableTodoToolsInChat.Value = true;
+        _enableWebSearchToolsInChat.Value = true;
+        _webSearchEngine.Value = WebSearchEngineIds.Auto;
+        _webSearchMaxResults.Value = "5";
+        _showEstimatedCostInTokenStats.Value = true;
+        _enableAdaptiveProseRendering.Value = true;
+        _enableFluentCodeCard.Value = true;
+        _codeBlockStyle.Value = "vitePressMac";
+        _showCodeLineNumbers.Value = true;
+        _enableFluentReasoningPanel.Value = true;
+        _enableCitationPills.Value = true;
+        _enableNativeMermaidEngine.Value = true;
+        _enableMermaidLenientMode.Value = true;
+        _enableNativeMathRendering.Value = true;
+        _showRenderDebugger.Value = false;
+    }
+
     public void RefreshLocalizedMetadata()
     {
         _language.Label = UiStrings.SettingLanguageLabel;

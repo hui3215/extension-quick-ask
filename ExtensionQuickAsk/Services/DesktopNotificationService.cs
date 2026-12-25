@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Security;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Utilities;
 using ExtensionQuickAsk.Localization;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
@@ -75,7 +76,7 @@ internal static class DesktopNotificationService
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[QuickAsk] Desktop toast failed: {ex.Message}");
+            DiagnosticLogger.LogWarning("Notification", $"Desktop toast failed: {ex.Message}");
         }
     }
 
@@ -146,7 +147,7 @@ internal static class DesktopNotificationService
         }
         catch (Exception ex)
         {
-            Debug.WriteLine($"[QuickAsk] Todo reminder toast failed: {ex.Message}");
+            DiagnosticLogger.LogWarning("Notification", $"Todo reminder toast failed: {ex.Message}");
         }
     }
 

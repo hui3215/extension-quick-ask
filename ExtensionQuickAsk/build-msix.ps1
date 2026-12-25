@@ -11,7 +11,7 @@
 param(
     [string]$ExtensionName = "ExtensionQuickAsk",
     [string]$Configuration = "Release",
-    [string]$Version = "0.3.0.0",
+    [string]$Version = "0.5.0.0",
     [string[]]$Platforms = @("x64", "arm64"),
     [string]$CertPath = "",
     [string]$CertPassword = "",

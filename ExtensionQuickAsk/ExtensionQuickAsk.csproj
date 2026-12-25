@@ -11,10 +11,10 @@
     <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
 
-    <Version>0.4.1.0</Version>
-    <AppxPackageVersion>0.4.1.0</AppxPackageVersion>
-    <AssemblyVersion>0.4.1.0</AssemblyVersion>
-    <FileVersion>0.4.1.0</FileVersion>
+    <Version>0.5.0.0</Version>
+    <AppxPackageVersion>0.5.0.0</AppxPackageVersion>
+    <AssemblyVersion>0.5.0.0</AssemblyVersion>
+    <FileVersion>0.5.0.0</FileVersion>
     <Authors>Springhui</Authors>
     <Company>Springhui</Company>
     <Product>AI Chat (QuickAsk)</Product>

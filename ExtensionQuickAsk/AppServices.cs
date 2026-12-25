@@ -29,7 +29,7 @@ internal sealed partial class AppServices : IDisposable
         BaseStorageDirectory = basePath;
         DiagnosticLogger.ConfigureLogDirectory(Path.Combine(basePath, "Logs"));
 
-        var appVersion = typeof(AppServices).Assembly.GetName().Version ?? new Version(0, 4, 1, 0);
+        var appVersion = typeof(AppServices).Assembly.GetName().Version ?? new Version(0, 5, 0, 0);
         var appVersionText = appVersion.ToString();
         var isPackaged = DetectPackagedProcess();
         DiagnosticLogger.LogInfo("Lifecycle", $"AppServices initializing version={appVersionText} packaged={isPackaged}");

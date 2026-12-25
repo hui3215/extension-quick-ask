@@ -35,12 +35,17 @@ internal readonly record struct StreamScrollNotice(
 /// </summary>
 internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposable
 {
-    private const int AnimationFrameIntervalMs = 16;
-    private const int StreamContentDelayMs = 45;
-    private const int InitialPass1DelayMs = 70;
-    private const int InitialPass2DelayMs = 220;
-    private const int CompletePass1DelayMs = 70;
-    private const int CompletePass2DelayMs = 220;
+    // Layout-safe WinUI 3 ScrollPresenter cadence: give XAML multiple VSync frames to finish
+    // Measure/Arrange and image decoding after RaiseItemsChanged and between SetScrollPercent calls
+    // so we never trigger Microsoft.UI.Xaml.LayoutCycleException (0x802B0014).
+    private const int AnimationFrameIntervalMs = 85;
+    private const int StreamContentDelayMs = 150;
+    private const int InitialPass1DelayMs = 280;
+    private const int InitialPass2DelayMs = 600;
+    private const int CompletePass1DelayMs = 280;
+    private const int CompletePass2DelayMs = 600;
+    private const long LayoutRebuildQuietWindowMs = 260;
+    private const long TransientErrorBackoffMs = 420;
     private const long AccessDeniedBackoffMs = 10_000;
 
     private const int HrAccessDenied = unchecked((int)0x80070005);
@@ -54,7 +59,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
 
     private readonly Func<GlobalChatSettings> _settingsAccessor;
     private readonly Func<string?> _currentlyViewingSessionAccessor;
-    private readonly StreamAutoScrollTracker _tracker = new();
+    private readonly StreamAutoScrollTracker _tracker = new(AutoScrollPacingOptions.WinUiLayoutSafe);
     private readonly Lock _scheduleLock = new();
     private readonly AutoResetEvent _signal = new(false);
 
@@ -66,6 +71,8 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
     private string? _pendingPageTitle;
     private long _primaryDueTickMs;
     private long _secondaryDueTickMs;
+    private long _layoutQuietUntilTickMs;
+    private bool _forceInvalidateCache;
 
     // MTA worker thread-only state (never touched outside WorkerLoop)
     private IUIAutomation* _uia;
@@ -88,7 +95,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
         _currentlyViewingSessionAccessor = currentlyViewingSessionAccessor;
     }
 
-    public void NotifyStreamStartedOrOpened(string? sessionId, string? expectedPageTitle)
+    public void NotifyStreamStartedOrOpened(string? sessionId, string? expectedPageTitle, bool layoutRebuilt = true)
     {
         if (string.IsNullOrWhiteSpace(sessionId) || !_settingsAccessor().AutoScrollDuringStreaming)
         {
@@ -96,10 +103,16 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
         }
 
         _tracker.ResetSession(sessionId);
-        SchedulePasses(sessionId, expectedPageTitle, InitialPass1DelayMs, InitialPass2DelayMs, overwriteExistingDue: true);
+        SchedulePasses(
+            sessionId,
+            expectedPageTitle,
+            InitialPass1DelayMs,
+            InitialPass2DelayMs,
+            overwriteExistingDue: true,
+            layoutRebuilt: layoutRebuilt);
     }
 
-    public void NotifyStreamContentUpdated(string? sessionId, string? expectedPageTitle)
+    public void NotifyStreamContentUpdated(string? sessionId, string? expectedPageTitle, bool layoutRebuilt = false)
     {
         if (string.IsNullOrWhiteSpace(sessionId) || !_settingsAccessor().AutoScrollDuringStreaming)
         {
@@ -107,7 +120,13 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
         }
 
         // Coalesce without starving during continuous streaming: keep earliest armed pass if already queued.
-        SchedulePasses(sessionId, expectedPageTitle, StreamContentDelayMs, secondaryDelayMs: 0, overwriteExistingDue: false);
+        SchedulePasses(
+            sessionId,
+            expectedPageTitle,
+            layoutRebuilt ? InitialPass1DelayMs : StreamContentDelayMs,
+            secondaryDelayMs: layoutRebuilt ? InitialPass2DelayMs : 0,
+            overwriteExistingDue: layoutRebuilt,
+            layoutRebuilt: layoutRebuilt);
     }
 
     public void NotifyStreamCompleted(string? sessionId, string? expectedPageTitle, bool layoutRebuilt)
@@ -127,7 +146,8 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
             expectedPageTitle,
             CompletePass1DelayMs,
             layoutRebuilt ? CompletePass2DelayMs : 0,
-            overwriteExistingDue: true);
+            overwriteExistingDue: true,
+            layoutRebuilt: layoutRebuilt);
     }
 
     public void ClearSession(string? sessionId)
@@ -155,10 +175,10 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
         switch (notice.Kind)
         {
             case StreamScrollEventKind.StartedOrOpened:
-                NotifyStreamStartedOrOpened(notice.SessionId, notice.PageTitle);
+                NotifyStreamStartedOrOpened(notice.SessionId, notice.PageTitle, notice.LayoutRebuilt);
                 break;
             case StreamScrollEventKind.ContentUpdated:
-                NotifyStreamContentUpdated(notice.SessionId, notice.PageTitle);
+                NotifyStreamContentUpdated(notice.SessionId, notice.PageTitle, notice.LayoutRebuilt);
                 break;
             case StreamScrollEventKind.Completed:
                 NotifyStreamCompleted(notice.SessionId, notice.PageTitle, notice.LayoutRebuilt);
@@ -214,11 +234,10 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
         string? expectedPageTitle,
         int primaryDelayMs,
         int secondaryDelayMs,
-        bool overwriteExistingDue)
+        bool overwriteExistingDue,
+        bool layoutRebuilt)
     {
         var now = Environment.TickCount64;
-        var primaryDue = now + Math.Max(0, primaryDelayMs);
-        var secondaryDue = secondaryDelayMs > 0 ? now + secondaryDelayMs : 0;
 
         lock (_scheduleLock)
         {
@@ -228,6 +247,17 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
             }
 
             EnsureWorkerStartedLocked();
+
+            if (layoutRebuilt)
+            {
+                _layoutQuietUntilTickMs = Math.Max(_layoutQuietUntilTickMs, now + LayoutRebuildQuietWindowMs);
+                _forceInvalidateCache = true;
+            }
+
+            var primaryDue = Math.Max(now + Math.Max(0, primaryDelayMs), _layoutQuietUntilTickMs);
+            var secondaryDue = secondaryDelayMs > 0
+                ? Math.Max(now + secondaryDelayMs, primaryDue + 260)
+                : 0;
 
             var sameSession = string.Equals(_pendingSessionId, sessionId, StringComparison.Ordinal);
             _pendingSessionId = sessionId;
@@ -308,6 +338,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
             {
                 string? sessionId;
                 string? pageTitle;
+                bool invalidateCache;
                 int waitMs;
 
                 lock (_scheduleLock)
@@ -317,6 +348,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
                         break;
                     }
 
+                    invalidateCache = _forceInvalidateCache;
                     if (_primaryDueTickMs == 0 || string.IsNullOrWhiteSpace(_pendingSessionId))
                     {
                         sessionId = null;
@@ -326,7 +358,8 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
                     else
                     {
                         var now = Environment.TickCount64;
-                        var remaining = _primaryDueTickMs - now;
+                        var effectiveDue = Math.Max(_primaryDueTickMs, _layoutQuietUntilTickMs);
+                        var remaining = effectiveDue - now;
                         if (remaining > 0)
                         {
                             sessionId = null;
@@ -337,6 +370,7 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
                         {
                             sessionId = _pendingSessionId;
                             pageTitle = _pendingPageTitle;
+                            _forceInvalidateCache = false;
                             if (_secondaryDueTickMs > 0)
                             {
                                 _primaryDueTickMs = _secondaryDueTickMs;
@@ -354,6 +388,11 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
 
                 if (sessionId is not null)
                 {
+                    if (invalidateCache)
+                    {
+                        InvalidateCachedTarget();
+                    }
+
                     var continueAnimating = TryAutoScrollPass(sessionId, pageTitle);
                     if (continueAnimating)
                     {
@@ -362,14 +401,15 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
                         {
                             if (!_disposed && string.Equals(_pendingSessionId, sessionId, StringComparison.Ordinal))
                             {
-                                if (_primaryDueTickMs > nextFrameDue)
+                                var safeDue = Math.Max(nextFrameDue, _layoutQuietUntilTickMs);
+                                if (_primaryDueTickMs > safeDue)
                                 {
                                     _secondaryDueTickMs = Math.Max(_secondaryDueTickMs, _primaryDueTickMs);
-                                    _primaryDueTickMs = nextFrameDue;
+                                    _primaryDueTickMs = safeDue;
                                 }
                                 else if (_primaryDueTickMs == 0)
                                 {
-                                    _primaryDueTickMs = nextFrameDue;
+                                    _primaryDueTickMs = safeDue;
                                 }
                             }
                         }
@@ -425,111 +465,121 @@ internal sealed unsafe partial class CommandPaletteAutoScrollService : IDisposab
             return false;
         }
 
-        // Skip while left mouse button is held down so we never fight scrollbar dragging or text selection.
-        var isPointerDown = (PInvoke.GetAsyncKeyState((int)VIRTUAL_KEY.VK_LBUTTON) & 0x8000) != 0;
+        // Skip while any mouse button is held down so we never fight scrollbar dragging, context menus, or text selection.
+        var isPointerDown = (PInvoke.GetAsyncKeyState((int)VIRTUAL_KEY.VK_LBUTTON) & 0x8000) != 0 ||
+                            (PInvoke.GetAsyncKeyState((int)VIRTUAL_KEY.VK_RBUTTON) & 0x8000) != 0 ||
+                            (PInvoke.GetAsyncKeyState((int)VIRTUAL_KEY.VK_MBUTTON) & 0x8000) != 0;
         if (isPointerDown)
         {
             _ = _tracker.Evaluate(sessionId, default, isPointerDown: true, nowMs: now);
             return false;
         }
 
-        for (var attempt = 0; attempt < 2; attempt++)
+        var usedCached = _cachedScrollPattern is not null &&
+                         _cachedHwnd == fgHwnd &&
+                         string.Equals(_cachedSessionId, sessionId, StringComparison.Ordinal);
+
+        try
         {
-            var usedCached = _cachedScrollPattern is not null &&
-                             _cachedHwnd == fgHwnd &&
-                             string.Equals(_cachedSessionId, sessionId, StringComparison.Ordinal);
-
-            try
+            if (!usedCached)
             {
-                if (!usedCached)
-                {
-                    InvalidateCachedTarget();
-                    if (!ResolveScrollTarget(fgHwnd, sessionId, expectedPageTitle))
-                    {
-                        return false;
-                    }
-                }
-                else if (!VerifyCachedDetailsMatch(expectedPageTitle))
-                {
-                    InvalidateCachedTarget();
-                    if (!ResolveScrollTarget(fgHwnd, sessionId, expectedPageTitle))
-                    {
-                        return false;
-                    }
-                }
-
-                if (_cachedScrollPattern is null)
+                InvalidateCachedTarget();
+                if (!ResolveScrollTarget(fgHwnd, sessionId, expectedPageTitle))
                 {
                     return false;
                 }
-
-                var verticallyScrollable = (bool)_cachedScrollPattern->CurrentVerticallyScrollable;
-                var verticalPercent = _cachedScrollPattern->CurrentVerticalScrollPercent;
-                var verticalViewSize = _cachedScrollPattern->CurrentVerticalViewSize;
-
-                var metrics = new ScrollViewportMetrics(
-                    verticallyScrollable,
-                    verticalPercent,
-                    verticalViewSize);
-
-                var decision = _tracker.Evaluate(sessionId, metrics, isPointerDown: false, nowMs: now);
-                if (decision.Action == AutoScrollAction.ScrollToTarget)
+            }
+            else if (!VerifyCachedDetailsMatch(expectedPageTitle))
+            {
+                InvalidateCachedTarget();
+                if (!ResolveScrollTarget(fgHwnd, sessionId, expectedPageTitle))
                 {
-                    _cachedScrollPattern->SetScrollPercent(PInvoke.UIA_ScrollPatternNoScroll, decision.TargetScrollPercent);
-                    return decision.ShouldContinueAnimating;
+                    return false;
                 }
+            }
 
-                if (decision.Action == AutoScrollAction.PauseByUser)
+            if (_cachedScrollPattern is null)
+            {
+                return false;
+            }
+
+            var verticallyScrollable = (bool)_cachedScrollPattern->CurrentVerticallyScrollable;
+            var verticalPercent = _cachedScrollPattern->CurrentVerticalScrollPercent;
+            var verticalViewSize = _cachedScrollPattern->CurrentVerticalViewSize;
+
+            var metrics = new ScrollViewportMetrics(
+                verticallyScrollable,
+                verticalPercent,
+                verticalViewSize);
+
+            var decision = _tracker.Evaluate(sessionId, metrics, isPointerDown: false, nowMs: now);
+            if (decision.Action == AutoScrollAction.ScrollToTarget)
+            {
+                _cachedScrollPattern->SetScrollPercent(PInvoke.UIA_ScrollPatternNoScroll, decision.TargetScrollPercent);
+                return decision.ShouldContinueAnimating;
+            }
+
+            if (decision.Action == AutoScrollAction.PauseByUser)
+            {
+                CancelPendingScheduleForSession(sessionId);
+            }
+
+            return false;
+        }
+        catch (COMException ex)
+        {
+            if (ex.HResult == HrAccessDenied)
+            {
+                InvalidateCachedTarget();
+                _deniedHwnd = fgHwnd;
+                _deniedUntilTickMs = now + AccessDeniedBackoffMs;
+                if (!_loggedAccessDenied)
                 {
-                    CancelPendingScheduleForSession(sessionId);
+                    _loggedAccessDenied = true;
+                    Debug.WriteLine("[QuickAsk] AutoScroll UIA access denied (Command Palette may be running elevated).");
                 }
 
                 return false;
             }
-            catch (COMException ex)
+
+            if (ex.HResult == HrInvalidOperation)
             {
-                if (ex.HResult == HrAccessDenied)
-                {
-                    InvalidateCachedTarget();
-                    _deniedHwnd = fgHwnd;
-                    _deniedUntilTickMs = now + AccessDeniedBackoffMs;
-                    if (!_loggedAccessDenied)
-                    {
-                        _loggedAccessDenied = true;
-                        Debug.WriteLine("[QuickAsk] AutoScroll UIA access denied (Command Palette may be running elevated).");
-                    }
-
-                    return false;
-                }
-
-                if (ex.HResult == HrInvalidOperation)
-                {
-                    // Content transiently became non-scrollable between read and SetScrollPercent.
-                    return false;
-                }
-
-                InvalidateCachedTarget();
-                if (usedCached &&
-                    attempt == 0 &&
-                    (ex.HResult == HrElementNotAvailable ||
-                     ex.HResult == HrElementNotEnabled ||
-                     ex.HResult == HrRpcServerUnavailable))
-                {
-                    // Cached ContentPage element was recycled/navigated; retry resolution once.
-                    continue;
-                }
-
+                // Content transiently became non-scrollable between read and SetScrollPercent.
+                ExtendLayoutQuietWindow(now + TransientErrorBackoffMs);
                 return false;
             }
-            catch (Exception ex)
+
+            InvalidateCachedTarget();
+            ExtendLayoutQuietWindow(now + TransientErrorBackoffMs);
+            if (usedCached &&
+                (ex.HResult == HrElementNotAvailable ||
+                 ex.HResult == HrElementNotEnabled ||
+                 ex.HResult == HrRpcServerUnavailable))
             {
-                InvalidateCachedTarget();
-                Debug.WriteLine($"[QuickAsk] AutoScroll pass error: {ex.Message}");
-                return false;
+                // Cached ContentPage element was recycled/navigated; defer one retry until after quiet window.
+                return true;
+            }
+
+            return false;
+        }
+        catch (Exception ex)
+        {
+            InvalidateCachedTarget();
+            ExtendLayoutQuietWindow(now + TransientErrorBackoffMs);
+            Debug.WriteLine($"[QuickAsk] AutoScroll pass error: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void ExtendLayoutQuietWindow(long untilTickMs)
+    {
+        lock (_scheduleLock)
+        {
+            if (untilTickMs > _layoutQuietUntilTickMs)
+            {
+                _layoutQuietUntilTickMs = untilTickMs;
             }
         }
-
-        return false;
     }
 
     private void CancelPendingScheduleForSession(string sessionId)

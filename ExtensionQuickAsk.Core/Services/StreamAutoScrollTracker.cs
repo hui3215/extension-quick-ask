@@ -20,6 +20,36 @@ public readonly record struct AutoScrollDecision(
     double TargetScrollPercent = 100.0,
     bool ShouldContinueAnimating = false);
 
+public sealed record AutoScrollPacingOptions(
+    double DefaultFrameSeconds = 0.016,
+    double MinFrameSeconds = 0.010,
+    double MaxFrameSeconds = 0.033,
+    long IdleFrameResetGapMs = 70,
+    double EaseOutRatePerSecond = 8.5,
+    double MinScrollVelocityViewportUnitsPerSecond = 0.38,
+    double MaxScrollVelocityViewportUnitsPerSecond = 5.5,
+    long StaleCompositorTimeoutMs = 260,
+    double MinCommandDeltaPercent = 0.0)
+{
+    public static AutoScrollPacingOptions Default { get; } = new();
+
+    /// <summary>
+    /// Layout-safe pacing for WinUI 3 ScrollView / ScrollPresenter via out-of-process UIA:
+    /// spaces SetScrollPercent calls ~85ms apart so XAML completes Measure/Arrange passes
+    /// cleanly between scroll updates without hitting WinUI 3 LayoutCycleException (0x802B0014).
+    /// </summary>
+    public static AutoScrollPacingOptions WinUiLayoutSafe { get; } = new(
+        DefaultFrameSeconds: 0.085,
+        MinFrameSeconds: 0.050,
+        MaxFrameSeconds: 0.140,
+        IdleFrameResetGapMs: 240,
+        EaseOutRatePerSecond: 9.0,
+        MinScrollVelocityViewportUnitsPerSecond: 0.65,
+        MaxScrollVelocityViewportUnitsPerSecond: 7.5,
+        StaleCompositorTimeoutMs: 520,
+        MinCommandDeltaPercent: 0.35);
+}
+
 /// <summary>
 /// Tracks per-session smooth auto-scroll state during AI streaming using viewport-normalized offsets
 /// and frame-rate-independent exponential ease-out interpolation so scrolling glides smoothly
@@ -36,18 +66,14 @@ public sealed class StreamAutoScrollTracker
     private const double IntermediatePullbackMinGainViewportUnits = 0.015;
     private const double TargetReachedToleranceViewportUnits = 0.055;
     private const double MaxCompositorLeadViewportUnits = 0.28;
-    private const long StaleCompositorTimeoutMs = 260;
 
-    // Smooth ease-out physics (in viewport-height units per second)
-    private const double DefaultFrameSeconds = 0.016;
-    private const double MinFrameSeconds = 0.010;
-    private const double MaxFrameSeconds = 0.033;
-    private const long IdleFrameResetGapMs = 70;
-    private const double EaseOutRatePerSecond = 8.5;
-    private const double MinScrollVelocityViewportUnitsPerSecond = 0.38;
-    private const double MaxScrollVelocityViewportUnitsPerSecond = 5.5;
-
+    private readonly AutoScrollPacingOptions _pacing;
     private readonly ConcurrentDictionary<string, SessionScrollState> _states = new(StringComparer.Ordinal);
+
+    public StreamAutoScrollTracker(AutoScrollPacingOptions? pacing = null)
+    {
+        _pacing = pacing ?? AutoScrollPacingOptions.Default;
+    }
 
     public void ResetSession(string sessionId)
     {
@@ -165,7 +191,7 @@ public sealed class StreamAutoScrollTracker
                 state.LastObservedU = currentU;
                 state.LastProgressMs = nowMs;
                 state.LastEvaluateMs = nowMs;
-                return AdvanceSmoothStepLocked(state, currentU, maxU, dt);
+                return AdvanceSmoothStepLocked(state, currentU, maxU, clampedPercent, dt);
             }
 
             if (state.UserPaused)
@@ -175,7 +201,7 @@ public sealed class StreamAutoScrollTracker
                 return new AutoScrollDecision(AutoScrollAction.None);
             }
 
-            var isWakingFromIdle = state.LastEvaluateMs <= 0 || (nowMs - state.LastEvaluateMs) > IdleFrameResetGapMs;
+            var isWakingFromIdle = state.LastEvaluateMs <= 0 || (nowMs - state.LastEvaluateMs) > _pacing.IdleFrameResetGapMs;
             var frameDt = ComputeFrameDeltaSeconds(state, nowMs);
 
             if (!state.HasAutoScrolled)
@@ -186,7 +212,7 @@ public sealed class StreamAutoScrollTracker
                 state.LastCommandedU = currentU;
                 state.LastProgressMs = nowMs;
                 state.LastEvaluateMs = nowMs;
-                return AdvanceSmoothStepLocked(state, currentU, maxU, frameDt);
+                return AdvanceSmoothStepLocked(state, currentU, maxU, clampedPercent, frameDt);
             }
 
             // Case A: Viewport physically moved upward relative to last observed offset.
@@ -223,7 +249,7 @@ public sealed class StreamAutoScrollTracker
             {
                 state.LastProgressMs = nowMs;
             }
-            else if (nowMs - state.LastProgressMs >= StaleCompositorTimeoutMs)
+            else if (nowMs - state.LastProgressMs >= _pacing.StaleCompositorTimeoutMs)
             {
                 // No forward progress for an extended window -> pause safely instead of fighting user or host.
                 state.UserPaused = true;
@@ -248,30 +274,31 @@ public sealed class StreamAutoScrollTracker
             }
 
             state.AnimatedU = baseU;
-            return AdvanceSmoothStepLocked(state, baseU, maxU, frameDt);
+            return AdvanceSmoothStepLocked(state, baseU, maxU, clampedPercent, frameDt);
         }
     }
 
-    private static double ComputeFrameDeltaSeconds(SessionScrollState state, long nowMs)
+    private double ComputeFrameDeltaSeconds(SessionScrollState state, long nowMs)
     {
         if (state.LastEvaluateMs <= 0)
         {
-            return DefaultFrameSeconds;
+            return _pacing.DefaultFrameSeconds;
         }
 
         var elapsedMs = nowMs - state.LastEvaluateMs;
-        if (elapsedMs <= 0 || elapsedMs > IdleFrameResetGapMs)
+        if (elapsedMs <= 0 || elapsedMs > _pacing.IdleFrameResetGapMs)
         {
-            return DefaultFrameSeconds;
+            return _pacing.DefaultFrameSeconds;
         }
 
-        return Math.Clamp(elapsedMs / 1000.0, MinFrameSeconds, MaxFrameSeconds);
+        return Math.Clamp(elapsedMs / 1000.0, _pacing.MinFrameSeconds, _pacing.MaxFrameSeconds);
     }
 
-    private static AutoScrollDecision AdvanceSmoothStepLocked(
+    private AutoScrollDecision AdvanceSmoothStepLocked(
         SessionScrollState state,
         double baseU,
         double maxU,
+        double currentPercent,
         double dtSeconds)
     {
         var remainingU = maxU - baseU;
@@ -286,9 +313,9 @@ public sealed class StreamAutoScrollTracker
         }
 
         // Frame-rate-independent exponential ease-out with velocity floor & ceiling
-        var alpha = 1.0 - Math.Exp(-EaseOutRatePerSecond * dtSeconds);
-        var minStepU = MinScrollVelocityViewportUnitsPerSecond * dtSeconds;
-        var maxStepU = MaxScrollVelocityViewportUnitsPerSecond * dtSeconds;
+        var alpha = 1.0 - Math.Exp(-_pacing.EaseOutRatePerSecond * dtSeconds);
+        var minStepU = _pacing.MinScrollVelocityViewportUnitsPerSecond * dtSeconds;
+        var maxStepU = _pacing.MaxScrollVelocityViewportUnitsPerSecond * dtSeconds;
         var stepU = Math.Clamp(remainingU * alpha, minStepU, maxStepU);
 
         var nextU = baseU + stepU;
@@ -302,9 +329,21 @@ public sealed class StreamAutoScrollTracker
                 ShouldContinueAnimating: false);
         }
 
+        var targetPercent = Math.Clamp((nextU / maxU) * 100.0, 0.0, 100.0);
+        if (_pacing.MinCommandDeltaPercent > 0.0 &&
+            Math.Abs(targetPercent - currentPercent) < _pacing.MinCommandDeltaPercent &&
+            maxU - nextU <= 0.15)
+        {
+            state.AnimatedU = maxU;
+            state.LastCommandedU = maxU;
+            return new AutoScrollDecision(
+                AutoScrollAction.ScrollToTarget,
+                TargetScrollPercent: 100.0,
+                ShouldContinueAnimating: false);
+        }
+
         state.AnimatedU = nextU;
         state.LastCommandedU = nextU;
-        var targetPercent = Math.Clamp((nextU / maxU) * 100.0, 0.0, 100.0);
         return new AutoScrollDecision(
             AutoScrollAction.ScrollToTarget,
             TargetScrollPercent: targetPercent,

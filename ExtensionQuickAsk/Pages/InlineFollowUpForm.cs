@@ -20,17 +20,20 @@ internal sealed partial class InlineFollowUpForm : FormContent
 {
     private readonly AppServices _services;
     private readonly Func<string?> _sessionIdAccessor;
-    private readonly Action _onSubmitted;
+    private readonly Action<string, bool> _onSubmitPrompt;
     private readonly Lock _stateLock = new();
 
     private string _draftPrompt = string.Empty;
     private string _lastStateSignature = string.Empty;
 
-    public InlineFollowUpForm(AppServices services, Func<string?> sessionIdAccessor, Action onSubmitted)
+    public InlineFollowUpForm(
+        AppServices services,
+        Func<string?> sessionIdAccessor,
+        Action<string, bool> onSubmitPrompt)
     {
         _services = services;
         _sessionIdAccessor = sessionIdAccessor;
-        _onSubmitted = onSubmitted;
+        _onSubmitPrompt = onSubmitPrompt;
 
         SyncSessionState(forceRebuild: true);
     }
@@ -76,7 +79,7 @@ internal sealed partial class InlineFollowUpForm : FormContent
         }
     }
 
-    public bool TrySubmitFromEnterKey(string prompt)
+    public bool TrySubmitFromEnterKey(string prompt, bool inputClearedViaUia)
     {
         var sessionId = _sessionIdAccessor();
         var trimmed = prompt?.Trim() ?? string.Empty;
@@ -90,9 +93,9 @@ internal sealed partial class InlineFollowUpForm : FormContent
             _draftPrompt = string.Empty;
         }
 
-        _services.TaskManager.MarkSessionViewing(sessionId);
-        _services.TaskManager.StartPrompt(sessionId, trimmed);
-        _onSubmitted();
+        // Already running on background MTA worker thread (never inside a WinUI routed event).
+        // Only swap/reset the Adaptive Card instance if UIA ValuePattern failed to clear the TextBox.
+        _onSubmitPrompt(trimmed, !inputClearedViaUia);
         return true;
     }
 
@@ -127,9 +130,14 @@ internal sealed partial class InlineFollowUpForm : FormContent
             _draftPrompt = string.Empty;
         }
 
-        _services.TaskManager.MarkSessionViewing(sessionId);
-        _services.TaskManager.StartPrompt(sessionId, trimmedPrompt);
-        _onSubmitted();
+        // Pause Enter-to-Send UIA polling immediately and defer the page's single RaiseItemsChanged
+        // until after SubmitForm returns CommandResult.KeepOpen(), avoiding WinUI pointer/layout reentrancy.
+        _services.EnterToSendService.NotifyPromptSubmitted(sessionId);
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(30).ConfigureAwait(false);
+            _onSubmitPrompt(trimmedPrompt, true);
+        });
         return CommandResult.KeepOpen();
     }
 

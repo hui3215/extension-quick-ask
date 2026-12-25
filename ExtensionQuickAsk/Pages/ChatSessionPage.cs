@@ -56,9 +56,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private List<IContent> _cachedPrefixItems = [];
     private string _activeTurnHeaderKey = string.Empty;
     private IContent? _activeTurnHeaderCard;
-    private long _lastStreamingFreezeTickMs;
-    private string _lastFrozenActivePrefix = string.Empty;
-    private List<IContent> _cachedActiveFrozenItems = [];
     private bool _isStreamingLayoutActive;
     private string _lastStaticMarkdown = string.Empty;
     private IReadOnlyList<ExtractedMarkdownImage> _lastRenderedImages = [];
@@ -85,7 +82,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         Id = $"quickask.session.{sessionId}";
         Name = UiStrings.ChatOpenSessionName;
 
-        _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
+        _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
         _contentItems = [_markdownContent, _followUpForm];
         EnsureSubscribedLocked();
         RefreshView(rebuildCommands: true, suppressItemsChanged: true);
@@ -105,7 +102,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             : IconCatalog.QuickAsk;
 
         // Zero event subscriptions in constructor: discarded keystroke previews are immediately GC-eligible.
-        _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
+        _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
         _contentItems = [_markdownContent, _followUpForm];
     }
 
@@ -125,14 +122,12 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             }
 
             Name = _sessionId is not null ? UiStrings.ChatOpenSessionName : UiStrings.ChatAskNowName;
-            _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
+            _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
             _cachedPrefixKey = string.Empty;
             _cachedPrefixMarkdown = string.Empty;
             _cachedPrefixItems = [];
             _activeTurnHeaderKey = string.Empty;
             _activeTurnHeaderCard = null;
-            _lastFrozenActivePrefix = string.Empty;
-            _cachedActiveFrozenItems = [];
             _cardPool.Clear();
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
@@ -162,8 +157,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _cachedPrefixItems = [];
             _activeTurnHeaderKey = string.Empty;
             _activeTurnHeaderCard = null;
-            _lastFrozenActivePrefix = string.Empty;
-            _cachedActiveFrozenItems = [];
             _cardPool.Clear();
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
@@ -309,7 +302,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         scrollNotice = new StreamScrollNotice(
                             isNewTurnOrStream ? StreamScrollEventKind.StartedOrOpened : StreamScrollEventKind.ContentUpdated,
                             session.Id,
-                            session.Title);
+                            session.Title,
+                            LayoutRebuilt: structureChanged);
                     }
                     else if (wasStreaming)
                     {
@@ -677,43 +671,12 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     live.ElapsedMs / 1000.0);
             }
 
-            // Spec §3.3 & §11.1 #3: during streaming, freeze closed top-level blocks into pooled cards (throttled >= 300ms)
-            var activeFrozenChanged = false;
-            if (renderFlags.EnableAdaptiveProseRendering)
-            {
-                var split = StreamingBlockSplitter.SplitClosedPrefixAndActiveTail(activeSegment);
-                var nowTick = Environment.TickCount64;
-                if (!string.IsNullOrEmpty(split.FrozenPrefixMarkdown) &&
-                    !string.Equals(_lastFrozenActivePrefix, split.FrozenPrefixMarkdown, StringComparison.Ordinal) &&
-                    nowTick - _lastStreamingFreezeTickMs >= 300)
-                {
-                    _lastStreamingFreezeTickMs = nowTick;
-                    _lastFrozenActivePrefix = split.FrozenPrefixMarkdown;
-                    _cachedActiveFrozenItems = RichContentBuilder.BuildMarkdownWithHighlightedCode(
-                        _services,
-                        split.FrozenPrefixMarkdown,
-                        flagsOverride: renderFlags,
-                        cardPool: _cardPool);
-                    activeFrozenChanged = true;
-                }
+            // Keep streaming layout strictly structural-mutation-free: mutate ONLY _markdownContent.Body
+            // in-place during streaming to avoid mid-stream RaiseItemsChanged / WinUI ScrollView LayoutCycleException.
+            // Full Adaptive Prose, VitePress code cards, reasoning panel, and citations render cleanly on completion.
+            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(activeSegment, renderFlags);
 
-                _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(
-                    string.IsNullOrEmpty(_lastFrozenActivePrefix) ? activeSegment : split.ActiveTailMarkdown,
-                    renderFlags);
-            }
-            else
-            {
-                if (_cachedActiveFrozenItems.Count > 0)
-                {
-                    _lastFrozenActivePrefix = string.Empty;
-                    _cachedActiveFrozenItems = [];
-                    activeFrozenChanged = true;
-                }
-
-                _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(activeSegment, renderFlags);
-            }
-
-            if (!_isStreamingLayoutActive || prefixRebuilt || activeHeaderChanged || activeFrozenChanged)
+            if (!_isStreamingLayoutActive || prefixRebuilt || activeHeaderChanged)
             {
                 var combinedForImages = string.IsNullOrEmpty(_cachedPrefixMarkdown)
                     ? activeSegment
@@ -722,14 +685,13 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     combinedForImages,
                     localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
 
-                var nextItems = new List<IContent>(_cachedPrefixItems.Count + _cachedActiveFrozenItems.Count + 3);
+                var nextItems = new List<IContent>(_cachedPrefixItems.Count + 3);
                 nextItems.AddRange(_cachedPrefixItems);
                 if (_activeTurnHeaderCard is not null)
                 {
                     nextItems.Add(_activeTurnHeaderCard);
                 }
 
-                nextItems.AddRange(_cachedActiveFrozenItems);
                 nextItems.Add(_markdownContent);
                 nextItems.Add(_followUpForm);
                 _contentItems = [.. nextItems];
@@ -745,8 +707,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _prefixHasPendingRemoteImages = false;
         _activeTurnHeaderKey = string.Empty;
         _activeTurnHeaderCard = null;
-        _lastFrozenActivePrefix = string.Empty;
-        _cachedActiveFrozenItems = [];
         var fullMarkdown = MarkdownConversationFormatter.FormatConversation(
             session,
             recentMessages,
@@ -902,31 +862,36 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         RefreshView(rebuildCommands: false);
     }
 
-    private void OnFollowUpSubmitted()
+    private void SubmitFollowUpPrompt(string prompt, bool clearViaCardReset)
     {
         string? sessionId;
+        InlineFollowUpForm activeForm;
         lock (_refreshLock)
         {
-            _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, OnFollowUpSubmitted);
+            if (_disposed || string.IsNullOrWhiteSpace(_sessionId))
+            {
+                return;
+            }
+
+            sessionId = _sessionId;
+            if (clearViaCardReset)
+            {
+                _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
+            }
+
+            // Prepare streaming transition BEFORE StartPrompt so StartPrompt's Pending notification
+            // triggers exactly ONE RaiseItemsChanged and ONE AutoScroll notice (never back-to-back rebuilds).
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
-            sessionId = _sessionId;
+            activeForm = _followUpForm;
         }
 
-        RefreshView(rebuildCommands: true, suppressItemsChanged: true);
-        int count;
-        string? pageTitle;
-        lock (_refreshLock)
-        {
-            count = _contentItems.Length;
-            pageTitle = Title;
-        }
-
-        _followUpForm.ActivateEnterToSend();
-        RaiseItemsChanged(count);
-        _services.AutoScrollService.NotifyStreamStartedOrOpened(sessionId, pageTitle);
+        _services.EnterToSendService.NotifyPromptSubmitted(sessionId);
+        activeForm.ActivateEnterToSend();
+        _services.TaskManager.MarkSessionViewing(sessionId);
+        _services.TaskManager.StartPrompt(sessionId, prompt);
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)

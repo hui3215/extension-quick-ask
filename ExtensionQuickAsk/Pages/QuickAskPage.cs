@@ -59,7 +59,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         AccentColor = IconCatalog.GetProviderAccentColor(global.DefaultProviderId);
 
         _askForm = CreateAskForm();
-        _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+        _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
         _contentItems = [_markdownContent, _followUpForm];
         _services.TaskManager.SessionUpdated += OnSessionUpdated;
         _services.MermaidRenderer.DiagramRendered += OnDiagramRendered;
@@ -88,7 +88,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             }
             else
             {
-                _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+                _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
                 _isStreamingLayoutActive = false;
                 _lastStaticMarkdown = string.Empty;
                 _lastCmdStatus = (SessionRunStatus)(-1);
@@ -324,7 +324,7 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
             _lastCmdImagesSignature = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
-            _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
+            _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
             _contentItems = [_markdownContent, _followUpForm];
             _services.TaskManager.MarkSessionViewing(session.Id);
             outcome = RefreshActiveSessionLocked(rebuildCommands: true);
@@ -452,37 +452,38 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         ApplyRefreshOutcome(outcome);
     }
 
-    private void OnFollowUpSubmitted()
+    private void SubmitFollowUpPrompt(string prompt, bool clearViaCardReset)
     {
         string? sessionId;
-        string? pageTitle;
-        RefreshOutcome outcome;
+        InlineFollowUpForm activeForm;
         lock (_lock)
         {
+            if (_disposed || string.IsNullOrWhiteSpace(_activeSessionId))
+            {
+                return;
+            }
+
+            sessionId = _activeSessionId;
+            if (clearViaCardReset)
+            {
+                _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
+            }
+
+            // Prepare streaming transition BEFORE StartPrompt so StartPrompt's Pending notification
+            // performs exactly ONE RaiseItemsChanged and ONE AutoScroll notice.
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
             _lastRenderedImages = [];
             _lastCmdImagesSignature = string.Empty;
             _lastScrollTrackedStatus = (SessionRunStatus)(-1);
             _lastScrollTrackedMessageId = -1;
-            _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, OnFollowUpSubmitted);
-            _contentItems = [_markdownContent, _followUpForm];
-            outcome = RefreshActiveSessionLocked(rebuildCommands: true);
-            _followUpForm.ActivateEnterToSend();
-            sessionId = _activeSessionId;
-            pageTitle = Title;
+            activeForm = _followUpForm;
         }
 
-        ApplyRefreshOutcome(outcome, suppressItemsChanged: true, dispatchScroll: false);
-        try
-        {
-            RaiseItemsChanged();
-        }
-        catch (COMException)
-        {
-        }
-
-        _services.AutoScrollService.NotifyStreamStartedOrOpened(sessionId, pageTitle);
+        _services.EnterToSendService.NotifyPromptSubmitted(sessionId);
+        activeForm.ActivateEnterToSend();
+        _services.TaskManager.MarkSessionViewing(sessionId);
+        _services.TaskManager.StartPrompt(sessionId, prompt);
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)
@@ -707,7 +708,8 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
                 scrollNotice = new StreamScrollNotice(
                     isNewTurnOrStream ? StreamScrollEventKind.StartedOrOpened : StreamScrollEventKind.ContentUpdated,
                     session.Id,
-                    session.Title);
+                    session.Title,
+                    LayoutRebuilt: structureChanged);
             }
             else if (wasStreaming)
             {
@@ -752,23 +754,6 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
         var renderFlags = global.GetRenderFeatureFlags();
         if (isStreaming && live is not null && recentMessages.Count > 0 && recentMessages[^1].Id == live.ActiveMessageId)
         {
-            var stableCount = recentMessages.Count - 1;
-            var stableSlice = stableCount > 0 ? recentMessages.Take(stableCount).ToList() : [];
-            var prefixItems = stableSlice.Count > 0
-                ? RichContentBuilder.BuildStructuredMessages(
-                    _services,
-                    session,
-                    stableSlice,
-                    global,
-                    formatOptions,
-                    code => _services.MermaidRenderer.GetOrQueueRender(code, global),
-                    _services.DataUriImageCache.MaterializeDataUri,
-                    _services.RemoteImageCache.ResolveOrQueue,
-                    _cardPool,
-                    _reasoningExpandedByMessageId,
-                    (msgId, expanded) => _reasoningExpandedByMessageId[msgId] = expanded)
-                : [];
-
             var activeMsg = recentMessages[^1];
             var activeHeaderInfo = RichContentBuilder.BuildAssistantHeaderInfo(_services, session, activeMsg, isStreaming: true);
             var activeHeaderKey = $"{activeMsg.Id}|{activeHeaderInfo.ModelLabel}|{activeHeaderInfo.BrandIconUri}";
@@ -791,6 +776,23 @@ internal sealed partial class QuickAskPage : ContentPage, IDisposable
 
             if (!_isStreamingLayoutActive || headerChanged)
             {
+                var stableCount = recentMessages.Count - 1;
+                var stableSlice = stableCount > 0 ? recentMessages.Take(stableCount).ToList() : [];
+                var prefixItems = stableSlice.Count > 0
+                    ? RichContentBuilder.BuildStructuredMessages(
+                        _services,
+                        session,
+                        stableSlice,
+                        global,
+                        formatOptions,
+                        code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                        _services.DataUriImageCache.MaterializeDataUri,
+                        _services.RemoteImageCache.ResolveOrQueue,
+                        _cardPool,
+                        _reasoningExpandedByMessageId,
+                        (msgId, expanded) => _reasoningExpandedByMessageId[msgId] = expanded)
+                    : [];
+
                 _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
                     fullMarkdown,
                     localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);

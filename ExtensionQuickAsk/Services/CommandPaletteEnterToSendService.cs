@@ -22,9 +22,10 @@ namespace ExtensionQuickAsk.Services;
 /// </summary>
 internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposable
 {
-    private const int FocusedPollIntervalMs = 20;
-    private const int CmdPalIdlePollIntervalMs = 80;
-    private const int BackgroundPollIntervalMs = 220;
+    private const int FocusedPollIntervalMs = 35;
+    private const int CmdPalIdlePollIntervalMs = 140;
+    private const int BackgroundPollIntervalMs = 240;
+    private const int DefaultPostSubmitQuietMs = 650;
     private const long AccessDeniedBackoffMs = 10_000;
     private const int HrAccessDenied = unchecked((int)0x80070005);
 
@@ -38,7 +39,8 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
 
     private Thread? _workerThread;
     private string? _activeSessionId;
-    private Func<string, bool>? _activeSubmitHandler;
+    private Func<string, bool, bool>? _activeSubmitHandler;
+    private long _postSubmitQuietUntilTickMs;
     private bool _disposed;
 
     // Worker-thread-only state
@@ -57,7 +59,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         _currentlyViewingSessionAccessor = currentlyViewingSessionAccessor;
     }
 
-    public void RegisterActiveComposer(string sessionId, Func<string, bool> onEnterSubmit)
+    public void RegisterActiveComposer(string sessionId, Func<string, bool, bool> onEnterSubmit)
     {
         if (string.IsNullOrWhiteSpace(sessionId) || onEnterSubmit is null)
         {
@@ -82,6 +84,31 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         }
         catch
         {
+        }
+    }
+
+    /// <summary>
+    /// Temporarily pauses UIA polling after a prompt submission so Command Palette can finish
+    /// its ContentPage visual tree rebuild and initial streaming layout pass with zero concurrent
+    /// cross-process UIA queries.
+    /// </summary>
+    public void NotifyPromptSubmitted(string? sessionId = null, int quietMs = DefaultPostSubmitQuietMs)
+    {
+        var until = Environment.TickCount64 + Math.Max(100, quietMs);
+        lock (_registrationLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (sessionId is null || string.Equals(_activeSessionId, sessionId, StringComparison.Ordinal))
+            {
+                if (until > _postSubmitQuietUntilTickMs)
+                {
+                    _postSubmitQuietUntilTickMs = until;
+                }
+            }
         }
     }
 
@@ -184,7 +211,8 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
             while (true)
             {
                 string? activeSession;
-                Func<string, bool>? submitHandler;
+                Func<string, bool, bool>? submitHandler;
+                long quietUntil;
                 lock (_registrationLock)
                 {
                     if (_disposed)
@@ -194,6 +222,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
 
                     activeSession = _activeSessionId;
                     submitHandler = _activeSubmitHandler;
+                    quietUntil = _postSubmitQuietUntilTickMs;
                 }
 
                 var viewingSession = _currentlyViewingSessionAccessor();
@@ -206,6 +235,15 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                     continue;
                 }
 
+                var nowMs = Environment.TickCount64;
+                if (nowMs < quietUntil)
+                {
+                    ResetFocusTracking();
+                    var remainingQuiet = (int)Math.Min(quietUntil - nowMs, BackgroundPollIntervalMs);
+                    _wakeSignal.WaitOne(Math.Max(25, remainingQuiet));
+                    continue;
+                }
+
                 var fgHwnd = PInvoke.GetForegroundWindow();
                 if (fgHwnd.IsNull || !IsCommandPaletteWindow(fgHwnd, out var cmdPalPid))
                 {
@@ -214,7 +252,6 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                     continue;
                 }
 
-                var nowMs = Environment.TickCount64;
                 if (fgHwnd == _deniedHwnd && nowMs < _deniedUntilTickMs)
                 {
                     ResetFocusTracking();
@@ -222,7 +259,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                     continue;
                 }
 
-                var isComposerFocused = PollFocusedElement(fgHwnd, cmdPalPid, submitHandler, nowMs);
+                var isComposerFocused = PollFocusedElement(fgHwnd, cmdPalPid, activeSession, submitHandler, nowMs);
                 _wakeSignal.WaitOne(isComposerFocused ? FocusedPollIntervalMs : CmdPalIdlePollIntervalMs);
             }
         }
@@ -255,7 +292,8 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
     private bool PollFocusedElement(
         HWND fgHwnd,
         uint cmdPalPid,
-        Func<string, bool> submitHandler,
+        string activeSessionId,
+        Func<string, bool, bool> submitHandler,
         long nowMs)
     {
         if (_uia is null)
@@ -323,12 +361,16 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
 
             if (decision.Action == InlineEnterActionKind.ClearEmptyNewline)
             {
-                TryClearElementValue(_cachedFocusedElem);
+                _ = TryClearElementValue(_cachedFocusedElem);
             }
             else if (decision.Action == InlineEnterActionKind.Submit && !string.IsNullOrWhiteSpace(decision.PromptToSend))
             {
-                TryClearElementValue(_cachedFocusedElem);
-                _ = submitHandler(decision.PromptToSend);
+                var clearedViaUia = TryClearElementValue(_cachedFocusedElem);
+                // Release UIA element and enter post-submit quiet window BEFORE starting the turn
+                // so no concurrent UIA polling collides with CmdPal's ContentPage layout pass.
+                ResetFocusTracking();
+                NotifyPromptSubmitted(activeSessionId);
+                _ = submitHandler(decision.PromptToSend, clearedViaUia);
             }
 
             return true;
@@ -414,7 +456,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
 
         try
         {
-            for (var hop = 0; hop < 8; hop++)
+            for (var hop = 0; hop < 5; hop++)
             {
                 IUIAutomationElement* parent = _controlWalker->GetParentElement(current);
                 current->Release();
@@ -581,7 +623,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         return null;
     }
 
-    private static void TryClearElementValue(IUIAutomationElement* element)
+    private static bool TryClearElementValue(IUIAutomationElement* element)
     {
         IUIAutomationValuePattern* valuePattern = null;
         try
@@ -591,19 +633,20 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                 IUIAutomationValuePattern.IID_Guid);
             if (rawVal is null)
             {
-                return;
+                return false;
             }
 
             valuePattern = (IUIAutomationValuePattern*)rawVal;
             if ((bool)valuePattern->CurrentIsReadOnly)
             {
-                return;
+                return false;
             }
 
             var emptyBstr = Marshal.StringToBSTR(string.Empty);
             try
             {
                 valuePattern->SetValue(new BSTR(emptyBstr));
+                return true;
             }
             finally
             {
@@ -612,6 +655,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         }
         catch
         {
+            return false;
         }
         finally
         {

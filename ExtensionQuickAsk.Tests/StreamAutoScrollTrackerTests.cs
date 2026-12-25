@@ -281,4 +281,44 @@ public sealed class StreamAutoScrollTrackerTests
         tracker.ClearSession("a");
         Assert.False(tracker.IsUserPaused("a"));
     }
+
+    [Fact]
+    public void WinUiLayoutSafePacing_GlidesInFewLayoutSafeSteps_AndStillDetectsUserScrollUp()
+    {
+        var tracker = new StreamAutoScrollTracker(AutoScrollPacingOptions.WinUiLayoutSafe);
+        const double extent = 1500.0; // scrollable = 1000px (2 viewports)
+        var offset = 0.0;
+        long t = 1000;
+
+        var steps = new List<double>();
+        var settled = false;
+
+        for (var frame = 0; frame < 30; frame++)
+        {
+            var decision = tracker.Evaluate("s-safe", MakeMetrics(extent, offset), isPointerDown: false, nowMs: t);
+            Assert.Equal(AutoScrollAction.ScrollToTarget, decision.Action);
+
+            var nextOffset = OffsetFromPercent(extent, decision.TargetScrollPercent);
+            Assert.True(nextOffset > offset);
+            steps.Add(nextOffset - offset);
+            offset = nextOffset;
+            t += 85;
+
+            if (!decision.ShouldContinueAnimating)
+            {
+                Assert.Equal(100.0, decision.TargetScrollPercent);
+                settled = true;
+                break;
+            }
+        }
+
+        Assert.True(settled, "WinUiLayoutSafe pacing should settle cleanly at 100%.");
+        // Smooth multi-step glide without hammering ScrollPresenter at 60fps
+        Assert.InRange(steps.Count, 3, 12);
+
+        // User scrolls up by one wheel notch -> immediately pauses
+        var paused = tracker.Evaluate("s-safe", MakeMetrics(extent + 200, offset - 100), isPointerDown: false, nowMs: t + 85);
+        Assert.Equal(AutoScrollAction.PauseByUser, paused.Action);
+        Assert.True(tracker.IsUserPaused("s-safe"));
+    }
 }

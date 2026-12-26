@@ -342,6 +342,14 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
             RequestedShortcut = KeyboardShortcuts.DeleteSession,
         });
 
+        list.Add(new CommandContextItem(SessionCommandBuilder.CreateDeleteAllSessionsCommand(_services, () => RaiseItemsChanged()))
+        {
+            Title = UiStrings.CmdDeleteAllSessionsTitle,
+            Subtitle = UiStrings.CmdDeleteAllSessionsSub,
+            Icon = IconCatalog.Delete,
+            IsCritical = true,
+        });
+
         return [.. list];
     }
 

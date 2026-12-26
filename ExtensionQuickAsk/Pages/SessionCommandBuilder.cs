@@ -640,6 +640,63 @@ internal static partial class SessionCommandBuilder
         };
     }
 
+    public static ICommand CreateDeleteAllSessionsCommand(AppServices services, Action? afterDelete = null) =>
+        new DeleteAllSessionsCommand(services, afterDelete);
+
+    private sealed partial class DeleteAllSessionsCommand : InvokableCommand
+    {
+        private readonly AppServices _services;
+        private readonly Action? _afterDelete;
+
+        public DeleteAllSessionsCommand(AppServices services, Action? afterDelete)
+        {
+            _services = services;
+            _afterDelete = afterDelete;
+            Name = UiStrings.CmdDeleteAllSessionsName;
+            Icon = IconCatalog.Delete;
+        }
+
+        public override ICommandResult Invoke()
+        {
+            var totalSessions = _services.Repository.GetSessionCount();
+            var runningTasks = _services.TaskManager.RunningTaskCount;
+
+            if (totalSessions == 0 && runningTasks == 0)
+            {
+                return CommandResult.ShowToast(new ToastArgs
+                {
+                    Message = UiStrings.ClearAllNothingToast,
+                    Result = CommandResult.KeepOpen(),
+                });
+            }
+
+            var runningWarning = runningTasks > 0
+                ? UiStrings.ClearAllRunningWarning(runningTasks)
+                : string.Empty;
+
+            return CommandResult.Confirm(new ConfirmationArgs
+            {
+                Title = UiStrings.CmdDeleteAllConfirmTitle(totalSessions),
+                Description = UiStrings.ClearAllConfirmDesc(runningWarning),
+                IsPrimaryCommandCritical = true,
+                PrimaryCommand = new AnonymousCommand(() =>
+                {
+                    _services.TaskManager.DeleteAllSessions();
+                    _services.PageRegistry.ClearAll();
+                    _afterDelete?.Invoke();
+                })
+                {
+                    Name = UiStrings.CmdDeleteAllConfirmPrimary(totalSessions),
+                    Result = CommandResult.ShowToast(new ToastArgs
+                    {
+                        Message = UiStrings.CmdDeleteAllSuccessToast(totalSessions),
+                        Result = CommandResult.KeepOpen(),
+                    }),
+                },
+            });
+        }
+    }
+
     private sealed partial class CopyLatestReplyCommand : InvokableCommand
     {
         private readonly AppServices _services;

@@ -365,6 +365,20 @@ internal static partial class UiStrings
     public static string CmdDeleteSuccessToast(string title) => AppLocalization.IsZh
         ? $"已删除会话「{title}」"
         : $"Deleted session \"{title}\"";
+    public static string CmdDeleteAllSessionsTitle => AppLocalization.T("彻底删除所有会话", "Delete All Sessions Permanently");
+    public static string CmdDeleteAllSessionsSub => AppLocalization.T(
+        "安全中止后台任务并永久移除全部会话及历史记录",
+        "Stop active tasks and permanently remove all sessions and history");
+    public static string CmdDeleteAllSessionsName => AppLocalization.T("彻底删除所有会话", "Delete All Sessions");
+    public static string CmdDeleteAllConfirmTitle(int total) => AppLocalization.IsZh
+        ? $"确认彻底删除全部 {total} 个 AI 会话？"
+        : $"Permanently delete all {total} AI {(total == 1 ? "session" : "sessions")}?";
+    public static string CmdDeleteAllConfirmPrimary(int total) => AppLocalization.IsZh
+        ? $"确认彻底删除 ({total})"
+        : $"Confirm Delete All ({total})";
+    public static string CmdDeleteAllSuccessToast(int total) => AppLocalization.IsZh
+        ? $"已彻底删除全部 {total} 个 AI 会话"
+        : $"Permanently deleted all {total} AI {(total == 1 ? "session" : "sessions")}";
     public static string CmdNoReplyToCopy => AppLocalization.T("当前会话暂无可复制的 AI 回复", "No AI reply available to copy");
     public static string CmdNoCodeBlockFound => AppLocalization.T("最新一条回复中未检测到代码块", "No code block found in the latest reply");
     public static string CmdCopiedLastCodeToast(int chars) => AppLocalization.IsZh

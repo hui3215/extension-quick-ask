@@ -20,11 +20,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private readonly AppServices _services;
     private readonly bool _subscribeLiveEvents;
     private readonly MarkdownContent _markdownContent = new(string.Empty);
-    private readonly PlainTextContent _streamingContent = new()
-    {
-        FontFamily = FontFamily.UserInterface,
-        WrapWords = true,
-    };
+    private readonly StreamingMarkdownCadence _streamingCadence = new();
     private readonly Lock _lock = new();
     private readonly AdaptiveCardObjectPool _cardPool = new();
     private readonly Dictionary<long, bool> _reasoningExpandedByMessageId = [];
@@ -36,7 +32,12 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private IContent? _activeTurnHeaderCard;
     private bool? _collapseReasoningOverride;
     private bool _isStreamingLayoutActive;
-    private string _lastStreamingText = string.Empty;
+    private string _lastStreamingMarkdown = string.Empty;
+    private bool _activeHasPendingMermaid;
+    private bool _activeHasPendingRemoteImages;
+    private bool _forceNextStreamingRender;
+    private int _streamingFlushGeneration;
+    private bool _streamingFlushScheduled;
     private string _lastStaticMarkdown = string.Empty;
     private IReadOnlyList<ExtractedMarkdownImage> _lastRenderedImages = [];
     private SessionRunStatus _lastCmdStatus = (SessionRunStatus)(-1);
@@ -98,6 +99,9 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             {
                 _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
                 _isStreamingLayoutActive = false;
+                _lastStreamingMarkdown = string.Empty;
+                _streamingCadence.Reset();
+                CancelDeferredStreamingFlushLocked();
                 _lastStaticMarkdown = string.Empty;
                 _lastCmdStatus = (SessionRunStatus)(-1);
                 outcome = RefreshActiveSessionLocked(rebuildCommands: true);
@@ -169,6 +173,12 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             UnsubscribeLocked();
             _collapseReasoningOverride = null;
             _isStreamingLayoutActive = false;
+            _lastStreamingMarkdown = string.Empty;
+            _activeHasPendingMermaid = false;
+            _activeHasPendingRemoteImages = false;
+            _forceNextStreamingRender = false;
+            _streamingCadence.Reset();
+            CancelDeferredStreamingFlushLocked();
             _lastStaticMarkdown = string.Empty;
             _lastRenderedImages = [];
             _lastCmdStatus = (SessionRunStatus)(-1);
@@ -197,6 +207,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
             _disposed = true;
             activeSession = _activeSessionId;
+            CancelDeferredStreamingFlushLocked();
             UnsubscribeLocked();
         }
 
@@ -314,6 +325,16 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         {
             if (!_disposed && _activeSessionId is not null)
             {
+                if (_isStreamingLayoutActive)
+                {
+                    if (!_activeHasPendingMermaid)
+                    {
+                        return;
+                    }
+
+                    _forceNextStreamingRender = true;
+                }
+
                 outcome = RefreshActiveSessionLocked(rebuildCommands: false);
             }
         }
@@ -328,11 +349,69 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         {
             if (!_disposed && _activeSessionId is not null)
             {
+                if (_isStreamingLayoutActive)
+                {
+                    if (!_activeHasPendingRemoteImages)
+                    {
+                        return;
+                    }
+
+                    _forceNextStreamingRender = true;
+                }
+
                 outcome = RefreshActiveSessionLocked(rebuildCommands: false);
             }
         }
 
         ApplyRefreshOutcome(outcome);
+    }
+
+    private void ScheduleDeferredStreamingFlushLocked(int delayMs)
+    {
+        if (_streamingFlushScheduled || _disposed || _activeSessionId is null)
+        {
+            return;
+        }
+
+        _streamingFlushScheduled = true;
+        var generation = _streamingFlushGeneration;
+        var clampedDelay = Math.Clamp(delayMs, 16, StreamingMarkdownCadence.LongIntervalMs);
+
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            try
+            {
+                await System.Threading.Tasks.Task.Delay(clampedDelay).ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+
+            RefreshOutcome outcome = default;
+            var shouldApply = false;
+            lock (_lock)
+            {
+                if (!_disposed && _activeSessionId is not null && _isStreamingLayoutActive && generation == _streamingFlushGeneration)
+                {
+                    _streamingFlushScheduled = false;
+                    _forceNextStreamingRender = true;
+                    outcome = RefreshActiveSessionLocked(rebuildCommands: false);
+                    shouldApply = true;
+                }
+            }
+
+            if (shouldApply)
+            {
+                ApplyRefreshOutcome(outcome);
+            }
+        });
+    }
+
+    private void CancelDeferredStreamingFlushLocked()
+    {
+        _streamingFlushGeneration++;
+        _streamingFlushScheduled = false;
     }
 
     private void OnSessionCreated(string sessionId)
@@ -343,6 +422,9 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             _activeSessionId = sessionId;
             EnsureSubscribedLocked();
             _isStreamingLayoutActive = false;
+            _lastStreamingMarkdown = string.Empty;
+            _streamingCadence.Reset();
+            CancelDeferredStreamingFlushLocked();
             _lastStaticMarkdown = string.Empty;
             _lastRenderedImages = [];
             _lastCmdImagesSignature = string.Empty;
@@ -383,6 +465,9 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             // Prepare streaming transition BEFORE StartPrompt so StartPrompt's Pending notification
             // performs exactly ONE RaiseItemsChanged.
             _isStreamingLayoutActive = false;
+            _lastStreamingMarkdown = string.Empty;
+            _streamingCadence.Reset();
+            CancelDeferredStreamingFlushLocked();
             _lastStaticMarkdown = string.Empty;
             _lastRenderedImages = [];
             _lastCmdImagesSignature = string.Empty;
@@ -421,6 +506,11 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     {
         try
         {
+            if (outcome.NextMarkdownBody is not null)
+            {
+                _markdownContent.Body = outcome.NextMarkdownBody;
+            }
+
             if (outcome.UpdateDetails)
             {
                 Details = outcome.NextDetails;
@@ -507,25 +597,15 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             IncludeInlineStreamingStatus: false,
             ShowMermaidSourceWhenRendered: false);
 
-        var fullMarkdown = MarkdownConversationFormatter.FormatConversation(
-            session,
-            recentMessages,
-            live,
-            stats,
-            global.MaxRenderedTurns,
-            code => _services.MermaidRenderer.GetOrQueueRender(code, global),
-            formatOptions,
-            _services.DataUriImageCache.MaterializeDataUri,
-            _services.RemoteImageCache.ResolveOrQueue);
-
         var structureChanged = UpdateRenderedContentLocked(
             session,
             recentMessages,
             live,
+            stats,
             global,
             formatOptions,
-            fullMarkdown,
-            isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming);
+            isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming,
+            out var nextMarkdownBody);
 
         EnsureFollowUpFormLocked().SyncSessionState();
 
@@ -589,7 +669,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             updateDetailsAndCommands,
             nextDetails,
             updateDetailsAndCommands,
-            nextCommands);
+            nextCommands,
+            nextMarkdownBody);
     }
 
     private readonly record struct RefreshOutcome(
@@ -598,7 +679,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         bool UpdateDetails,
         Details? NextDetails,
         bool UpdateCommands,
-        IContextItem[]? NextCommands);
+        IContextItem[]? NextCommands,
+        string? NextMarkdownBody = null);
 
     private static bool AreOptionalColorsEqual(OptionalColor a, OptionalColor b) =>
         a.HasValue == b.HasValue &&
@@ -608,11 +690,13 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         ChatSession session,
         IReadOnlyList<ChatMessage> recentMessages,
         ChatRuntimeSnapshot? live,
+        ContextWindowStats stats,
         GlobalChatSettings global,
         ConversationFormatOptions formatOptions,
-        string fullMarkdown,
-        bool isStreaming)
+        bool isStreaming,
+        out string? nextMarkdownBody)
     {
+        nextMarkdownBody = null;
         var renderFlags = global.GetRenderFeatureFlags();
         if (isStreaming && live is not null && recentMessages.Count > 0 && recentMessages[^1].Id == live.ActiveMessageId)
         {
@@ -626,16 +710,65 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 _activeTurnHeaderCard = RichContentBuilder.BuildStandaloneAssistantHeader(activeHeaderInfo, _cardPool);
             }
 
-            var nextStreamingText = MarkdownConversationFormatter.FormatStreamingPlainText(
-                live.CurrentContent,
-                live.CurrentReasoning,
-                live.ElapsedMs,
-                formatOptions.CollapseCompletedReasoning,
-                live.ActiveToolStatus);
-            if (!string.Equals(_lastStreamingText, nextStreamingText, StringComparison.Ordinal))
+            var closedFenceCount = StreamingMarkdownCadence.CountClosedFences(live.CurrentContent);
+            var forceNow = !_isStreamingLayoutActive || _forceNextStreamingRender || headerChanged;
+            var nowTick = Environment.TickCount64;
+            var cadence = _streamingCadence.Evaluate(
+                live.CurrentContent?.Length ?? 0,
+                closedFenceCount,
+                live.ActiveToolStatus,
+                nowTick,
+                forceImmediate: forceNow);
+
+            if (cadence.ShouldRenderNow)
             {
-                _lastStreamingText = nextStreamingText;
-                _streamingContent.Text = nextStreamingText;
+                _forceNextStreamingRender = false;
+                CancelDeferredStreamingFlushLocked();
+
+                var activePendingMermaid = false;
+                var activePendingRemote = false;
+                var rawStreamingMd = MarkdownConversationFormatter.FormatStreamingMarkdown(
+                    live.CurrentContent,
+                    live.CurrentReasoning,
+                    live.ElapsedMs,
+                    formatOptions.CollapseCompletedReasoning,
+                    code =>
+                    {
+                        var entry = _services.MermaidRenderer.GetOrQueueRender(code, global);
+                        if (entry.State == MermaidRenderState.Rendering)
+                        {
+                            activePendingMermaid = true;
+                        }
+
+                        return entry;
+                    },
+                    _services.DataUriImageCache.MaterializeDataUri,
+                    req =>
+                    {
+                        var res = _services.RemoteImageCache.ResolveOrQueue(req);
+                        if (res.State == RemoteImageLoadState.Loading)
+                        {
+                            activePendingRemote = true;
+                        }
+
+                        return res;
+                    },
+                    live.ActiveToolStatus);
+
+                var preparedStreamingMd = RichContentBuilder.PrepareProseForMarkdownContent(rawStreamingMd, renderFlags);
+                _activeHasPendingMermaid = activePendingMermaid;
+                _activeHasPendingRemoteImages = activePendingRemote;
+                _streamingCadence.MarkRendered(closedFenceCount, live.ActiveToolStatus, nowTick);
+
+                if (!string.Equals(_lastStreamingMarkdown, preparedStreamingMd, StringComparison.Ordinal))
+                {
+                    _lastStreamingMarkdown = preparedStreamingMd;
+                    nextMarkdownBody = preparedStreamingMd;
+                }
+            }
+            else
+            {
+                ScheduleDeferredStreamingFlushLocked(cadence.RetryAfterMs);
             }
 
             if (!_isStreamingLayoutActive || headerChanged)
@@ -657,9 +790,24 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                         (msgId, expanded) => _reasoningExpandedByMessageId[msgId] = expanded)
                     : [];
 
-                _lastRenderedImages = MarkdownImageProcessor.ExtractAllImages(
-                    fullMarkdown,
-                    localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
+                var prefixMd = stableSlice.Count > 0
+                    ? MarkdownConversationFormatter.FormatMessagesSegment(
+                        session,
+                        stableSlice,
+                        liveSnapshot: null,
+                        code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                        formatOptions,
+                        _services.DataUriImageCache.MaterializeDataUri,
+                        _services.RemoteImageCache.ResolveOrQueue)
+                    : string.Empty;
+                var combinedForImages = string.IsNullOrEmpty(prefixMd)
+                    ? _lastStreamingMarkdown
+                    : $"{prefixMd}\n\n{_lastStreamingMarkdown}";
+                _lastRenderedImages = string.IsNullOrEmpty(combinedForImages)
+                    ? []
+                    : MarkdownImageProcessor.ExtractAllImages(
+                        combinedForImages,
+                        localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
                 _isStreamingLayoutActive = true;
                 _lastStaticMarkdown = string.Empty;
                 var nextItems = new List<IContent>(prefixItems.Count + 3);
@@ -669,7 +817,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                     nextItems.Add(_activeTurnHeaderCard);
                 }
 
-                nextItems.Add(_streamingContent);
+                nextItems.Add(_markdownContent);
                 nextItems.Add(EnsureFollowUpFormLocked());
                 _contentItems = [.. nextItems];
                 return true;
@@ -680,7 +828,23 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
         _activeTurnHeaderKey = string.Empty;
         _activeTurnHeaderCard = null;
-        _lastStreamingText = string.Empty;
+        _lastStreamingMarkdown = string.Empty;
+        _activeHasPendingMermaid = false;
+        _activeHasPendingRemoteImages = false;
+        _forceNextStreamingRender = false;
+        _streamingCadence.Reset();
+        CancelDeferredStreamingFlushLocked();
+
+        var fullMarkdown = MarkdownConversationFormatter.FormatConversation(
+            session,
+            recentMessages,
+            live,
+            stats,
+            global.MaxRenderedTurns,
+            code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+            formatOptions,
+            _services.DataUriImageCache.MaterializeDataUri,
+            _services.RemoteImageCache.ResolveOrQueue);
         var themeSig = SystemThemeDetector.IsSystemDarkTheme() ? "d" : "l";
         var cacheKey = $"{renderFlags.ComputeCacheSignature()}|{themeSig}\n{fullMarkdown}";
         if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, cacheKey, StringComparison.Ordinal))
@@ -707,7 +871,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             (msgId, expanded) => _reasoningExpandedByMessageId[msgId] = expanded);
         if (builtItems.Count == 0)
         {
-            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
+            nextMarkdownBody = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
             builtItems.Add(_markdownContent);
         }
 

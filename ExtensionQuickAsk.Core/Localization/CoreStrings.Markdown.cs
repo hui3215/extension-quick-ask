@@ -197,6 +197,32 @@ public static partial class CoreStrings
         ? $"[{label}：{alt}]"
         : $"[{label}: {alt}]";
 
+    // Zero-InlineUIContainer live streaming placeholders (prevents WinUI 3 MarkdownTextBlock LayoutCycleException)
+    public static string StreamingImageLoading(string? alt) => !IsGenericImageAlt(alt)
+        ? (AppLocalization.IsZh ? $"🖼️ *正在加载图片：{alt!.Trim()}…*" : $"🖼️ *Loading image: {alt!.Trim()}…*")
+        : AppLocalization.T("🖼️ *正在加载图片…*", "🖼️ *Loading image…*");
+
+    public static string StreamingImageReady(string? alt) => !IsGenericImageAlt(alt)
+        ? (AppLocalization.IsZh ? $"🖼️ *图片已就绪：{alt!.Trim()}（生成完成后展示）*" : $"🖼️ *Image ready: {alt!.Trim()} (shown when finished)*")
+        : AppLocalization.T("🖼️ *图片已就绪（生成完成后展示）*", "🖼️ *Image ready (shown when finished)*");
+
+    public static string StreamingImageFailed(string? alt, string? error)
+    {
+        var label = !IsGenericImageAlt(alt) ? alt!.Trim() : ImageDefaultAlt;
+        var reason = string.IsNullOrWhiteSpace(error) ? null : error.Trim();
+        return reason is not null
+            ? (AppLocalization.IsZh ? $"🖼️ *图片暂不可用：{label}（{reason}）*" : $"🖼️ *Image unavailable: {label} ({reason})*")
+            : (AppLocalization.IsZh ? $"🖼️ *图片暂不可用：{label}*" : $"🖼️ *Image unavailable: {label}*");
+    }
+
+    public static string StreamingMermaidRendering => AppLocalization.T(
+        "📊 *正在渲染 Mermaid 图表…*",
+        "📊 *Rendering Mermaid diagram…*");
+
+    public static string StreamingMermaidReady => AppLocalization.T(
+        "📊 *Mermaid 图表已就绪（生成完成后展示）*",
+        "📊 *Mermaid diagram ready (shown when finished)*");
+
     public static bool IsGenericImageAlt(string? alt)
     {
         var trimmed = alt?.Trim();

@@ -161,7 +161,44 @@ public static class MarkdownImageProcessor
             remoteImageResolver,
             localPathMetadataLookup: null,
             collectImages: false,
-            turnIndex: 0);
+            turnIndex: 0,
+            streamingTextPlaceholdersOnly: false);
+        return normalized;
+    }
+
+    /// <summary>
+    /// Pre-warms remote image downloads and Data-URI cache during active streaming while emitting
+    /// zero-<c>InlineUIContainer</c> inline status text in place of complete images (preventing
+    /// WinUI 3 <c>MarkdownTextBlock</c> <c>LayoutCycleException 0x802B0014</c> from repeated
+    /// async <c>Image</c> teardown during streaming mutations). Incomplete streaming fragments
+    /// remain untouched verbatim.
+    /// </summary>
+    public static string ReplaceImagesWithStreamingStatus(
+        string? markdown,
+        MarkdownImageOptions? options = null,
+        Func<string, string?>? dataUriToLocalFile = null,
+        Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null)
+    {
+        if (string.IsNullOrEmpty(markdown))
+        {
+            return markdown ?? string.Empty;
+        }
+
+        if (!MayContainImages(markdown))
+        {
+            return markdown;
+        }
+
+        var opts = options ?? MarkdownImageOptions.Default;
+        var (normalized, _) = ProcessMarkdown(
+            markdown,
+            opts,
+            dataUriToLocalFile,
+            remoteImageResolver,
+            localPathMetadataLookup: null,
+            collectImages: false,
+            turnIndex: 0,
+            streamingTextPlaceholdersOnly: true);
         return normalized;
     }
 
@@ -198,6 +235,17 @@ public static class MarkdownImageProcessor
 
         var ext = Path.GetExtension(path.Trim());
         return !string.IsNullOrEmpty(ext) && SafeImageExtensions.Contains(ext);
+    }
+
+    public static bool IsMermaidLoadingPlaceholderPath(string? localPath)
+    {
+        if (string.IsNullOrWhiteSpace(localPath))
+        {
+            return false;
+        }
+
+        var fileName = Path.GetFileName(localPath.Trim());
+        return fileName.StartsWith("ph_mermaid_load_", StringComparison.OrdinalIgnoreCase);
     }
 
     public static string StripCmdPalHints(string? rawUri)
@@ -344,7 +392,8 @@ public static class MarkdownImageProcessor
             return false;
         }
 
-        if (resolved.SourceKind == MarkdownImageSourceKind.DataUriInline)
+        if (resolved.SourceKind == MarkdownImageSourceKind.DataUriInline ||
+            IsMermaidLoadingPlaceholderPath(resolved.LocalFilePath))
         {
             return false;
         }
@@ -407,7 +456,8 @@ public static class MarkdownImageProcessor
         Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver,
         Func<string, RemoteImagePathMetadata?>? localPathMetadataLookup,
         bool collectImages,
-        int turnIndex)
+        int turnIndex,
+        bool streamingTextPlaceholdersOnly = false)
     {
         var normalized = markdown.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
         var referenceDefs = CollectLinkReferenceDefinitions(normalized);
@@ -470,8 +520,12 @@ public static class MarkdownImageProcessor
                             out var resolved))
                     {
                         var linkHref = TryPeekSurroundingLinkHref(normalized, i, nextPos);
-                        sb.Append(resolved.BlockedFallbackText ?? FormatMarkdownImage(alt, resolved.NormalizedUri, title));
-                        if (collectImages && !string.IsNullOrEmpty(resolved.NormalizedUri))
+                        sb.Append(streamingTextPlaceholdersOnly
+                            ? FormatStreamingImageStatus(alt, resolved)
+                            : (resolved.BlockedFallbackText ?? FormatMarkdownImage(alt, resolved.NormalizedUri, title)));
+                        if (collectImages &&
+                            !string.IsNullOrEmpty(resolved.NormalizedUri) &&
+                            !IsMermaidLoadingPlaceholderPath(resolved.LocalFilePath))
                         {
                             images.Add(new ExtractedMarkdownImage(
                                 Index: images.Count + 1,
@@ -511,8 +565,12 @@ public static class MarkdownImageProcessor
                             out var resolved))
                     {
                         var linkHref = TryPeekSurroundingLinkHref(normalized, i, refEnd);
-                        sb.Append(resolved.BlockedFallbackText ?? FormatMarkdownImage(refAlt, resolved.NormalizedUri, refDef.Title));
-                        if (collectImages && !string.IsNullOrEmpty(resolved.NormalizedUri))
+                        sb.Append(streamingTextPlaceholdersOnly
+                            ? FormatStreamingImageStatus(refAlt, resolved)
+                            : (resolved.BlockedFallbackText ?? FormatMarkdownImage(refAlt, resolved.NormalizedUri, refDef.Title)));
+                        if (collectImages &&
+                            !string.IsNullOrEmpty(resolved.NormalizedUri) &&
+                            !IsMermaidLoadingPlaceholderPath(resolved.LocalFilePath))
                         {
                             images.Add(new ExtractedMarkdownImage(
                                 Index: images.Count + 1,
@@ -555,8 +613,12 @@ public static class MarkdownImageProcessor
                             localPathMetadataLookup,
                             out var resolved))
                     {
-                        sb.Append(resolved.BlockedFallbackText ?? FormatMarkdownImage(picTag.Alt, resolved.NormalizedUri, picTag.Title));
-                        if (collectImages && !string.IsNullOrEmpty(resolved.NormalizedUri))
+                        sb.Append(streamingTextPlaceholdersOnly
+                            ? FormatStreamingImageStatus(picTag.Alt, resolved)
+                            : (resolved.BlockedFallbackText ?? FormatMarkdownImage(picTag.Alt, resolved.NormalizedUri, picTag.Title)));
+                        if (collectImages &&
+                            !string.IsNullOrEmpty(resolved.NormalizedUri) &&
+                            !IsMermaidLoadingPlaceholderPath(resolved.LocalFilePath))
                         {
                             images.Add(new ExtractedMarkdownImage(
                                 Index: images.Count + 1,
@@ -594,8 +656,12 @@ public static class MarkdownImageProcessor
                             localPathMetadataLookup,
                             out var resolved))
                     {
-                        sb.Append(resolved.BlockedFallbackText ?? FormatMarkdownImage(imgTag.Alt, resolved.NormalizedUri, imgTag.Title));
-                        if (collectImages && !string.IsNullOrEmpty(resolved.NormalizedUri))
+                        sb.Append(streamingTextPlaceholdersOnly
+                            ? FormatStreamingImageStatus(imgTag.Alt, resolved)
+                            : (resolved.BlockedFallbackText ?? FormatMarkdownImage(imgTag.Alt, resolved.NormalizedUri, imgTag.Title)));
+                        if (collectImages &&
+                            !string.IsNullOrEmpty(resolved.NormalizedUri) &&
+                            !IsMermaidLoadingPlaceholderPath(resolved.LocalFilePath))
                         {
                             images.Add(new ExtractedMarkdownImage(
                                 Index: images.Count + 1,
@@ -1571,12 +1637,28 @@ public static class MarkdownImageProcessor
                     !string.IsNullOrWhiteSpace(resolution.PlaceholderFilePath) &&
                     TryPathToMarkdownFileUri(resolution.PlaceholderFilePath, out var placeholderUri))
                 {
-                    // Constrain maxwidth to the placeholder's logical width so 2x HiDPI PNG renders at exact DIP size
                     var placeholderMaxWidth = resolution.PlaceholderLogicalWidth > 0
                         ? Math.Min(resolution.PlaceholderLogicalWidth, opts.DefaultMaxWidth > 0 ? opts.DefaultMaxWidth : resolution.PlaceholderLogicalWidth)
                         : opts.DefaultMaxWidth;
-                    var phOpts = new MarkdownImageOptions(DefaultMaxWidth: placeholderMaxWidth, DefaultMaxHeight: 0);
-                    var phWithHints = EscapeMarkdownDestination(AppendCmdPalHints(placeholderUri, phOpts, widthHint: null, heightHint: null));
+                    string phWithHints;
+                    if (resolution.State == RemoteImageLoadState.Loading &&
+                        resolution.PlaceholderLogicalWidth > 0 &&
+                        resolution.PlaceholderLogicalHeight > 0)
+                    {
+                        // Use exact fixed dimensions with fit=none for animated spinner placeholders so
+                        // WinUI 3 reserves stable layout bounds immediately without SizeChanged resize loops.
+                        phWithHints = EscapeMarkdownDestination(AppendFixedSizeCmdPalHints(
+                            placeholderUri,
+                            placeholderMaxWidth,
+                            resolution.PlaceholderLogicalHeight));
+                    }
+                    else
+                    {
+                        // Constrain maxwidth to the placeholder's logical width so 2x HiDPI PNG renders at exact DIP size
+                        var phOpts = new MarkdownImageOptions(DefaultMaxWidth: placeholderMaxWidth, DefaultMaxHeight: 0);
+                        phWithHints = EscapeMarkdownDestination(AppendCmdPalHints(placeholderUri, phOpts, widthHint: null, heightHint: null));
+                    }
+
                     resolved = new ResolvedImageSource(
                         NormalizedUri: phWithHints,
                         LocalFilePath: null,
@@ -1776,6 +1858,41 @@ public static class MarkdownImageProcessor
 
         fileUri = string.Empty;
         return false;
+    }
+
+    private static string AppendFixedSizeCmdPalHints(string uri, int width, int height)
+    {
+        if (uri.Contains("--x-cmdpal-fit=", StringComparison.OrdinalIgnoreCase))
+        {
+            return uri;
+        }
+
+        var (basePart, queryPart, fragmentPart) = SplitQueryAndFragment(uri);
+        var joinedHints = string.Create(
+            CultureInfo.InvariantCulture,
+            $"--x-cmdpal-fit=none&--x-cmdpal-width={width}&--x-cmdpal-height={height}");
+        if (string.IsNullOrEmpty(queryPart))
+        {
+            return $"{basePart}?{joinedHints}{fragmentPart}";
+        }
+
+        var separator = queryPart.EndsWith('?') || queryPart.EndsWith('&') ? string.Empty : "&";
+        return $"{basePart}{queryPart}{separator}{joinedHints}{fragmentPart}";
+    }
+
+    private static string FormatStreamingImageStatus(string altText, ResolvedImageSource resolved)
+    {
+        if (!string.IsNullOrWhiteSpace(resolved.BlockedFallbackText))
+        {
+            return resolved.BlockedFallbackText!;
+        }
+
+        return resolved.LoadState switch
+        {
+            RemoteImageLoadState.Loading => CoreStrings.StreamingImageLoading(altText),
+            RemoteImageLoadState.Failed => CoreStrings.StreamingImageFailed(altText, resolved.LoadError),
+            _ => CoreStrings.StreamingImageReady(altText),
+        };
     }
 
     private static string AppendCmdPalHints(

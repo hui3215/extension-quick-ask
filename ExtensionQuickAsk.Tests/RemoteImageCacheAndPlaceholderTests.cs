@@ -70,6 +70,25 @@ public sealed class RemoteImageCacheAndPlaceholderTests
                 Assert.Equal(0x47, png[3]);
             }
         }
+
+        // Loading spinner size resolution & canonical SVG + animated GIF89a synthesis
+        Assert.Equal(ImagePlaceholderRenderer.DefaultSpinnerBlockSize, ImagePlaceholderRenderer.ResolveLoadingSpinnerSize(null, null, isCompactContext: false));
+        Assert.Equal(ImagePlaceholderRenderer.DefaultSpinnerCompactSize, ImagePlaceholderRenderer.ResolveLoadingSpinnerSize(null, null, isCompactContext: true));
+        Assert.Equal(80, ImagePlaceholderRenderer.ResolveLoadingSpinnerSize(80, null, isCompactContext: false));
+
+        var svg = ImagePlaceholderRenderer.RenderLoadingSvg();
+        Assert.Contains("viewBox=\"0 0 160 160\"", svg, StringComparison.Ordinal);
+        Assert.Contains("#60A5FA", svg, StringComparison.Ordinal);
+        Assert.Contains("#818CF8", svg, StringComparison.Ordinal);
+        Assert.Contains("#22D3EE", svg, StringComparison.Ordinal);
+        Assert.Contains("animateTransform", svg, StringComparison.Ordinal);
+
+        var darkGif = ImagePlaceholderRenderer.RenderLoadingSpinnerGif(160, isDark: true);
+        var lightGif = ImagePlaceholderRenderer.RenderLoadingSpinnerGif(160, isDark: false);
+        Assert.Same(darkGif, ImagePlaceholderRenderer.RenderLoadingSpinnerGif(160, isDark: true)); // memoized
+        Assert.NotEqual(darkGif, lightGif); // theme-calibrated matte differs
+        AssertValidAnimatedSpinnerGif(darkGif, expectedSize: 160, expectedFrames: ImagePlaceholderRenderer.SpinnerFrameCount);
+        AssertValidAnimatedSpinnerGif(lightGif, expectedSize: 160, expectedFrames: ImagePlaceholderRenderer.SpinnerFrameCount);
     }
 
     [Fact]
@@ -109,7 +128,9 @@ public sealed class RemoteImageCacheAndPlaceholderTests
                 Assert.Null(initial.LocalFilePath);
                 Assert.False(string.IsNullOrWhiteSpace(initial.PlaceholderFilePath));
                 Assert.True(File.Exists(initial.PlaceholderFilePath));
-                Assert.Equal(ImagePlaceholderRenderer.DefaultBlockWidth, initial.PlaceholderLogicalWidth);
+                Assert.EndsWith(".gif", initial.PlaceholderFilePath, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal(ImagePlaceholderRenderer.DefaultSpinnerBlockSize, initial.PlaceholderLogicalWidth);
+                Assert.Equal(ImagePlaceholderRenderer.DefaultSpinnerBlockSize, initial.PlaceholderLogicalHeight);
 
                 // Reverse metadata lookup for placeholder returns Loading + original CleanRemoteUrl
                 Assert.True(cache.TryGetPathMetadata(initial.PlaceholderFilePath, out var loadMeta));
@@ -321,11 +342,12 @@ public sealed class RemoteImageCacheAndPlaceholderTests
 
             RemoteImagePathMetadata? Lookup(string p) => cache.TryGetPathMetadata(p, out var m) ? m : null;
 
-            // Phase 1: While downloading, block & table images emit crisp local placeholder PNGs; badge stays direct pass-through
+            // Phase 1: While downloading, block & table images emit fixed-size animated SVG-style spinner GIFs; badge stays direct pass-through
             var loadingMd = MarkdownImageProcessor.NormalizeForCmdPal(rawReply, remoteImageResolver: cache.ResolveOrQueue);
             Assert.Contains("ph_load_", loadingMd, StringComparison.Ordinal);
-            Assert.Contains("--x-cmdpal-maxwidth=560", loadingMd, StringComparison.Ordinal);
-            Assert.Contains("--x-cmdpal-maxwidth=200", loadingMd, StringComparison.Ordinal);
+            Assert.Contains(".gif", loadingMd, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("--x-cmdpal-fit=none&--x-cmdpal-width=160&--x-cmdpal-height=160", loadingMd, StringComparison.Ordinal);
+            Assert.Contains("--x-cmdpal-fit=none&--x-cmdpal-width=96&--x-cmdpal-height=96", loadingMd, StringComparison.Ordinal);
             Assert.Contains("https://img.shields.io/badge/build-passing-brightgreen?--x-cmdpal-fit=fit", loadingMd, StringComparison.Ordinal);
 
             var loadingSegments = MarkdownConversationFormatter.SplitIntoRichSegments(loadingMd, localPathMetadataLookup: Lookup);
@@ -685,6 +707,179 @@ public sealed class RemoteImageCacheAndPlaceholderTests
         {
             TryDeleteDirectory(tempDir);
         }
+    }
+
+    private static void AssertValidAnimatedSpinnerGif(byte[] gif, int expectedSize, int expectedFrames)
+    {
+        Assert.True(gif.Length > 1000, $"Animated GIF too small ({gif.Length} bytes).");
+        Assert.Equal("GIF89a", Encoding.ASCII.GetString(gif, 0, 6));
+
+        var width = gif[6] | (gif[7] << 8);
+        var height = gif[8] | (gif[9] << 8);
+        Assert.Equal(expectedSize, width);
+        Assert.Equal(expectedSize, height);
+        Assert.Equal(0x3B, gif[^1]); // GIF trailer
+
+        // Verify NETSCAPE2.0 infinite loop extension
+        var pos = 13 + (256 * 3); // Header(6) + LSD(7) + GCT(768)
+        Assert.Equal(0x21, gif[pos]);
+        Assert.Equal(0xFF, gif[pos + 1]);
+        Assert.Equal("NETSCAPE2.0", Encoding.ASCII.GetString(gif, pos + 3, 11));
+        pos += 19;
+
+        // Walk and LZW-decode every frame to prove 100% spec compliance and real inter-frame motion
+        var frameCount = 0;
+        byte[]? firstFrameDecoded = null;
+        byte[]? quarterFrameDecoded = null;
+
+        while (pos < gif.Length && gif[pos] != 0x3B)
+        {
+            Assert.Equal(0x21, gif[pos]);
+            Assert.Equal(0xF9, gif[pos + 1]);
+            Assert.Equal(ImagePlaceholderRenderer.SpinnerFrameDelayCentiseconds, gif[pos + 4] | (gif[pos + 5] << 8));
+            pos += 8;
+
+            Assert.Equal(0x2C, gif[pos]);
+            var fw = gif[pos + 5] | (gif[pos + 6] << 8);
+            var fh = gif[pos + 7] | (gif[pos + 8] << 8);
+            Assert.Equal(expectedSize, fw);
+            Assert.Equal(expectedSize, fh);
+            pos += 10;
+
+            var minCodeSize = gif[pos++];
+            Assert.Equal(8, minCodeSize);
+
+            using var compressed = new MemoryStream();
+            while (true)
+            {
+                var blockLen = gif[pos++];
+                if (blockLen == 0)
+                {
+                    break;
+                }
+
+                compressed.Write(gif, pos, blockLen);
+                pos += blockLen;
+            }
+
+            var decoded = DecodeGifLzw(compressed.ToArray(), minCodeSize, fw * fh);
+            Assert.Equal(fw * fh, decoded.Length);
+            Assert.Contains(decoded, static b => b != 0); // has visible spinner pixels
+            Assert.Contains(decoded, static b => b == 0); // preserves transparency
+
+            if (frameCount == 0)
+            {
+                firstFrameDecoded = decoded;
+            }
+            else if (frameCount == 15)
+            {
+                quarterFrameDecoded = decoded;
+            }
+
+            frameCount++;
+        }
+
+        Assert.Equal(expectedFrames, frameCount);
+        Assert.Equal(0x3B, gif[pos]);
+        Assert.NotNull(firstFrameDecoded);
+        Assert.NotNull(quarterFrameDecoded);
+        Assert.False(firstFrameDecoded!.AsSpan().SequenceEqual(quarterFrameDecoded!), "Frames must animate over time.");
+    }
+
+    private static byte[] DecodeGifLzw(byte[] compressed, int minCodeSize, int expectedPixels)
+    {
+        var clearCode = 1 << minCodeSize;
+        var eoiCode = clearCode + 1;
+        var codeSize = minCodeSize + 1;
+        var nextCode = eoiCode + 1;
+
+        var prefix = new int[4096];
+        var suffix = new byte[4096];
+        var stack = new byte[4096];
+        var output = new List<byte>(expectedPixels);
+
+        var bitPos = 0;
+        var totalBits = compressed.Length * 8;
+
+        int ReadCode(int bits)
+        {
+            var val = 0;
+            for (var b = 0; b < bits; b++)
+            {
+                if (bitPos >= totalBits)
+                {
+                    return eoiCode;
+                }
+
+                if ((compressed[bitPos >> 3] & (1 << (bitPos & 7))) != 0)
+                {
+                    val |= 1 << b;
+                }
+
+                bitPos++;
+            }
+
+            return val;
+        }
+
+        var prevCode = -1;
+        var firstChar = (byte)0;
+
+        while (true)
+        {
+            var code = ReadCode(codeSize);
+            if (code == eoiCode)
+            {
+                break;
+            }
+
+            if (code == clearCode)
+            {
+                codeSize = minCodeSize + 1;
+                nextCode = eoiCode + 1;
+                prevCode = -1;
+                continue;
+            }
+
+            int stackTop = 0;
+            int cur = code;
+            if (cur >= nextCode)
+            {
+                Assert.Equal(nextCode, cur);
+                Assert.True(prevCode >= 0);
+                stack[stackTop++] = firstChar;
+                cur = prevCode;
+            }
+
+            while (cur >= clearCode)
+            {
+                stack[stackTop++] = suffix[cur];
+                cur = prefix[cur];
+            }
+
+            firstChar = (byte)cur;
+            stack[stackTop++] = firstChar;
+
+            for (var i = stackTop - 1; i >= 0; i--)
+            {
+                output.Add(stack[i]);
+            }
+
+            if (prevCode >= 0 && nextCode < 4096)
+            {
+                prefix[nextCode] = prevCode;
+                suffix[nextCode] = firstChar;
+                nextCode++;
+                if (nextCode == (1 << codeSize) && codeSize < 12)
+                {
+                    codeSize++;
+                }
+            }
+
+            prevCode = code;
+        }
+
+        return [.. output];
     }
 
     private static void TryDeleteDirectory(string path)

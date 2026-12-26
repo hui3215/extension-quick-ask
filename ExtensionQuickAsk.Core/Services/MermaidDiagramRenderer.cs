@@ -19,7 +19,8 @@ public enum MermaidRenderState
 public sealed record MermaidCacheEntry(
     MermaidRenderState State,
     string? ImageFilePath,
-    string? ErrorMessage);
+    string? ErrorMessage,
+    string? LoadingPlaceholderFilePath = null);
 
 public sealed class MermaidDiagramRenderer
 {
@@ -36,6 +37,7 @@ public sealed class MermaidDiagramRenderer
     private readonly int _diskPruneInterval;
     private readonly ConcurrentDictionary<string, CacheSlot> _entries = new(StringComparer.Ordinal);
     private readonly Lock _pruneLock = new();
+    private readonly Lock _placeholderLock = new();
     private long _accessSequence;
     private int _writesSincePrune;
 
@@ -98,7 +100,10 @@ public sealed class MermaidDiagramRenderer
             var existing = existingSlot.Entry;
             if (existing.State == MermaidRenderState.Rendering)
             {
-                return existing;
+                var spinnerPath = GetOrCreateLoadingSpinnerPath(isDark);
+                return string.Equals(existing.LoadingPlaceholderFilePath, spinnerPath, StringComparison.OrdinalIgnoreCase)
+                    ? existing
+                    : existing with { LoadingPlaceholderFilePath = spinnerPath };
             }
 
             if (existing.State == MermaidRenderState.Ready)
@@ -124,7 +129,11 @@ public sealed class MermaidDiagramRenderer
             }
         }
 
-        var rendering = new MermaidCacheEntry(MermaidRenderState.Rendering, null, null);
+        var rendering = new MermaidCacheEntry(
+            MermaidRenderState.Rendering,
+            null,
+            null,
+            GetOrCreateLoadingSpinnerPath(isDark));
         var renderingSlot = CreateSlot(rendering);
         if (_entries.TryAdd(cacheKey, renderingSlot))
         {
@@ -132,7 +141,36 @@ public sealed class MermaidDiagramRenderer
             _ = Task.Run(() => RenderAndCacheAsync(cacheKey, normalized, cachedPath, isDark, settings));
         }
 
-        return _entries.TryGetValue(cacheKey, out var current) ? current.Entry : rendering;
+        if (_entries.TryGetValue(cacheKey, out var current))
+        {
+            return current.Entry.State == MermaidRenderState.Rendering &&
+                   string.IsNullOrWhiteSpace(current.Entry.LoadingPlaceholderFilePath)
+                ? current.Entry with { LoadingPlaceholderFilePath = rendering.LoadingPlaceholderFilePath }
+                : current.Entry;
+        }
+
+        return rendering;
+    }
+
+    public string? GetOrCreateLoadingSpinnerPath(bool? isDarkOverride = null)
+    {
+        var isDark = isDarkOverride ?? _isDarkThemeDetector();
+        var themeToken = isDark ? "d" : "l";
+        var size = ImagePlaceholderRenderer.DefaultMermaidSpinnerSize;
+        var placeholderDir = Path.Combine(_cacheDirectory, "Placeholders");
+        var targetPath = Path.Combine(placeholderDir, $"ph_mermaid_load_{size}_{themeToken}_v2.gif");
+
+        if (File.Exists(targetPath))
+        {
+            return targetPath;
+        }
+
+        lock (_placeholderLock)
+        {
+            return ImagePlaceholderRenderer.EnsureLoadingSpinnerFile(targetPath, size, isDark)
+                ? targetPath
+                : null;
+        }
     }
 
     public async Task<MermaidCacheEntry> RenderAndCacheAsync(

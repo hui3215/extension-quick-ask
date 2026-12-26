@@ -327,7 +327,8 @@ public static partial class MarkdownConversationFormatter
     public static string TransformMermaidBlocks(
         string markdown,
         Func<string, MermaidCacheEntry>? mermaidResolver,
-        bool showSourceWhenRendered = false)
+        bool showSourceWhenRendered = false,
+        bool streamingTextOnly = false)
     {
         if (mermaidResolver is null || string.IsNullOrWhiteSpace(markdown) || !markdown.Contains("```mermaid", StringComparison.OrdinalIgnoreCase))
         {
@@ -343,6 +344,17 @@ public static partial class MarkdownConversationFormatter
             }
 
             var entry = mermaidResolver(code);
+            if (streamingTextOnly)
+            {
+                return entry.State switch
+                {
+                    MermaidRenderState.Ready => CoreStrings.StreamingMermaidReady,
+                    MermaidRenderState.Rendering => CoreStrings.StreamingMermaidRendering,
+                    MermaidRenderState.Failed => $"{CoreStrings.MermaidRenderUnavailableHint}{match.Value}",
+                    _ => match.Value,
+                };
+            }
+
             return entry.State switch
             {
                 MermaidRenderState.Ready when !string.IsNullOrWhiteSpace(entry.ImageFilePath) =>
@@ -352,6 +364,9 @@ public static partial class MarkdownConversationFormatter
                           match.Value
                         : $"![{CoreStrings.MermaidAltText}]({new Uri(entry.ImageFilePath, UriKind.Absolute).AbsoluteUri}?--x-cmdpal-fit=fit&--x-cmdpal-maxwidth=680)\n\n" +
                           CoreStrings.MermaidRenderedHint,
+                MermaidRenderState.Rendering when !string.IsNullOrWhiteSpace(entry.LoadingPlaceholderFilePath) =>
+                    $"![{CoreStrings.MermaidAltText}]({new Uri(entry.LoadingPlaceholderFilePath, UriKind.Absolute).AbsoluteUri}?--x-cmdpal-fit=none&--x-cmdpal-width={ImagePlaceholderRenderer.DefaultMermaidSpinnerSize}&--x-cmdpal-height={ImagePlaceholderRenderer.DefaultMermaidSpinnerSize})\n\n" +
+                    CoreStrings.MermaidRenderingHint.TrimEnd(),
                 MermaidRenderState.Rendering =>
                     $"{CoreStrings.MermaidRenderingHint}{match.Value}",
                 MermaidRenderState.Failed =>
@@ -1178,6 +1193,449 @@ public static partial class MarkdownConversationFormatter
         return tps >= 1
             ? string.Create(CultureInfo.InvariantCulture, $"{secText} · {outputTokens} tok · {tps:F0} tok/s")
             : string.Create(CultureInfo.InvariantCulture, $"{secText} · {outputTokens} tok");
+    }
+
+    /// <summary>
+    /// Formats an active streaming assistant turn as live renderable Markdown for in-place
+    /// <c>MarkdownContent.Body</c> updates: renders headings, emphasis, lists, tables, code blocks,
+    /// closed Mermaid diagrams (with animated loading spinner while rendering), and remote images
+    /// while auto-closing incomplete trailing fences/math blocks and omitting trailing thematic breaks.
+    /// </summary>
+    public static string FormatStreamingMarkdown(
+        string? content,
+        string? reasoning,
+        long elapsedMs,
+        bool collapseCompletedReasoning,
+        Func<string, MermaidCacheEntry>? mermaidResolver = null,
+        Func<string, string?>? dataUriImageResolver = null,
+        Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null,
+        string? activeToolStatus = null,
+        bool hideDuplicateMarkdownSource = true)
+    {
+        var hasContent = !string.IsNullOrWhiteSpace(content);
+        var hasReasoning = !string.IsNullOrWhiteSpace(reasoning);
+
+        if (!hasContent && !hasReasoning)
+        {
+            return !string.IsNullOrWhiteSpace(activeToolStatus)
+                ? $"*⏳ {activeToolStatus.Trim()}*"
+                : CoreStrings.MdWaitingFirstToken.TrimEnd();
+        }
+
+        var sb = new StringBuilder(Math.Max(256, (content?.Length ?? 0) + 256));
+
+        if (!hasContent && hasReasoning)
+        {
+            var trimmedReasoning = reasoning!.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
+            var title = CoreStrings.ReasoningPanelThinkingTitle(elapsedMs / 1000.0);
+            var charLabel = CoreStrings.ReasoningPanelCharCount(trimmedReasoning.Length);
+            sb.Append("**💭 ").Append(title).Append("** · *").Append(charLabel).Append("*\n\n");
+            var lines = trimmedReasoning.Split('\n');
+            var start = Math.Max(0, lines.Length - Rendering.FluentReasoningCardBuilder.StreamingPreviewLineLimit);
+            for (var i = start; i < lines.Length; i++)
+            {
+                if (i > start)
+                {
+                    sb.Append("  \n");
+                }
+
+                sb.Append(lines[i]);
+            }
+
+            if (!string.IsNullOrWhiteSpace(activeToolStatus))
+            {
+                sb.Append("\n\n*⏳ ").Append(activeToolStatus.Trim()).Append('*');
+            }
+
+            return sb.ToString().TrimEnd('\n');
+        }
+
+        if (hasReasoning)
+        {
+            if (collapseCompletedReasoning)
+            {
+                // Static single-line notice during streaming so multi-round tool-calling thinking
+                // bursts do not cause redundant MarkdownContent.Body repaints while answer text is idle.
+                sb.Append('*').Append(CoreStrings.StreamingReasoningCollapsedPlainText).Append("*\n\n");
+            }
+            else
+            {
+                var trimmedReasoning = reasoning!.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Trim();
+                sb.Append("**💭 ").Append(CoreStrings.ReasoningPanelDoneTitle(elapsedMs / 1000.0)).Append("**\n\n");
+                var lines = trimmedReasoning.Split('\n');
+                for (var i = 0; i < lines.Length; i++)
+                {
+                    if (i > 0)
+                    {
+                        sb.Append("  \n");
+                    }
+
+                    sb.Append(lines[i]);
+                }
+
+                sb.Append("\n\n");
+            }
+        }
+
+        var prepared = content!.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').TrimEnd();
+        if (hideDuplicateMarkdownSource)
+        {
+            prepared = HideDuplicateMarkdownSourceBlocks(prepared);
+        }
+
+        // Pre-warm closed ```mermaid ... ``` renders and remote image downloads in the background,
+        // while keeping the rapidly mutating streaming MarkdownContent.Body free of InlineUIContainer
+        // elements (images, blockquotes, pipe tables, thematic breaks) that trigger WinUI 3
+        // MarkdownTextBlock LayoutCycleException (0x802B0014).
+        prepared = TransformMermaidBlocks(prepared, mermaidResolver, showSourceWhenRendered: false, streamingTextOnly: true);
+        prepared = MarkdownImageProcessor.ReplaceImagesWithStreamingStatus(
+            prepared,
+            MarkdownImageOptions.Default,
+            dataUriImageResolver,
+            remoteImageResolver);
+        prepared = FlattenStreamingLayoutUnsafeBlocks(prepared);
+        prepared = StabilizeStreamingMarkdownTail(prepared);
+
+        sb.Append(prepared);
+
+        if (!string.IsNullOrWhiteSpace(activeToolStatus))
+        {
+            sb.Append("\n\n*⏳ ").Append(activeToolStatus.Trim()).Append('*');
+        }
+
+        return sb.ToString().TrimEnd('\n');
+    }
+
+    /// <summary>
+    /// Converts layout-cycle-prone <c>MarkdownTextBlock</c> <c>InlineUIContainer</c> blocks
+    /// (blockquotes, pipe tables, and standalone thematic breaks) outside fenced code blocks
+    /// into lightweight native text/list Markdown during active streaming so WinUI 3 never
+    /// hits <c>LayoutCycleException 0x802B0014</c> during live token updates. Full tables,
+    /// blockquotes, images, and diagrams render cleanly once streaming completes.
+    /// </summary>
+    private static string FlattenStreamingLayoutUnsafeBlocks(string markdown)
+    {
+        if (string.IsNullOrEmpty(markdown))
+        {
+            return string.Empty;
+        }
+
+        var lines = markdown.Split('\n');
+        var sb = new StringBuilder(markdown.Length + 32);
+        var inFence = false;
+        var fenceChar = '\0';
+        var fenceLen = 0;
+        var prevBlank = true;
+
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0)
+            {
+                sb.Append('\n');
+            }
+
+            var line = lines[i];
+            var wasInFence = inFence;
+            UpdateFenceState(line, ref inFence, ref fenceChar, ref fenceLen);
+            if (wasInFence || inFence)
+            {
+                sb.Append(line);
+                prevBlank = false;
+                continue;
+            }
+
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0)
+            {
+                prevBlank = true;
+                continue;
+            }
+
+            // 1. Standalone thematic break (--- / *** / ___) after blank line -> blank separator
+            if (prevBlank && IsStandaloneThematicBreak(trimmed))
+            {
+                prevBlank = true;
+                continue;
+            }
+
+            // 2. Blockquote lines (> ...) -> clean bullet items preserving inline Markdown (**bold**, links, `code`)
+            if (trimmed[0] == '>')
+            {
+                var inner = StripQuotePrefix(trimmed);
+                if (inner.Length == 0)
+                {
+                    prevBlank = true;
+                    continue;
+                }
+
+                if (inner.StartsWith("- ", StringComparison.Ordinal) ||
+                    inner.StartsWith("* ", StringComparison.Ordinal) ||
+                    inner.StartsWith("+ ", StringComparison.Ordinal) ||
+                    inner.StartsWith('#'))
+                {
+                    sb.Append(inner);
+                }
+                else
+                {
+                    sb.Append("- ").Append(inner);
+                }
+
+                prevBlank = false;
+                continue;
+            }
+
+            // 3. Markdown pipe table rows (| a | b |) -> clean bullet lines (no Grid InlineUIContainer)
+            if (LooksLikePipeTableRow(trimmed))
+            {
+                if (IsPipeTableSeparatorRow(trimmed))
+                {
+                    prevBlank = false;
+                    continue;
+                }
+
+                var formattedRow = FormatStreamingTableRow(trimmed);
+                if (!string.IsNullOrEmpty(formattedRow))
+                {
+                    sb.Append(formattedRow);
+                }
+
+                prevBlank = false;
+                continue;
+            }
+
+            sb.Append(line);
+            prevBlank = false;
+        }
+
+        return sb.ToString();
+    }
+
+    private static string StripQuotePrefix(string trimmedLine)
+    {
+        var idx = 0;
+        while (idx < trimmedLine.Length && (trimmedLine[idx] == '>' || trimmedLine[idx] == ' ' || trimmedLine[idx] == '\t'))
+        {
+            idx++;
+        }
+
+        return trimmedLine[idx..].TrimEnd();
+    }
+
+    private static bool IsStandaloneThematicBreak(string trimmed)
+    {
+        if (trimmed.Length < 3 || trimmed[0] is not ('-' or '*' or '_'))
+        {
+            return false;
+        }
+
+        var marker = trimmed[0];
+        var count = 0;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            if (trimmed[i] == marker)
+            {
+                count++;
+            }
+            else if (trimmed[i] is not (' ' or '\t'))
+            {
+                return false;
+            }
+        }
+
+        return count >= 3;
+    }
+
+    private static bool LooksLikePipeTableRow(string trimmed)
+    {
+        if (trimmed.Length < 3 || trimmed[0] != '|')
+        {
+            return false;
+        }
+
+        var pipeCount = 0;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            if (trimmed[i] == '|' && (i == 0 || trimmed[i - 1] != '\\'))
+            {
+                pipeCount++;
+                if (pipeCount >= 2)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsPipeTableSeparatorRow(string trimmed)
+    {
+        var sawDash = false;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            if (c == '-')
+            {
+                sawDash = true;
+            }
+            else if (c is not ('|' or ':' or ' ' or '\t'))
+            {
+                return false;
+            }
+        }
+
+        return sawDash;
+    }
+
+    private static string FormatStreamingTableRow(string trimmed)
+    {
+        var cells = new List<string>();
+        var sb = new StringBuilder();
+        var start = trimmed[0] == '|' ? 1 : 0;
+        var end = trimmed[^1] == '|' && (trimmed.Length < 2 || trimmed[^2] != '\\') ? trimmed.Length - 1 : trimmed.Length;
+
+        for (var i = start; i < end; i++)
+        {
+            if (trimmed[i] == '\\' && i + 1 < end && trimmed[i + 1] == '|')
+            {
+                sb.Append('|');
+                i++;
+                continue;
+            }
+
+            if (trimmed[i] == '|')
+            {
+                cells.Add(sb.ToString().Trim());
+                sb.Clear();
+                continue;
+            }
+
+            sb.Append(trimmed[i]);
+        }
+
+        cells.Add(sb.ToString().Trim());
+        var nonEmpty = cells.Where(static c => c.Length > 0).ToList();
+        if (nonEmpty.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        if (nonEmpty.Count == 1)
+        {
+            return $"- {nonEmpty[0]}";
+        }
+
+        var first = nonEmpty[0];
+        var lead = first.StartsWith("**", StringComparison.Ordinal) && first.EndsWith("**", StringComparison.Ordinal)
+            ? first
+            : $"**{first}**";
+        return $"- {lead} · {string.Join(" · ", nonEmpty.Skip(1))}";
+    }
+
+    /// <summary>
+    /// Auto-closes any unclosed trailing fenced code block or display math <c>$$</c> block in an
+    /// active streaming snapshot so Markdig/MarkdownTextBlock renders cleanly and never swallows
+    /// trailing status footers inside an open fence.
+    /// </summary>
+    public static string StabilizeStreamingMarkdownTail(string markdown)
+    {
+        if (string.IsNullOrEmpty(markdown))
+        {
+            return string.Empty;
+        }
+
+        var hasFence = markdown.Contains("```", StringComparison.Ordinal) || markdown.Contains("~~~", StringComparison.Ordinal);
+        var hasMath = markdown.Contains("$$", StringComparison.Ordinal);
+        if (!hasFence && !hasMath)
+        {
+            return markdown;
+        }
+
+        var len = markdown.Length;
+        var pos = 0;
+        var inFence = false;
+        var fenceChar = '\0';
+        var fenceLen = 0;
+        var inDisplayMath = false;
+
+        while (pos < len)
+        {
+            var nl = markdown.IndexOf('\n', pos);
+            var lineEnd = nl >= 0 ? nl : len;
+            var nextPos = nl >= 0 ? nl + 1 : len;
+            var line = markdown.AsSpan(pos, lineEnd - pos);
+
+            var scan = 0;
+            var spaces = 0;
+            while (scan < line.Length && line[scan] == ' ' && spaces < 4)
+            {
+                scan++;
+                spaces++;
+            }
+
+            if (spaces <= 3 && scan < line.Length)
+            {
+                if (!inFence && line[scan] is '`' or '~')
+                {
+                    var ch = line[scan];
+                    var count = 0;
+                    while (scan + count < line.Length && line[scan + count] == ch)
+                    {
+                        count++;
+                    }
+
+                    if (count >= 3 && (ch != '`' || line[(scan + count)..].IndexOf('`') < 0))
+                    {
+                        inFence = true;
+                        fenceChar = ch;
+                        fenceLen = count;
+                        pos = nextPos;
+                        continue;
+                    }
+                }
+                else if (inFence && line[scan] == fenceChar)
+                {
+                    var count = 0;
+                    while (scan + count < line.Length && line[scan + count] == fenceChar)
+                    {
+                        count++;
+                    }
+
+                    if (count >= fenceLen && line[(scan + count)..].IsWhiteSpace())
+                    {
+                        inFence = false;
+                        fenceChar = '\0';
+                        fenceLen = 0;
+                        pos = nextPos;
+                        continue;
+                    }
+                }
+            }
+
+            if (!inFence && line.Trim().SequenceEqual("$$"))
+            {
+                inDisplayMath = !inDisplayMath;
+            }
+
+            pos = nextPos;
+        }
+
+        if (inFence)
+        {
+            var closingFence = new string(fenceChar, Math.Max(3, fenceLen));
+            return markdown.EndsWith('\n')
+                ? markdown + closingFence
+                : markdown + "\n" + closingFence;
+        }
+
+        if (inDisplayMath)
+        {
+            return markdown.EndsWith('\n')
+                ? markdown + "$$"
+                : markdown + "\n$$";
+        }
+
+        return markdown;
     }
 
     /// <summary>

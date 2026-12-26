@@ -153,7 +153,12 @@ public sealed class RemoteImageCacheService : IDisposable
 
         var urlHash = ComputeShortHash(cleanUrl, 24);
         var host = uri!.Host;
-        var (phW, phH) = ImagePlaceholderRenderer.ResolveDimensions(
+        var (errW, errH) = ImagePlaceholderRenderer.ResolveDimensions(
+            request.WidthHint,
+            request.HeightHint,
+            request.IsCompactContext,
+            cleanUrl);
+        var spinnerSize = ImagePlaceholderRenderer.ResolveLoadingSpinnerSize(
             request.WidthHint,
             request.HeightHint,
             request.IsCompactContext,
@@ -161,12 +166,12 @@ public sealed class RemoteImageCacheService : IDisposable
 
         if (!IsRemoteLoadingAllowed())
         {
-            return BuildSkippedResolution(cleanUrl, urlHash, host, phW, phH, request.AltText, RemoteLoadingDisabledMessage);
+            return BuildSkippedResolution(cleanUrl, urlHash, host, errW, errH, request.AltText, RemoteLoadingDisabledMessage);
         }
 
         if (NetworkSafetyHelper.IsPrivateOrLocalUri(uri))
         {
-            return BuildSkippedResolution(cleanUrl, urlHash, host, phW, phH, request.AltText, PrivateNetworkBlockedMessage);
+            return BuildSkippedResolution(cleanUrl, urlHash, host, errW, errH, request.AltText, PrivateNetworkBlockedMessage);
         }
 
         if (request.IsTinyOrBadge)
@@ -197,8 +202,8 @@ public sealed class RemoteImageCacheService : IDisposable
                 var errPath = GetOrCreatePlaceholderPath(
                     urlHash,
                     isError: true,
-                    phW,
-                    phH,
+                    errW,
+                    errH,
                     request.AltText,
                     host,
                     existing.ErrorMessage);
@@ -213,8 +218,8 @@ public sealed class RemoteImageCacheService : IDisposable
                     RemoteImageLoadState.Failed,
                     null,
                     errPath,
-                    phW,
-                    phH,
+                    errW,
+                    errH,
                     existing.ErrorMessage);
             }
 
@@ -223,8 +228,8 @@ public sealed class RemoteImageCacheService : IDisposable
                 var loadPath = GetOrCreatePlaceholderPath(
                     urlHash,
                     isError: false,
-                    phW,
-                    phH,
+                    spinnerSize,
+                    spinnerSize,
                     request.AltText,
                     host,
                     errorMessage: null);
@@ -239,8 +244,8 @@ public sealed class RemoteImageCacheService : IDisposable
                     RemoteImageLoadState.Loading,
                     null,
                     loadPath,
-                    phW,
-                    phH,
+                    spinnerSize,
+                    spinnerSize,
                     null);
             }
 
@@ -268,8 +273,8 @@ public sealed class RemoteImageCacheService : IDisposable
         var placeholderPath = GetOrCreatePlaceholderPath(
             urlHash,
             isError: false,
-            phW,
-            phH,
+            spinnerSize,
+            spinnerSize,
             request.AltText,
             host,
             errorMessage: null);
@@ -284,8 +289,8 @@ public sealed class RemoteImageCacheService : IDisposable
             RemoteImageLoadState.Loading,
             null,
             placeholderPath,
-            phW,
-            phH,
+            spinnerSize,
+            spinnerSize,
             null);
     }
 
@@ -672,13 +677,47 @@ public sealed class RemoteImageCacheService : IDisposable
         string? errorMessage)
     {
         var isDark = _isDarkThemeDetector();
-        var stateToken = isError ? "err" : "load";
         var themeToken = isDark ? "d" : "l";
+
+        if (!isError)
+        {
+            var spinnerSize = Math.Clamp(Math.Min(logicalWidth, logicalHeight), 48, 256);
+            var spinnerFileName = string.Create(
+                CultureInfo.InvariantCulture,
+                $"ph_load_{urlHash[..12]}_{spinnerSize}x{spinnerSize}_{themeToken}_v2.gif");
+            var spinnerTargetPath = Path.Combine(_placeholderDirectory, spinnerFileName);
+
+            if (File.Exists(spinnerTargetPath))
+            {
+                return spinnerTargetPath;
+            }
+
+            lock (_placeholderLock)
+            {
+                if (File.Exists(spinnerTargetPath))
+                {
+                    return spinnerTargetPath;
+                }
+
+                if (ImagePlaceholderRenderer.EnsureLoadingSpinnerFile(spinnerTargetPath, spinnerSize, isDark))
+                {
+                    if (Interlocked.Increment(ref _placeholderWritesSincePrune) % 24 == 0)
+                    {
+                        PrunePlaceholdersIfNeeded();
+                    }
+
+                    return spinnerTargetPath;
+                }
+
+                return File.Exists(spinnerTargetPath) ? spinnerTargetPath : null;
+            }
+        }
+
         var captionSeed = $"{AppLocalization.CurrentLanguageTag}|{altText?.Trim() ?? string.Empty}|{host ?? string.Empty}|{errorMessage?.Trim() ?? string.Empty}";
         var captionHash = ComputeShortHash(captionSeed, 8);
         var fileName = string.Create(
             CultureInfo.InvariantCulture,
-            $"ph_{stateToken}_{urlHash[..12]}_{logicalWidth}x{logicalHeight}_{themeToken}_{captionHash}.png");
+            $"ph_err_{urlHash[..12]}_{logicalWidth}x{logicalHeight}_{themeToken}_{captionHash}.png");
         var targetPath = Path.Combine(_placeholderDirectory, fileName);
 
         if (File.Exists(targetPath))
@@ -699,7 +738,7 @@ public sealed class RemoteImageCacheService : IDisposable
                     logicalWidth,
                     logicalHeight,
                     isDark,
-                    isError,
+                    isError: true,
                     altText,
                     host,
                     errorMessage);

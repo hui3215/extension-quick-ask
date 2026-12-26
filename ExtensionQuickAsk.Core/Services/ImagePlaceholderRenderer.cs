@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using ExtensionQuickAsk.Core.Charts;
 using ExtensionQuickAsk.Core.Localization;
@@ -5,9 +6,9 @@ using ExtensionQuickAsk.Core.Localization;
 namespace ExtensionQuickAsk.Core.Services;
 
 /// <summary>
-/// Renders crisp Fluent 2 skeleton loading and error placeholder PNG images in-process
-/// via <see cref="NativeGdiPlusChartCanvas"/> so slow or failed remote images reserve
-/// stable layout space inside PowerToys Command Palette's <c>MarkdownContent</c>.
+/// Renders animated SVG-style loading spinner GIFs (synthesized directly from the canonical SVG
+/// specification so rotation and pulse animations play natively in WinUI 3 <c>BitmapImage</c>)
+/// and Fluent 2 error placeholder PNG cards for slow or failed images inside PowerToys Command Palette.
 /// </summary>
 public static class ImagePlaceholderRenderer
 {
@@ -16,10 +17,457 @@ public static class ImagePlaceholderRenderer
     public const int DefaultCompactWidth = 220;
     public const int DefaultCompactHeight = 130;
 
+    public const int DefaultSpinnerBlockSize = 160;
+    public const int DefaultSpinnerCompactSize = 96;
+    public const int DefaultMermaidSpinnerSize = 120;
+
+    public const int SpinnerFrameCount = 120;
+    public const ushort SpinnerFrameDelayCentiseconds = 5; // 50ms -> 20fps, 120 frames = 6.0s = LCM(1.5s, 1.2s)
+
     private const int MinWidth = 140;
     private const int MaxWidth = 560;
     private const int MinHeight = 96;
     private const int MaxHeight = 320;
+    private const int MinSpinnerSize = 64;
+    private const int MaxSpinnerSize = 256;
+
+    private const int TrackPaletteStart = 1;
+    private const int TrackPaletteCount = 16;
+    private const int DotPaletteStart = TrackPaletteStart + TrackPaletteCount; // 17
+    private const int DotPaletteCount = 32;
+    private const int ArcPaletteStart = DotPaletteStart + DotPaletteCount; // 49
+    private const int ArcHueBuckets = 23;
+    private const int ArcAlphaSteps = 9; // 49 + 23 * 9 = 256
+
+    private static readonly ConcurrentDictionary<(int Size, bool IsDark), byte[]> SpinnerGifCache = new();
+
+    /// <summary>
+    /// Canonical SVG loading spinner design (160x160 rotating gradient arc + pulsing center dot).
+    /// </summary>
+    public const string LoadingSpinnerSvg = """
+        <svg xmlns="http://www.w3.org/2000/svg"
+             viewBox="0 0 160 160" width="160" height="160">
+          <defs>
+            <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#60A5FA"/>
+              <stop offset="55%" stop-color="#818CF8"/>
+              <stop offset="100%" stop-color="#22D3EE"/>
+            </linearGradient>
+          </defs>
+
+          <circle cx="80" cy="80" r="53"
+                  fill="none" stroke="#64748B"
+                  stroke-width="5" opacity=".25"/>
+
+          <circle cx="80" cy="80" r="53"
+                  fill="none" stroke="url(#g)"
+                  stroke-width="5" stroke-linecap="round"
+                  stroke-dasharray="90 243">
+            <animateTransform attributeName="transform"
+              type="rotate" from="0 80 80"
+              to="360 80 80" dur="1.5s"
+              repeatCount="indefinite"/>
+          </circle>
+
+          <circle cx="80" cy="80" r="7" fill="#60A5FA">
+            <animate attributeName="r"
+              values="5;9;5" dur="1.2s"
+              repeatCount="indefinite"/>
+            <animate attributeName="opacity"
+              values=".6;1;.6" dur="1.2s"
+              repeatCount="indefinite"/>
+          </circle>
+        </svg>
+        """;
+
+    public static string RenderLoadingSvg() => LoadingSpinnerSvg;
+
+    public static int ResolveLoadingSpinnerSize(
+        int? widthHint,
+        int? heightHint,
+        bool isCompactContext,
+        string? remoteUrl = null)
+    {
+        var defaultCap = isCompactContext ? DefaultSpinnerCompactSize : DefaultSpinnerBlockSize;
+        var inferredWidth = widthHint;
+        if (!inferredWidth.HasValue && !string.IsNullOrWhiteSpace(remoteUrl))
+        {
+            inferredWidth = TryReadUrlWidthHint(remoteUrl);
+        }
+
+        int? explicitMin = (inferredWidth, heightHint) switch
+        {
+            (int w, int h) => Math.Min(w, h),
+            (int w, null) => w,
+            (null, int h) => h,
+            _ => null,
+        };
+
+        var target = explicitMin.HasValue
+            ? Math.Clamp(explicitMin.Value, MinSpinnerSize, defaultCap)
+            : defaultCap;
+
+        // Snap to 8px buckets for higher memory & disk cache reuse
+        return Math.Clamp((int)Math.Round(target / 8.0) * 8, MinSpinnerSize, defaultCap);
+    }
+
+    /// <summary>
+    /// Renders (and memoizes) a seamless transparent GIF89a animation faithfully reproducing
+    /// <see cref="LoadingSpinnerSvg"/> (1.5s rotating gradient arc + 1.2s pulsing center dot,
+    /// 6.0s exact LCM loop at 20 fps) with theme-calibrated edge matting for crisp WinUI 3 display.
+    /// </summary>
+    public static byte[] RenderLoadingSpinnerGif(int logicalSize = DefaultSpinnerBlockSize, bool isDark = true)
+    {
+        var size = Math.Clamp(logicalSize, 48, MaxSpinnerSize);
+        return SpinnerGifCache.GetOrAdd((size, isDark), static key => BuildSpinnerGifBytes(key.Size, key.IsDark));
+    }
+
+    public static bool EnsureLoadingSpinnerFile(string targetPath, int logicalSize, bool isDark)
+    {
+        if (string.IsNullOrWhiteSpace(targetPath))
+        {
+            return false;
+        }
+
+        if (File.Exists(targetPath))
+        {
+            try
+            {
+                if (new FileInfo(targetPath).Length > 64)
+                {
+                    return true;
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        try
+        {
+            var dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            var bytes = RenderLoadingSpinnerGif(logicalSize, isDark);
+            var tmp = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllBytes(tmp, bytes);
+                File.Move(tmp, targetPath, overwrite: true);
+                return true;
+            }
+            catch
+            {
+                try
+                {
+                    if (File.Exists(tmp))
+                    {
+                        File.Delete(tmp);
+                    }
+                }
+                catch
+                {
+                }
+
+                throw;
+            }
+        }
+        catch
+        {
+            return File.Exists(targetPath);
+        }
+    }
+
+    private static byte[] BuildSpinnerGifBytes(int size, bool isDark)
+    {
+        var (bgR, bgG, bgB) = isDark ? (32f, 32f, 32f) : (243f, 243f, 243f);
+        var palette = BuildSpinnerPalette(bgR, bgG, bgB);
+
+        const float svgViewport = 160f;
+        const float center = 80f;
+        const float ringRadius = 53f;
+        const float halfStroke = 2.5f;
+        const float arcSweepRad = 90f / ringRadius; // dasharray="90 243" on r=53 (circumference 333.01)
+        const float trackOpacity = 0.25f;
+
+        const float trackR = 100f; // #64748B
+        const float trackG = 116f;
+        const float trackB = 139f;
+
+        var scaleToSvg = svgViewport / size;
+        var pxStep = scaleToSvg;
+        var invPxStep = 1f / pxStep;
+
+        // Compute tight active ring bounding box to skip exterior transparent math while keeping every GIF
+        // frame full size x size so WinRT BitmapDecoder always reports exact logical dimensions.
+        var minPixel = Math.Max(0, (int)Math.Floor((center - (ringRadius + halfStroke + 2.5f)) * size / svgViewport));
+        var maxPixel = Math.Min(size, (int)Math.Ceiling((center + (ringRadius + halfStroke + 2.5f)) * size / svgViewport));
+
+        var arcEndX = ringRadius * MathF.Cos(arcSweepRad);
+        var arcEndY = ringRadius * MathF.Sin(arcSweepRad);
+        var outerRingSkip = ringRadius + halfStroke + pxStep;
+        var innerRingSkip = ringRadius - halfStroke - pxStep;
+        var maxDotSkip = 9f + pxStep;
+
+        using var encoder = new AnimatedGifEncoder(size, size, palette, transparentIndex: 0, loopCount: 0);
+        var framePixels = new byte[size * size];
+
+        for (var frame = 0; frame < SpinnerFrameCount; frame++)
+        {
+            var t = frame * (SpinnerFrameDelayCentiseconds * 0.01f); // seconds
+
+            // Arc rotation: 0 -> 360 deg in 1.5s clockwise
+            var rotRad = (t / 1.5f) * (2f * MathF.PI);
+            var cosRot = MathF.Cos(rotRad);
+            var sinRot = MathF.Sin(rotRad);
+
+            // Center dot pulse: r 5->9->5 and opacity 0.6->1.0->0.6 in 1.2s
+            var pulsePhase = (t % 1.2f) / 1.2f;
+            var tri = pulsePhase < 0.5f ? (pulsePhase * 2f) : ((1f - pulsePhase) * 2f);
+            var dotRadius = 5f + (4f * tri);
+            var dotOpacity = 0.6f + (0.4f * tri);
+
+            Array.Clear(framePixels);
+
+            for (var py = minPixel; py < maxPixel; py++)
+            {
+                var sy = (py + 0.5f) * scaleToSvg;
+                var dy = sy - center;
+                var dySq = dy * dy;
+                var rowOffset = py * size;
+
+                for (var px = minPixel; px < maxPixel; px++)
+                {
+                    var sx = (px + 0.5f) * scaleToSvg;
+                    var dx = sx - center;
+                    var distSq = (dx * dx) + dySq;
+
+                    // Fast reject transparent exterior and transparent interior annulus
+                    if (distSq > outerRingSkip * outerRingSkip)
+                    {
+                        continue;
+                    }
+
+                    if (distSq < innerRingSkip * innerRingSkip && distSq > maxDotSkip * maxDotSkip)
+                    {
+                        continue;
+                    }
+
+                    var dist = MathF.Sqrt(distSq);
+
+                    // 1. Center pulsing dot (inside inner ring)
+                    if (dist <= maxDotSkip)
+                    {
+                        var covDot = Math.Clamp(0.5f - ((dist - dotRadius) * invPxStep), 0f, 1f);
+                        var alphaDot = covDot * dotOpacity;
+                        if (alphaDot >= 0.03f)
+                        {
+                            var idx = DotPaletteStart + Math.Clamp((int)MathF.Round((alphaDot * DotPaletteCount) - 1f), 0, DotPaletteCount - 1);
+                            framePixels[rowOffset + px] = (byte)idx;
+                        }
+
+                        continue;
+                    }
+
+                    // 2. Track circle (r=53, stroke-width=5, opacity=0.25)
+                    var dTrack = MathF.Abs(dist - ringRadius) - halfStroke;
+                    var covTrack = Math.Clamp(0.5f - (dTrack * invPxStep), 0f, 1f);
+                    var alphaTrack = covTrack * trackOpacity;
+
+                    // 3. Rotating gradient arc (r=53, stroke-width=5, round caps, dasharray="90 243")
+                    // Transform screen offset into the unrotated circle's local frame
+                    var lx = (dx * cosRot) + (dy * sinRot);
+                    var ly = (-dx * sinRot) + (dy * cosRot);
+                    var theta = MathF.Atan2(ly, lx);
+                    if (theta < 0f)
+                    {
+                        theta += 2f * MathF.PI;
+                    }
+
+                    float distToArcCenterline;
+                    if (theta <= arcSweepRad)
+                    {
+                        distToArcCenterline = MathF.Abs(dist - ringRadius);
+                    }
+                    else
+                    {
+                        var dStartSq = ((lx - ringRadius) * (lx - ringRadius)) + (ly * ly);
+                        var dEndSq = ((lx - arcEndX) * (lx - arcEndX)) + ((ly - arcEndY) * (ly - arcEndY));
+                        distToArcCenterline = MathF.Sqrt(MathF.Min(dStartSq, dEndSq));
+                    }
+
+                    var covArc = Math.Clamp(0.5f - ((distToArcCenterline - halfStroke) * invPxStep), 0f, 1f);
+
+                    if (covArc <= 0.001f)
+                    {
+                        if (alphaTrack >= 0.02f)
+                        {
+                            var trackNorm = alphaTrack / trackOpacity;
+                            var idx = TrackPaletteStart + Math.Clamp((int)MathF.Round((trackNorm * TrackPaletteCount) - 1f), 0, TrackPaletteCount - 1);
+                            framePixels[rowOffset + px] = (byte)idx;
+                        }
+
+                        continue;
+                    }
+
+                    // Evaluate linearGradient g (x1=0,y1=0 -> x2=1,y2=1 on objectBoundingBox [-53,+53])
+                    var u = (lx + ringRadius) / (2f * ringRadius);
+                    var v = (ly + ringRadius) / (2f * ringRadius);
+                    var gradT = Math.Clamp((u + v) * 0.5f, 0f, 1f);
+                    var (arcR, arcG, arcB) = SampleSpinnerGradient(gradT);
+
+                    // Composite arc over track over theme backdrop
+                    var baseR = (trackR * alphaTrack) + (bgR * (1f - alphaTrack));
+                    var baseG = (trackG * alphaTrack) + (bgG * (1f - alphaTrack));
+                    var baseB = (trackB * alphaTrack) + (bgB * (1f - alphaTrack));
+
+                    var outA = covArc + (alphaTrack * (1f - covArc));
+                    if (outA < 0.03f)
+                    {
+                        continue;
+                    }
+
+                    var compR = (arcR * covArc) + (baseR * (1f - covArc));
+                    var compG = (arcG * covArc) + (baseG * (1f - covArc));
+                    var compB = (arcB * covArc) + (baseB * (1f - covArc));
+
+                    var hueIdx = Math.Clamp((int)MathF.Round(gradT * (ArcHueBuckets - 1)), 0, ArcHueBuckets - 1);
+                    framePixels[rowOffset + px] = MatchArcPaletteIndex(palette, compR, compG, compB, hueIdx);
+                }
+            }
+
+            encoder.AddFrame(0, 0, size, size, framePixels, SpinnerFrameDelayCentiseconds);
+        }
+
+        return encoder.Finish();
+    }
+
+    private static byte[] BuildSpinnerPalette(float bgR, float bgG, float bgB)
+    {
+        var palette = new byte[256 * 3];
+
+        // Index 0: transparent key color
+        SetPaletteEntry(palette, 0, bgR, bgG, bgB);
+
+        // Indices 1..16: #64748B track ramp (0..25% opacity over theme backdrop)
+        for (var i = 0; i < TrackPaletteCount; i++)
+        {
+            var a = ((i + 1) / (float)TrackPaletteCount) * 0.25f;
+            SetPaletteEntry(
+                palette,
+                TrackPaletteStart + i,
+                (100f * a) + (bgR * (1f - a)),
+                (116f * a) + (bgG * (1f - a)),
+                (139f * a) + (bgB * (1f - a)));
+        }
+
+        // Indices 17..48: #60A5FA center pulsing dot ramp (0..100% opacity over theme backdrop)
+        for (var i = 0; i < DotPaletteCount; i++)
+        {
+            var a = (i + 1) / (float)DotPaletteCount;
+            SetPaletteEntry(
+                palette,
+                DotPaletteStart + i,
+                (96f * a) + (bgR * (1f - a)),
+                (165f * a) + (bgG * (1f - a)),
+                (250f * a) + (bgB * (1f - a)));
+        }
+
+        // Indices 49..255: 23 gradient hues x 9 alpha matte steps
+        for (var h = 0; h < ArcHueBuckets; h++)
+        {
+            var gradT = h / (float)(ArcHueBuckets - 1);
+            var (gr, gg, gb) = SampleSpinnerGradient(gradT);
+            for (var s = 0; s < ArcAlphaSteps; s++)
+            {
+                var a = (s + 1) / (float)ArcAlphaSteps;
+                var idx = ArcPaletteStart + (h * ArcAlphaSteps) + s;
+                SetPaletteEntry(
+                    palette,
+                    idx,
+                    (gr * a) + (bgR * (1f - a)),
+                    (gg * a) + (bgG * (1f - a)),
+                    (gb * a) + (bgB * (1f - a)));
+            }
+        }
+
+        return palette;
+    }
+
+    private static (float R, float G, float B) SampleSpinnerGradient(float t)
+    {
+        // 0%: #60A5FA (96, 165, 250) -> 55%: #818CF8 (129, 140, 248) -> 100%: #22D3EE (34, 211, 238)
+        if (t <= 0.55f)
+        {
+            var k = t / 0.55f;
+            return (
+                96f + ((129f - 96f) * k),
+                165f + ((140f - 165f) * k),
+                250f + ((248f - 250f) * k));
+        }
+        else
+        {
+            var k = (t - 0.55f) / 0.45f;
+            return (
+                129f + ((34f - 129f) * k),
+                140f + ((211f - 140f) * k),
+                248f + ((238f - 248f) * k));
+        }
+    }
+
+    private static byte MatchArcPaletteIndex(byte[] palette, float r, float g, float b, int hueIdx)
+    {
+        var bestIdx = ArcPaletteStart + (hueIdx * ArcAlphaSteps) + (ArcAlphaSteps - 1);
+        var bestDist = float.MaxValue;
+
+        var baseIdx = ArcPaletteStart + (hueIdx * ArcAlphaSteps);
+        for (var s = 0; s < ArcAlphaSteps; s++)
+        {
+            var idx = baseIdx + s;
+            var off = idx * 3;
+            var dr = r - palette[off];
+            var dg = g - palette[off + 1];
+            var db = b - palette[off + 2];
+            var d = (dr * dr) + (dg * dg) + (db * db);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                bestIdx = idx;
+            }
+        }
+
+        // Also check track ramp entries so low-coverage arc caps blend seamlessly into the track ring
+        for (var i = 0; i < TrackPaletteCount; i++)
+        {
+            var idx = TrackPaletteStart + i;
+            var off = idx * 3;
+            var dr = r - palette[off];
+            var dg = g - palette[off + 1];
+            var db = b - palette[off + 2];
+            var d = (dr * dr) + (dg * dg) + (db * db);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                bestIdx = idx;
+            }
+        }
+
+        return (byte)bestIdx;
+    }
+
+    private static void SetPaletteEntry(byte[] palette, int index, float r, float g, float b)
+    {
+        var off = index * 3;
+        palette[off] = (byte)Math.Clamp((int)MathF.Round(r), 0, 255);
+        palette[off + 1] = (byte)Math.Clamp((int)MathF.Round(g), 0, 255);
+        palette[off + 2] = (byte)Math.Clamp((int)MathF.Round(b), 0, 255);
+    }
 
     public static (int LogicalWidth, int LogicalHeight) ResolveDimensions(
         int? widthHint,

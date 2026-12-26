@@ -29,11 +29,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 {
     private readonly AppServices _services;
     private readonly MarkdownContent _markdownContent = new(UiStrings.ChatLoadingMarkdown);
-    private readonly PlainTextContent _streamingContent = new()
-    {
-        FontFamily = FontFamily.UserInterface,
-        WrapWords = true,
-    };
+    private readonly StreamingMarkdownCadence _streamingCadence = new();
     private readonly Lock _refreshLock = new();
     private readonly StatusMessage _streamingStatusMessage = new()
     {
@@ -55,7 +51,13 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private bool? _collapseReasoningOverride;
     private long _mermaidRevision;
     private long _remoteImageRevision;
+    private bool _prefixHasPendingMermaid;
     private bool _prefixHasPendingRemoteImages;
+    private bool _activeHasPendingMermaid;
+    private bool _activeHasPendingRemoteImages;
+    private bool _forceNextStreamingRender;
+    private int _streamingFlushGeneration;
+    private bool _streamingFlushScheduled;
 
     // Stable historical prefix cache to avoid rescanning Mermaid/code blocks on every streaming tick
     private readonly AdaptiveCardObjectPool _cardPool = new();
@@ -66,7 +68,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private string _activeTurnHeaderKey = string.Empty;
     private IContent? _activeTurnHeaderCard;
     private bool _isStreamingLayoutActive;
-    private string _lastStreamingText = string.Empty;
+    private string _lastStreamingMarkdown = string.Empty;
     private string _lastStaticMarkdown = string.Empty;
     private IReadOnlyList<ExtractedMarkdownImage> _lastRenderedImages = [];
 
@@ -179,6 +181,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _activeTurnHeaderCard = null;
             _cardPool.Clear();
             _isStreamingLayoutActive = false;
+            _lastStreamingMarkdown = string.Empty;
+            _streamingCadence.Reset();
+            CancelDeferredStreamingFlushLocked();
             _lastStaticMarkdown = string.Empty;
             _lastBuiltCommandsStatus = (SessionRunStatus)(-1);
             _lastBuiltImagesSignature = string.Empty;
@@ -208,6 +213,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _activeTurnHeaderCard = null;
             _cardPool.Clear();
             _isStreamingLayoutActive = false;
+            _lastStreamingMarkdown = string.Empty;
+            _streamingCadence.Reset();
+            CancelDeferredStreamingFlushLocked();
             _lastStaticMarkdown = string.Empty;
             activeId = _sessionId;
         }
@@ -242,6 +250,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         var updateDetailsAndCommands = false;
         Details? nextDetails = null;
         IContextItem[]? nextCommands = null;
+        string? nextMarkdownBody = null;
 
         lock (_refreshLock)
         {
@@ -259,13 +268,20 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 updateDetailsAndCommands = true;
                 nextDetails = null;
                 nextCommands = [];
-                _markdownContent.Body = UiStrings.ChatSessionDeletedBody;
+                nextMarkdownBody = UiStrings.ChatSessionDeletedBody;
                 _contentItems = [_markdownContent];
                 _isStreamingLayoutActive = false;
+                _lastStreamingMarkdown = string.Empty;
+                _streamingCadence.Reset();
+                CancelDeferredStreamingFlushLocked();
                 _lastStaticMarkdown = string.Empty;
                 _lastRenderedImages = [];
                 _lastBuiltImagesSignature = string.Empty;
+                _prefixHasPendingMermaid = false;
                 _prefixHasPendingRemoteImages = false;
+                _activeHasPendingMermaid = false;
+                _activeHasPendingRemoteImages = false;
+                _forceNextStreamingRender = false;
                 shouldRaiseItemsChanged = !suppressItemsChanged;
                 itemCount = _contentItems.Length;
             }
@@ -319,7 +335,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     live,
                     stats,
                     global,
-                    formatOptions);
+                    formatOptions,
+                    out nextMarkdownBody);
 
                 if (structureChanged && !suppressItemsChanged)
                 {
@@ -377,6 +394,11 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         // and tolerate transient RPC disconnects during host reload/navigation.
         try
         {
+            if (nextMarkdownBody is not null)
+            {
+                _markdownContent.Body = nextMarkdownBody;
+            }
+
             if (updateDetailsAndCommands)
             {
                 Details = nextDetails;
@@ -460,10 +482,16 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _activeTurnHeaderCard = null;
         _cardPool.Clear();
         _isStreamingLayoutActive = false;
-        _lastStreamingText = string.Empty;
+        _lastStreamingMarkdown = string.Empty;
+        _streamingCadence.Reset();
+        CancelDeferredStreamingFlushLocked();
         _lastStaticMarkdown = string.Empty;
         _lastRenderedImages = [];
+        _prefixHasPendingMermaid = false;
         _prefixHasPendingRemoteImages = false;
+        _activeHasPendingMermaid = false;
+        _activeHasPendingRemoteImages = false;
+        _forceNextStreamingRender = false;
         _lastBuiltCommandsStatus = (SessionRunStatus)(-1);
         _lastBuiltImagesSignature = string.Empty;
         _followUpForm = null;
@@ -646,8 +674,10 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         ChatRuntimeSnapshot? live,
         ContextWindowStats stats,
         GlobalChatSettings global,
-        ConversationFormatOptions formatOptions)
+        ConversationFormatOptions formatOptions,
+        out string? nextMarkdownBody)
     {
+        nextMarkdownBody = null;
         var renderFlags = global.GetRenderFeatureFlags();
         var renderFlagSig = renderFlags.ComputeCacheSignature();
 
@@ -677,24 +707,38 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         stableSlice[i] = recentMessages[i];
                     }
 
+                    var prefixPendingMermaid = false;
                     var prefixPendingRemote = false;
+                    MermaidCacheEntry ResolvePrefixMermaid(string code)
+                    {
+                        var entry = _services.MermaidRenderer.GetOrQueueRender(code, global);
+                        if (entry.State == MermaidRenderState.Rendering)
+                        {
+                            prefixPendingMermaid = true;
+                        }
+
+                        return entry;
+                    }
+
+                    RemoteImageResolution ResolvePrefixRemote(RemoteImageRequest req)
+                    {
+                        var res = _services.RemoteImageCache.ResolveOrQueue(req);
+                        if (res.State == RemoteImageLoadState.Loading)
+                        {
+                            prefixPendingRemote = true;
+                        }
+
+                        return res;
+                    }
+
                     prefixBuilder.Append(MarkdownConversationFormatter.FormatMessagesSegment(
                         session,
                         stableSlice,
                         liveSnapshot: null,
-                        code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                        ResolvePrefixMermaid,
                         formatOptions,
                         _services.DataUriImageCache.MaterializeDataUri,
-                        req =>
-                        {
-                            var res = _services.RemoteImageCache.ResolveOrQueue(req);
-                            if (res.State == RemoteImageLoadState.Loading)
-                            {
-                                prefixPendingRemote = true;
-                            }
-
-                            return res;
-                        }));
+                        ResolvePrefixRemote));
 
                     _cachedPrefixKey = key;
                     _cachedPrefixMarkdown = prefixBuilder.ToString();
@@ -704,24 +748,16 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         stableSlice,
                         global,
                         formatOptions,
-                        code => _services.MermaidRenderer.GetOrQueueRender(code, global),
+                        ResolvePrefixMermaid,
                         _services.DataUriImageCache.MaterializeDataUri,
-                        req =>
-                        {
-                            var res = _services.RemoteImageCache.ResolveOrQueue(req);
-                            if (res.State == RemoteImageLoadState.Loading)
-                            {
-                                prefixPendingRemote = true;
-                            }
-
-                            return res;
-                        },
+                        ResolvePrefixRemote,
                         _cardPool,
                         _reasoningExpandedByMessageId,
                         OnReasoningPanelToggled,
                         prefixBannerMarkdown: session.TurnCount > global.MaxRenderedTurns
                             ? UiStrings.ChatHistoryTruncatedNotice(global.MaxRenderedTurns, session.TurnCount)
                             : null);
+                    _prefixHasPendingMermaid = prefixPendingMermaid;
                     _prefixHasPendingRemoteImages = prefixPendingRemote;
                     prefixRebuilt = true;
                 }
@@ -731,6 +767,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 _cachedPrefixKey = string.Empty;
                 _cachedPrefixMarkdown = string.Empty;
                 _cachedPrefixItems = [];
+                _prefixHasPendingMermaid = false;
                 _prefixHasPendingRemoteImages = false;
                 prefixRebuilt = true;
             }
@@ -746,27 +783,79 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 activeHeaderChanged = true;
             }
 
-            // Stream active turn through native PlainTextContent (zero MarkdownTextBlock / InlineUIContainer
-            // visual-tree teardown on streaming ticks, eliminating WinUI 3 LayoutCycleException 0x802B0014).
-            // Full Adaptive Prose, VitePress code cards, reasoning panel, and citations render cleanly on completion.
-            var nextStreamingText = MarkdownConversationFormatter.FormatStreamingPlainText(
-                live.CurrentContent,
-                live.CurrentReasoning,
-                live.ElapsedMs,
-                formatOptions.CollapseCompletedReasoning,
-                live.ActiveToolStatus);
-            if (!string.Equals(_lastStreamingText, nextStreamingText, StringComparison.Ordinal))
+            // Stream active turn in-place via MarkdownContent (zero mid-stream RaiseItemsChanged) with
+            // adaptive cadence throttling + trailing-edge flush so headings, code blocks, closed Mermaid
+            // diagrams, and images render live while keeping WinUI 3 layout passes calm.
+            var closedFenceCount = StreamingMarkdownCadence.CountClosedFences(live.CurrentContent);
+            var forceNow = !_isStreamingLayoutActive || _forceNextStreamingRender || prefixRebuilt || activeHeaderChanged;
+            var nowTick = Environment.TickCount64;
+            var cadence = _streamingCadence.Evaluate(
+                live.CurrentContent?.Length ?? 0,
+                closedFenceCount,
+                live.ActiveToolStatus,
+                nowTick,
+                forceImmediate: forceNow);
+
+            if (cadence.ShouldRenderNow)
             {
-                _lastStreamingText = nextStreamingText;
-                _streamingContent.Text = nextStreamingText;
+                _forceNextStreamingRender = false;
+                CancelDeferredStreamingFlushLocked();
+
+                var activePendingMermaid = false;
+                var activePendingRemote = false;
+                var rawStreamingMd = MarkdownConversationFormatter.FormatStreamingMarkdown(
+                    live.CurrentContent,
+                    live.CurrentReasoning,
+                    live.ElapsedMs,
+                    formatOptions.CollapseCompletedReasoning,
+                    code =>
+                    {
+                        var entry = _services.MermaidRenderer.GetOrQueueRender(code, global);
+                        if (entry.State == MermaidRenderState.Rendering)
+                        {
+                            activePendingMermaid = true;
+                        }
+
+                        return entry;
+                    },
+                    _services.DataUriImageCache.MaterializeDataUri,
+                    req =>
+                    {
+                        var res = _services.RemoteImageCache.ResolveOrQueue(req);
+                        if (res.State == RemoteImageLoadState.Loading)
+                        {
+                            activePendingRemote = true;
+                        }
+
+                        return res;
+                    },
+                    live.ActiveToolStatus);
+
+                var preparedStreamingMd = RichContentBuilder.PrepareProseForMarkdownContent(rawStreamingMd, renderFlags);
+                _activeHasPendingMermaid = activePendingMermaid;
+                _activeHasPendingRemoteImages = activePendingRemote;
+                _streamingCadence.MarkRendered(closedFenceCount, live.ActiveToolStatus, nowTick);
+
+                if (!string.Equals(_lastStreamingMarkdown, preparedStreamingMd, StringComparison.Ordinal))
+                {
+                    _lastStreamingMarkdown = preparedStreamingMd;
+                    nextMarkdownBody = preparedStreamingMd;
+                }
+            }
+            else
+            {
+                ScheduleDeferredStreamingFlushLocked(cadence.RetryAfterMs);
             }
 
             if (!_isStreamingLayoutActive || prefixRebuilt || activeHeaderChanged)
             {
-                _lastRenderedImages = string.IsNullOrEmpty(_cachedPrefixMarkdown)
+                var combinedForImages = string.IsNullOrEmpty(_cachedPrefixMarkdown)
+                    ? _lastStreamingMarkdown
+                    : $"{_cachedPrefixMarkdown}\n\n{_lastStreamingMarkdown}";
+                _lastRenderedImages = string.IsNullOrEmpty(combinedForImages)
                     ? []
                     : MarkdownImageProcessor.ExtractAllImages(
-                        _cachedPrefixMarkdown,
+                        combinedForImages,
                         localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
 
                 var nextItems = new List<IContent>(_cachedPrefixItems.Count + 3);
@@ -776,7 +865,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     nextItems.Add(_activeTurnHeaderCard);
                 }
 
-                nextItems.Add(_streamingContent);
+                nextItems.Add(_markdownContent);
                 nextItems.Add(EnsureFollowUpFormLocked());
                 _contentItems = [.. nextItems];
                 _isStreamingLayoutActive = true;
@@ -788,10 +877,16 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         }
 
         // Non-streaming / finalized state: always render structured messages so model brand logos appear cleanly.
+        _prefixHasPendingMermaid = false;
         _prefixHasPendingRemoteImages = false;
+        _activeHasPendingMermaid = false;
+        _activeHasPendingRemoteImages = false;
+        _forceNextStreamingRender = false;
         _activeTurnHeaderKey = string.Empty;
         _activeTurnHeaderCard = null;
-        _lastStreamingText = string.Empty;
+        _lastStreamingMarkdown = string.Empty;
+        _streamingCadence.Reset();
+        CancelDeferredStreamingFlushLocked();
         var fullMarkdown = MarkdownConversationFormatter.FormatConversation(
             session,
             recentMessages,
@@ -835,7 +930,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 : null);
         if (structuredItems.Count == 0)
         {
-            _markdownContent.Body = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
+            nextMarkdownBody = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);
             structuredItems.Add(_markdownContent);
         }
 
@@ -963,6 +1058,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
     private void OnDiagramRendered()
     {
+        var shouldRefresh = false;
         lock (_refreshLock)
         {
             if (_disposed || !_isActive || string.IsNullOrWhiteSpace(_sessionId))
@@ -970,15 +1066,38 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 return;
             }
 
-            _mermaidRevision++;
-            _cachedPrefixKey = string.Empty;
+            if (_isStreamingLayoutActive)
+            {
+                if (_prefixHasPendingMermaid)
+                {
+                    _mermaidRevision++;
+                    _cachedPrefixKey = string.Empty;
+                    shouldRefresh = true;
+                }
+
+                if (_activeHasPendingMermaid)
+                {
+                    _forceNextStreamingRender = true;
+                    shouldRefresh = true;
+                }
+            }
+            else
+            {
+                _mermaidRevision++;
+                _cachedPrefixKey = string.Empty;
+                shouldRefresh = true;
+            }
         }
 
-        RefreshView(rebuildCommands: false);
+        if (shouldRefresh)
+        {
+            RefreshView(rebuildCommands: false);
+        }
     }
 
     private void OnRemoteImageUpdated()
     {
+        var shouldRefresh = false;
         lock (_refreshLock)
         {
             if (_disposed || !_isActive || string.IsNullOrWhiteSpace(_sessionId))
@@ -986,14 +1105,83 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 return;
             }
 
-            if (_prefixHasPendingRemoteImages)
+            if (_isStreamingLayoutActive)
             {
-                _remoteImageRevision++;
-                _cachedPrefixKey = string.Empty;
+                if (_prefixHasPendingRemoteImages)
+                {
+                    _remoteImageRevision++;
+                    _cachedPrefixKey = string.Empty;
+                    shouldRefresh = true;
+                }
+
+                if (_activeHasPendingRemoteImages)
+                {
+                    _forceNextStreamingRender = true;
+                    shouldRefresh = true;
+                }
+            }
+            else
+            {
+                if (_prefixHasPendingRemoteImages)
+                {
+                    _remoteImageRevision++;
+                    _cachedPrefixKey = string.Empty;
+                }
+
+                shouldRefresh = true;
             }
         }
 
-        RefreshView(rebuildCommands: false);
+        if (shouldRefresh)
+        {
+            RefreshView(rebuildCommands: false);
+        }
+    }
+
+    private void ScheduleDeferredStreamingFlushLocked(int delayMs)
+    {
+        if (_streamingFlushScheduled || _disposed || !_isActive)
+        {
+            return;
+        }
+
+        _streamingFlushScheduled = true;
+        var generation = _streamingFlushGeneration;
+        var clampedDelay = Math.Clamp(delayMs, 16, StreamingMarkdownCadence.LongIntervalMs);
+
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            try
+            {
+                await System.Threading.Tasks.Task.Delay(clampedDelay).ConfigureAwait(false);
+            }
+            catch
+            {
+                return;
+            }
+
+            var shouldFlush = false;
+            lock (_refreshLock)
+            {
+                if (!_disposed && _isActive && _isStreamingLayoutActive && generation == _streamingFlushGeneration)
+                {
+                    _streamingFlushScheduled = false;
+                    _forceNextStreamingRender = true;
+                    shouldFlush = true;
+                }
+            }
+
+            if (shouldFlush)
+            {
+                RefreshView(rebuildCommands: false);
+            }
+        });
+    }
+
+    private void CancelDeferredStreamingFlushLocked()
+    {
+        _streamingFlushGeneration++;
+        _streamingFlushScheduled = false;
     }
 
     private void SubmitFollowUpPrompt(string prompt, bool clearViaCardReset)
@@ -1025,6 +1213,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             // Prepare streaming transition BEFORE StartPrompt so StartPrompt's Pending notification
             // triggers exactly ONE RaiseItemsChanged (never back-to-back rebuilds).
             _isStreamingLayoutActive = false;
+            _lastStreamingMarkdown = string.Empty;
+            _streamingCadence.Reset();
+            CancelDeferredStreamingFlushLocked();
             _lastStaticMarkdown = string.Empty;
             activeForm = _followUpForm;
         }

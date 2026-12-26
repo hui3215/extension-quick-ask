@@ -503,6 +503,7 @@ public sealed class LocalizationTests
             @"ExtensionQuickAsk.Core\Services\MarkdownImageProcessor.cs",
             @"ExtensionQuickAsk.Core\Services\MemoryRetrievalService.cs",
             @"ExtensionQuickAsk.Core\Services\ModelBrandResolver.cs",
+            @"ExtensionQuickAsk.Core\Services\QueryIntentClassifier.cs",
             @"ExtensionQuickAsk.Core\Services\TodoAiToolExecutor.cs",
             @"ExtensionQuickAsk.Core\Services\TodoQuickInputParser.cs",
             @"ExtensionQuickAsk.Core\Services\TokenUsageReportFormatter.cs",

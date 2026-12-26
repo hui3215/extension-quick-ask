@@ -24,8 +24,8 @@ internal sealed partial class ExtensionCommandSettings : ICommandSettings
 }
 
 /// <summary>
-/// Unified extension settings <see cref="ContentPage"/> placing the compact Diagnostics, Logs &amp;
-/// Backup/Restore Adaptive Card at the top, followed directly by all Toolkit-managed global settings.
+/// Unified extension settings <see cref="ContentPage"/> placing all Toolkit-managed global settings
+/// first, followed by the compact Diagnostics, Logs &amp; Backup/Restore Adaptive Card at the bottom.
 /// </summary>
 internal sealed partial class ExtensionSettingsPage : ContentPage, IDisposable
 {
@@ -57,8 +57,8 @@ internal sealed partial class ExtensionSettingsPage : ContentPage, IDisposable
         _maintenanceForm.RefreshView();
         var toolkitContents = _services.SettingsManager.Settings.ToContent();
         var combined = new IContent[toolkitContents.Length + 1];
-        combined[0] = _maintenanceForm;
-        Array.Copy(toolkitContents, 0, combined, 1, toolkitContents.Length);
+        Array.Copy(toolkitContents, 0, combined, 0, toolkitContents.Length);
+        combined[^1] = _maintenanceForm;
         return combined;
     }
 

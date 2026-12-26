@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading;
 using ExtensionQuickAsk.Core.Localization;
 using ExtensionQuickAsk.Core.Models;
@@ -17,76 +18,105 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 {
     private const string SettingsNamespace = "quickask";
 
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new()
+    {
+        WriteIndented = true,
+    };
+
     private readonly Lock _providerChoicesLock = new();
+    private readonly Lock _hiddenSettingsLock = new();
+
+    // 1. General & Interaction (4)
     private readonly ChoiceSetSetting _language;
+    private readonly ChoiceSetSetting _fallbackRankingMode;
+    private readonly ToggleSetting _hideAfterCopy;
+    private readonly ChoiceSetSetting _notificationMode;
+
+    // 2. Chat & Network (6)
     private readonly ChoiceSetSetting _defaultProvider;
     private readonly TextSetting _defaultSystemPrompt;
     private readonly TextSetting _temperature;
     private readonly TextSetting _timeoutSeconds;
-    private readonly TextSetting _httpProxy;
     private readonly TextSetting _maxContextTurns;
-    private readonly TextSetting _maxRenderedTurns;
-    private readonly TextSetting _streamThrottleMs;
-    private readonly ChoiceSetSetting _notificationMode;
-    private readonly ToggleSetting _silentDesktopNotifications;
-    private readonly ToggleSetting _hideAfterCopy;
+    private readonly TextSetting _httpProxy;
+
+    // 3. Experience, Appearance & Privacy (7)
     private readonly ToggleSetting _collapseReasoningWhenDone;
-    private readonly ChoiceSetSetting _mermaidRenderMode;
-    private readonly ToggleSetting _allowRemoteImageLoading;
-    private readonly ToggleSetting _enableLongTermMemory;
-    private readonly TextSetting _memoryMaxInjectItems;
-    private readonly TextSetting _memoryMaxInjectChars;
-    private readonly ToggleSetting _enableTodoReminders;
-    private readonly ToggleSetting _enableTodoToolsInChat;
-    private readonly ToggleSetting _enableWebSearchToolsInChat;
-    private readonly ChoiceSetSetting _webSearchEngine;
-    private readonly TextSetting _webSearchMaxResults;
-    private readonly ToggleSetting _showEstimatedCostInTokenStats;
-    private readonly ToggleSetting _enableAdaptiveProseRendering;
-    private readonly ToggleSetting _enableFluentCodeCard;
     private readonly ChoiceSetSetting _codeBlockStyle;
     private readonly ToggleSetting _showCodeLineNumbers;
-    private readonly ToggleSetting _enableFluentReasoningPanel;
-    private readonly ToggleSetting _enableCitationPills;
-    private readonly ToggleSetting _enableNativeMermaidEngine;
-    private readonly ToggleSetting _enableMermaidLenientMode;
-    private readonly ToggleSetting _enableNativeMathRendering;
-    private readonly ToggleSetting _showRenderDebugger;
+    private readonly ToggleSetting _enableLongTermMemory;
+    private readonly ToggleSetting _enableTodoReminders;
+    private readonly ToggleSetting _allowRemoteImageLoading;
+    private readonly ChoiceSetSetting _mermaidRenderMode;
+
+    // Managed exclusively in dedicated in-extension pages (ToolsListPage / WebSearchConfigListPage),
+    // persisted in the same settings.json without cluttering the main Command Palette Settings form.
+    private bool _enableTodoToolsInChat = GlobalChatSettings.Default.EnableTodoToolsInChat;
+    private bool _enableWebSearchToolsInChat = GlobalChatSettings.Default.EnableWebSearchToolsInChat;
+    private string _webSearchEngine = GlobalChatSettings.Default.WebSearchEngine;
+    private int _webSearchMaxResults = GlobalChatSettings.Default.WebSearchMaxResults;
+
     private IReadOnlyList<ProviderConfig>? _lastSyncedProviders;
 
     public GlobalSettingsManager()
     {
         FilePath = Path.Combine(Utilities.BaseSettingsPath("ExtensionQuickAsk"), "settings.json");
 
-        var (persistedLanguage, persistedDefaultProvider, legacyNotificationsDisabled) = PeekPersistedSettings(FilePath);
-        AppLocalization.SetPreference(persistedLanguage, notifyListeners: false);
+        var peek = PeekPersistedSettings(FilePath);
+        AppLocalization.SetPreference(peek.Language, notifyListeners: false);
 
         var initialProviderChoices = BuildBuiltInProviderChoices();
-        if (!string.IsNullOrWhiteSpace(persistedDefaultProvider) &&
-            !initialProviderChoices.Any(c => string.Equals(c.Value, persistedDefaultProvider, StringComparison.OrdinalIgnoreCase)))
+        if (!string.IsNullOrWhiteSpace(peek.DefaultProviderId) &&
+            !initialProviderChoices.Any(c => string.Equals(c.Value, peek.DefaultProviderId, StringComparison.OrdinalIgnoreCase)))
         {
             initialProviderChoices.Add(new ChoiceSetSetting.Choice(
-                FormatFallbackProviderLabel(persistedDefaultProvider),
-                persistedDefaultProvider));
+                FormatFallbackProviderLabel(peek.DefaultProviderId),
+                peek.DefaultProviderId));
         }
 
+        // --- 1. General & Interaction ---
         _language = new ChoiceSetSetting(
             Namespaced("language"),
             UiStrings.SettingLanguageLabel,
             UiStrings.SettingLanguageDesc,
             BuildLanguageChoices())
         {
-            Value = AppLanguageMetadata.ToSettingValue(AppLanguageMetadata.ParsePreference(persistedLanguage)),
+            Value = AppLanguageMetadata.ToSettingValue(AppLanguageMetadata.ParsePreference(peek.Language)),
         };
 
+        _fallbackRankingMode = new ChoiceSetSetting(
+            Namespaced("fallbackRankingMode"),
+            UiStrings.SettingFallbackRankingModeLabel,
+            UiStrings.SettingFallbackRankingModeDesc,
+            BuildFallbackRankingModeChoices())
+        {
+            Value = "smart",
+        };
+
+        _hideAfterCopy = new ToggleSetting(
+            Namespaced("hideAfterCopy"),
+            UiStrings.SettingHideAfterCopyLabel,
+            UiStrings.SettingHideAfterCopyDesc,
+            true);
+
+        _notificationMode = new ChoiceSetSetting(
+            Namespaced("notificationMode"),
+            UiStrings.SettingNotifModeLabel,
+            UiStrings.SettingNotifModeDesc,
+            BuildNotificationModeChoices())
+        {
+            Value = "all",
+        };
+
+        // --- 2. Chat & Network ---
         _defaultProvider = new ChoiceSetSetting(
             Namespaced("defaultProvider"),
             UiStrings.SettingDefaultProviderLabel,
             UiStrings.SettingDefaultProviderDesc,
             initialProviderChoices)
         {
-            Value = !string.IsNullOrWhiteSpace(persistedDefaultProvider)
-                ? persistedDefaultProvider
+            Value = !string.IsNullOrWhiteSpace(peek.DefaultProviderId)
+                ? peek.DefaultProviderId
                 : AiProviderMetadata.OpenAiId,
         };
 
@@ -118,15 +148,6 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             Placeholder = "120",
         };
 
-        _httpProxy = new TextSetting(
-            Namespaced("httpProxy"),
-            UiStrings.SettingProxyLabel,
-            UiStrings.SettingProxyDesc,
-            string.Empty)
-        {
-            Placeholder = "http://127.0.0.1:7890",
-        };
-
         _maxContextTurns = new TextSetting(
             Namespaced("maxContextTurns"),
             UiStrings.SettingMaxContextTurnsLabel,
@@ -136,144 +157,20 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             Placeholder = "10",
         };
 
-        _maxRenderedTurns = new TextSetting(
-            Namespaced("maxRenderedTurns"),
-            UiStrings.SettingMaxRenderedTurnsLabel,
-            UiStrings.SettingMaxRenderedTurnsDesc,
-            "8")
+        _httpProxy = new TextSetting(
+            Namespaced("httpProxy"),
+            UiStrings.SettingProxyLabel,
+            UiStrings.SettingProxyDesc,
+            string.Empty)
         {
-            Placeholder = "8",
+            Placeholder = "http://127.0.0.1:7890",
         };
 
-        _streamThrottleMs = new TextSetting(
-            Namespaced("streamThrottleMs"),
-            UiStrings.SettingStreamThrottleLabel,
-            UiStrings.SettingStreamThrottleDesc,
-            "100")
-        {
-            Placeholder = "100",
-        };
-
-        // Single source of truth for desktop notification policy (eliminates conflict with legacy boolean toggle)
-        _notificationMode = new ChoiceSetSetting(
-            Namespaced("notificationMode"),
-            UiStrings.SettingNotifModeLabel,
-            UiStrings.SettingNotifModeDesc,
-            BuildNotificationModeChoices())
-        {
-            Value = "all",
-        };
-
-        _silentDesktopNotifications = new ToggleSetting(
-            Namespaced("silentDesktopNotifications"),
-            UiStrings.SettingSilentNotifLabel,
-            UiStrings.SettingSilentNotifDesc,
-            false);
-
-        _hideAfterCopy = new ToggleSetting(
-            Namespaced("hideAfterCopy"),
-            UiStrings.SettingHideAfterCopyLabel,
-            UiStrings.SettingHideAfterCopyDesc,
-            true);
-
+        // --- 3. Experience, Appearance & Privacy ---
         _collapseReasoningWhenDone = new ToggleSetting(
             Namespaced("collapseReasoningWhenDone"),
             UiStrings.SettingCollapseReasoningLabel,
             UiStrings.SettingCollapseReasoningDesc,
-            true);
-
-        _mermaidRenderMode = new ChoiceSetSetting(
-            Namespaced("mermaidRenderMode"),
-            UiStrings.SettingMermaidModeLabel,
-            UiStrings.SettingMermaidModeDesc,
-            BuildMermaidModeChoices())
-        {
-            Value = "localOnly",
-        };
-
-        _allowRemoteImageLoading = new ToggleSetting(
-            Namespaced("allowRemoteImageLoading"),
-            UiStrings.SettingRemoteImagesLabel,
-            UiStrings.SettingRemoteImagesDesc,
-            true);
-
-        _enableLongTermMemory = new ToggleSetting(
-            Namespaced("enableLongTermMemory"),
-            UiStrings.SettingMemoryEnableLabel,
-            UiStrings.SettingMemoryEnableDesc,
-            true);
-
-        _memoryMaxInjectItems = new TextSetting(
-            Namespaced("memoryMaxInjectItems"),
-            UiStrings.SettingMemoryMaxItemsLabel,
-            UiStrings.SettingMemoryMaxItemsDesc,
-            "8")
-        {
-            Placeholder = "8",
-        };
-
-        _memoryMaxInjectChars = new TextSetting(
-            Namespaced("memoryMaxInjectChars"),
-            UiStrings.SettingMemoryMaxCharsLabel,
-            UiStrings.SettingMemoryMaxCharsDesc,
-            "1200")
-        {
-            Placeholder = "1200",
-        };
-
-        _enableTodoReminders = new ToggleSetting(
-            Namespaced("enableTodoReminders"),
-            UiStrings.SettingTodoRemindersLabel,
-            UiStrings.SettingTodoRemindersDesc,
-            true);
-
-        _enableTodoToolsInChat = new ToggleSetting(
-            Namespaced("enableTodoToolsInChat"),
-            UiStrings.SettingTodoToolsLabel,
-            UiStrings.SettingTodoToolsDesc,
-            true);
-
-        _enableWebSearchToolsInChat = new ToggleSetting(
-            Namespaced("enableWebSearchToolsInChat"),
-            UiStrings.SettingWebSearchToolsLabel,
-            UiStrings.SettingWebSearchToolsDesc,
-            true);
-
-        _webSearchEngine = new ChoiceSetSetting(
-            Namespaced("webSearchEngine"),
-            UiStrings.SettingWebSearchEngineLabel,
-            UiStrings.SettingWebSearchEngineDesc,
-            BuildWebSearchEngineChoices())
-        {
-            Value = WebSearchEngineIds.Auto,
-        };
-
-        _webSearchMaxResults = new TextSetting(
-            Namespaced("webSearchMaxResults"),
-            UiStrings.SettingWebSearchMaxResultsLabel,
-            UiStrings.SettingWebSearchMaxResultsDesc,
-            "5")
-        {
-            Placeholder = "5",
-        };
-
-        _showEstimatedCostInTokenStats = new ToggleSetting(
-            Namespaced("showEstimatedCostInTokenStats"),
-            UiStrings.SettingShowEstimatedCostLabel,
-            UiStrings.SettingShowEstimatedCostDesc,
-            true);
-
-        // Rendering feature toggles (Spec 12.6 — promoted to default enabled in M8)
-        _enableAdaptiveProseRendering = new ToggleSetting(
-            Namespaced("render.adaptiveProse"),
-            UiStrings.SettingRenderAdaptiveProseLabel,
-            UiStrings.SettingRenderAdaptiveProseDesc,
-            true);
-
-        _enableFluentCodeCard = new ToggleSetting(
-            Namespaced("render.fluentCodeCard"),
-            UiStrings.SettingRenderFluentCodeCardLabel,
-            UiStrings.SettingRenderFluentCodeCardDesc,
             true);
 
         _codeBlockStyle = new ChoiceSetSetting(
@@ -291,94 +188,63 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             UiStrings.SettingShowCodeLineNumbersDesc,
             true);
 
-        _enableFluentReasoningPanel = new ToggleSetting(
-            Namespaced("render.fluentReasoningPanel"),
-            UiStrings.SettingRenderFluentReasoningLabel,
-            UiStrings.SettingRenderFluentReasoningDesc,
+        _enableLongTermMemory = new ToggleSetting(
+            Namespaced("enableLongTermMemory"),
+            UiStrings.SettingMemoryEnableLabel,
+            UiStrings.SettingMemoryEnableDesc,
             true);
 
-        _enableCitationPills = new ToggleSetting(
-            Namespaced("render.citationPills"),
-            UiStrings.SettingRenderCitationPillsLabel,
-            UiStrings.SettingRenderCitationPillsDesc,
+        _enableTodoReminders = new ToggleSetting(
+            Namespaced("enableTodoReminders"),
+            UiStrings.SettingTodoRemindersLabel,
+            UiStrings.SettingTodoRemindersDesc,
             true);
 
-        _enableNativeMermaidEngine = new ToggleSetting(
-            Namespaced("render.nativeMermaidEngine"),
-            UiStrings.SettingRenderNativeMermaidLabel,
-            UiStrings.SettingRenderNativeMermaidDesc,
+        _allowRemoteImageLoading = new ToggleSetting(
+            Namespaced("allowRemoteImageLoading"),
+            UiStrings.SettingRemoteImagesLabel,
+            UiStrings.SettingRemoteImagesDesc,
             true);
 
-        _enableMermaidLenientMode = new ToggleSetting(
-            Namespaced("render.mermaidLenientMode"),
-            UiStrings.SettingRenderMermaidLenientLabel,
-            UiStrings.SettingRenderMermaidLenientDesc,
-            true);
+        _mermaidRenderMode = new ChoiceSetSetting(
+            Namespaced("mermaidRenderMode"),
+            UiStrings.SettingMermaidModeLabel,
+            UiStrings.SettingMermaidModeDesc,
+            BuildMermaidModeChoices())
+        {
+            Value = "localOnly",
+        };
 
-        _enableNativeMathRendering = new ToggleSetting(
-            Namespaced("render.nativeMathRendering"),
-            UiStrings.SettingRenderNativeMathLabel,
-            UiStrings.SettingRenderNativeMathDesc,
-            true);
-
-        // Developer Options (Spec 12.7)
-        _showRenderDebugger = new ToggleSetting(
-            Namespaced("dev.showRenderDebugger"),
-            UiStrings.SettingDevShowRenderDebuggerLabel,
-            UiStrings.SettingDevShowRenderDebuggerDesc,
-            false);
-
+        // Ordered cleanly for the Command Palette Settings page
         Settings.Add(_language);
+        Settings.Add(_fallbackRankingMode);
+        Settings.Add(_hideAfterCopy);
+        Settings.Add(_notificationMode);
+
         Settings.Add(_defaultProvider);
         Settings.Add(_defaultSystemPrompt);
         Settings.Add(_temperature);
         Settings.Add(_timeoutSeconds);
-        Settings.Add(_httpProxy);
         Settings.Add(_maxContextTurns);
-        Settings.Add(_maxRenderedTurns);
-        Settings.Add(_streamThrottleMs);
-        Settings.Add(_notificationMode);
-        Settings.Add(_silentDesktopNotifications);
-        Settings.Add(_hideAfterCopy);
+        Settings.Add(_httpProxy);
+
         Settings.Add(_collapseReasoningWhenDone);
-        Settings.Add(_mermaidRenderMode);
-        Settings.Add(_allowRemoteImageLoading);
-        Settings.Add(_enableLongTermMemory);
-        Settings.Add(_memoryMaxInjectItems);
-        Settings.Add(_memoryMaxInjectChars);
-        Settings.Add(_enableTodoReminders);
-        Settings.Add(_enableTodoToolsInChat);
-        Settings.Add(_enableWebSearchToolsInChat);
-        Settings.Add(_webSearchEngine);
-        Settings.Add(_webSearchMaxResults);
-        Settings.Add(_showEstimatedCostInTokenStats);
-        Settings.Add(_enableAdaptiveProseRendering);
-        Settings.Add(_enableFluentCodeCard);
         Settings.Add(_codeBlockStyle);
         Settings.Add(_showCodeLineNumbers);
-        Settings.Add(_enableFluentReasoningPanel);
-        Settings.Add(_enableCitationPills);
-        Settings.Add(_enableNativeMermaidEngine);
-        Settings.Add(_enableMermaidLenientMode);
-        Settings.Add(_enableNativeMathRendering);
-        Settings.Add(_showRenderDebugger);
+        Settings.Add(_enableLongTermMemory);
+        Settings.Add(_enableTodoReminders);
+        Settings.Add(_allowRemoteImageLoading);
+        Settings.Add(_mermaidRenderMode);
 
         LoadSettings();
 
         var langChangedAfterLoad = AppLocalization.SetPreference(_language.Value, notifyListeners: false);
-
-        // Migrate legacy boolean disable flag into single-source three-state notification mode
-        var migratedLegacyNotification = false;
-        if (legacyNotificationsDisabled && !string.Equals(_notificationMode.Value, "muted", StringComparison.OrdinalIgnoreCase))
-        {
-            _notificationMode.Value = "muted";
-            migratedLegacyNotification = true;
-        }
+        var migrated = ApplyLegacyMigrations(peek);
 
         // Preserve any persisted custom default provider if LoadSettings left it empty
-        if (string.IsNullOrWhiteSpace(_defaultProvider.Value) && !string.IsNullOrWhiteSpace(persistedDefaultProvider))
+        if (string.IsNullOrWhiteSpace(_defaultProvider.Value) && !string.IsNullOrWhiteSpace(peek.DefaultProviderId))
         {
-            _defaultProvider.Value = persistedDefaultProvider;
+            _defaultProvider.Value = peek.DefaultProviderId;
         }
 
         // Keep unmodified built-in default system prompt aligned with active language
@@ -389,7 +255,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             RefreshLocalizedMetadata();
         }
 
-        if (migratedLegacyNotification || syncedDefaultPrompt)
+        if (migrated || syncedDefaultPrompt)
         {
             SaveSettings();
         }
@@ -419,6 +285,18 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
     public event Action<AppLanguage>? LanguageChanged;
 
+    public override void LoadSettings()
+    {
+        base.LoadSettings();
+        LoadHiddenSettingsFromFile();
+    }
+
+    public override void SaveSettings()
+    {
+        base.SaveSettings();
+        PersistHiddenSettingsToFile();
+    }
+
     public void ReloadFromDisk(IReadOnlyList<ProviderConfig>? availableProviders = null)
     {
         ResetAllToDefaults();
@@ -428,16 +306,16 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             SyncAvailableProviders(availableProviders);
         }
 
-        var (persistedLanguage, persistedDefaultProvider, legacyNotificationsDisabled) = PeekPersistedSettings(FilePath);
-        if (!string.IsNullOrWhiteSpace(persistedDefaultProvider))
+        var peek = PeekPersistedSettings(FilePath);
+        if (!string.IsNullOrWhiteSpace(peek.DefaultProviderId))
         {
             lock (_providerChoicesLock)
             {
-                if (!_defaultProvider.Choices.Any(c => string.Equals(c.Value, persistedDefaultProvider, StringComparison.OrdinalIgnoreCase)))
+                if (!_defaultProvider.Choices.Any(c => string.Equals(c.Value, peek.DefaultProviderId, StringComparison.OrdinalIgnoreCase)))
                 {
                     var updated = new List<ChoiceSetSetting.Choice>(_defaultProvider.Choices)
                     {
-                        new(FormatFallbackProviderLabel(persistedDefaultProvider), persistedDefaultProvider),
+                        new(FormatFallbackProviderLabel(peek.DefaultProviderId), peek.DefaultProviderId),
                     };
                     _defaultProvider.Choices = updated;
                 }
@@ -449,17 +327,14 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             LoadSettings();
         }
 
-        if (legacyNotificationsDisabled && !string.Equals(_notificationMode.Value, "muted", StringComparison.OrdinalIgnoreCase))
+        _ = ApplyLegacyMigrations(peek);
+
+        if (string.IsNullOrWhiteSpace(_defaultProvider.Value) && !string.IsNullOrWhiteSpace(peek.DefaultProviderId))
         {
-            _notificationMode.Value = "muted";
+            _defaultProvider.Value = peek.DefaultProviderId;
         }
 
-        if (string.IsNullOrWhiteSpace(_defaultProvider.Value) && !string.IsNullOrWhiteSpace(persistedDefaultProvider))
-        {
-            _defaultProvider.Value = persistedDefaultProvider;
-        }
-
-        var langChanged = AppLocalization.SetPreference(_language.Value ?? persistedLanguage, notifyListeners: false);
+        var langChanged = AppLocalization.SetPreference(_language.Value ?? peek.Language, notifyListeners: false);
         RefreshLocalizedMetadata();
         _ = SyncUnmodifiedDefaultSystemPrompt();
 
@@ -481,39 +356,32 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     private void ResetAllToDefaults()
     {
         _language.Value = AppLanguageMetadata.AutoValue;
+        _fallbackRankingMode.Value = "smart";
+        _hideAfterCopy.Value = true;
+        _notificationMode.Value = "all";
+
         _defaultProvider.Value = AiProviderMetadata.OpenAiId;
         _defaultSystemPrompt.Value = GlobalChatSettings.GetDefaultSystemPrompt();
         _temperature.Value = "0.7";
         _timeoutSeconds.Value = "120";
-        _httpProxy.Value = string.Empty;
         _maxContextTurns.Value = "10";
-        _maxRenderedTurns.Value = "8";
-        _streamThrottleMs.Value = "100";
-        _notificationMode.Value = "all";
-        _silentDesktopNotifications.Value = false;
-        _hideAfterCopy.Value = true;
+        _httpProxy.Value = string.Empty;
+
         _collapseReasoningWhenDone.Value = true;
-        _mermaidRenderMode.Value = "localOnly";
-        _allowRemoteImageLoading.Value = true;
-        _enableLongTermMemory.Value = true;
-        _memoryMaxInjectItems.Value = "8";
-        _memoryMaxInjectChars.Value = "1200";
-        _enableTodoReminders.Value = true;
-        _enableTodoToolsInChat.Value = true;
-        _enableWebSearchToolsInChat.Value = true;
-        _webSearchEngine.Value = WebSearchEngineIds.Auto;
-        _webSearchMaxResults.Value = "5";
-        _showEstimatedCostInTokenStats.Value = true;
-        _enableAdaptiveProseRendering.Value = true;
-        _enableFluentCodeCard.Value = true;
         _codeBlockStyle.Value = "vitePressMac";
         _showCodeLineNumbers.Value = true;
-        _enableFluentReasoningPanel.Value = true;
-        _enableCitationPills.Value = true;
-        _enableNativeMermaidEngine.Value = true;
-        _enableMermaidLenientMode.Value = true;
-        _enableNativeMathRendering.Value = true;
-        _showRenderDebugger.Value = false;
+        _enableLongTermMemory.Value = true;
+        _enableTodoReminders.Value = true;
+        _allowRemoteImageLoading.Value = true;
+        _mermaidRenderMode.Value = "localOnly";
+
+        lock (_hiddenSettingsLock)
+        {
+            _enableTodoToolsInChat = GlobalChatSettings.Default.EnableTodoToolsInChat;
+            _enableWebSearchToolsInChat = GlobalChatSettings.Default.EnableWebSearchToolsInChat;
+            _webSearchEngine = GlobalChatSettings.Default.WebSearchEngine;
+            _webSearchMaxResults = GlobalChatSettings.Default.WebSearchMaxResults;
+        }
     }
 
     public void RefreshLocalizedMetadata()
@@ -521,6 +389,17 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         _language.Label = UiStrings.SettingLanguageLabel;
         _language.Description = UiStrings.SettingLanguageDesc;
         UpdateChoiceListPreservingValue(_language, BuildLanguageChoices());
+
+        _fallbackRankingMode.Label = UiStrings.SettingFallbackRankingModeLabel;
+        _fallbackRankingMode.Description = UiStrings.SettingFallbackRankingModeDesc;
+        UpdateChoiceListPreservingValue(_fallbackRankingMode, BuildFallbackRankingModeChoices());
+
+        _hideAfterCopy.Label = UiStrings.SettingHideAfterCopyLabel;
+        _hideAfterCopy.Description = UiStrings.SettingHideAfterCopyDesc;
+
+        _notificationMode.Label = UiStrings.SettingNotifModeLabel;
+        _notificationMode.Description = UiStrings.SettingNotifModeDesc;
+        UpdateChoiceListPreservingValue(_notificationMode, BuildNotificationModeChoices());
 
         _defaultProvider.Label = UiStrings.SettingDefaultProviderLabel;
         _defaultProvider.Description = UiStrings.SettingDefaultProviderDesc;
@@ -536,71 +415,14 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         _timeoutSeconds.Label = UiStrings.SettingTimeoutLabel;
         _timeoutSeconds.Description = UiStrings.SettingTimeoutDesc;
 
-        _httpProxy.Label = UiStrings.SettingProxyLabel;
-        _httpProxy.Description = UiStrings.SettingProxyDesc;
-
         _maxContextTurns.Label = UiStrings.SettingMaxContextTurnsLabel;
         _maxContextTurns.Description = UiStrings.SettingMaxContextTurnsDesc;
 
-        _maxRenderedTurns.Label = UiStrings.SettingMaxRenderedTurnsLabel;
-        _maxRenderedTurns.Description = UiStrings.SettingMaxRenderedTurnsDesc;
-
-        _streamThrottleMs.Label = UiStrings.SettingStreamThrottleLabel;
-        _streamThrottleMs.Description = UiStrings.SettingStreamThrottleDesc;
-
-        _notificationMode.Label = UiStrings.SettingNotifModeLabel;
-        _notificationMode.Description = UiStrings.SettingNotifModeDesc;
-        UpdateChoiceListPreservingValue(_notificationMode, BuildNotificationModeChoices());
-
-        _silentDesktopNotifications.Label = UiStrings.SettingSilentNotifLabel;
-        _silentDesktopNotifications.Description = UiStrings.SettingSilentNotifDesc;
-
-        _hideAfterCopy.Label = UiStrings.SettingHideAfterCopyLabel;
-        _hideAfterCopy.Description = UiStrings.SettingHideAfterCopyDesc;
+        _httpProxy.Label = UiStrings.SettingProxyLabel;
+        _httpProxy.Description = UiStrings.SettingProxyDesc;
 
         _collapseReasoningWhenDone.Label = UiStrings.SettingCollapseReasoningLabel;
         _collapseReasoningWhenDone.Description = UiStrings.SettingCollapseReasoningDesc;
-
-        _mermaidRenderMode.Label = UiStrings.SettingMermaidModeLabel;
-        _mermaidRenderMode.Description = UiStrings.SettingMermaidModeDesc;
-        UpdateChoiceListPreservingValue(_mermaidRenderMode, BuildMermaidModeChoices());
-
-        _allowRemoteImageLoading.Label = UiStrings.SettingRemoteImagesLabel;
-        _allowRemoteImageLoading.Description = UiStrings.SettingRemoteImagesDesc;
-
-        _enableLongTermMemory.Label = UiStrings.SettingMemoryEnableLabel;
-        _enableLongTermMemory.Description = UiStrings.SettingMemoryEnableDesc;
-
-        _memoryMaxInjectItems.Label = UiStrings.SettingMemoryMaxItemsLabel;
-        _memoryMaxInjectItems.Description = UiStrings.SettingMemoryMaxItemsDesc;
-
-        _memoryMaxInjectChars.Label = UiStrings.SettingMemoryMaxCharsLabel;
-        _memoryMaxInjectChars.Description = UiStrings.SettingMemoryMaxCharsDesc;
-
-        _enableTodoReminders.Label = UiStrings.SettingTodoRemindersLabel;
-        _enableTodoReminders.Description = UiStrings.SettingTodoRemindersDesc;
-
-        _enableTodoToolsInChat.Label = UiStrings.SettingTodoToolsLabel;
-        _enableTodoToolsInChat.Description = UiStrings.SettingTodoToolsDesc;
-
-        _enableWebSearchToolsInChat.Label = UiStrings.SettingWebSearchToolsLabel;
-        _enableWebSearchToolsInChat.Description = UiStrings.SettingWebSearchToolsDesc;
-
-        _webSearchEngine.Label = UiStrings.SettingWebSearchEngineLabel;
-        _webSearchEngine.Description = UiStrings.SettingWebSearchEngineDesc;
-        UpdateChoiceListPreservingValue(_webSearchEngine, BuildWebSearchEngineChoices());
-
-        _webSearchMaxResults.Label = UiStrings.SettingWebSearchMaxResultsLabel;
-        _webSearchMaxResults.Description = UiStrings.SettingWebSearchMaxResultsDesc;
-
-        _showEstimatedCostInTokenStats.Label = UiStrings.SettingShowEstimatedCostLabel;
-        _showEstimatedCostInTokenStats.Description = UiStrings.SettingShowEstimatedCostDesc;
-
-        _enableAdaptiveProseRendering.Label = UiStrings.SettingRenderAdaptiveProseLabel;
-        _enableAdaptiveProseRendering.Description = UiStrings.SettingRenderAdaptiveProseDesc;
-
-        _enableFluentCodeCard.Label = UiStrings.SettingRenderFluentCodeCardLabel;
-        _enableFluentCodeCard.Description = UiStrings.SettingRenderFluentCodeCardDesc;
 
         _codeBlockStyle.Label = UiStrings.SettingCodeBlockStyleLabel;
         _codeBlockStyle.Description = UiStrings.SettingCodeBlockStyleDesc;
@@ -609,23 +431,18 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         _showCodeLineNumbers.Label = UiStrings.SettingShowCodeLineNumbersLabel;
         _showCodeLineNumbers.Description = UiStrings.SettingShowCodeLineNumbersDesc;
 
-        _enableFluentReasoningPanel.Label = UiStrings.SettingRenderFluentReasoningLabel;
-        _enableFluentReasoningPanel.Description = UiStrings.SettingRenderFluentReasoningDesc;
+        _enableLongTermMemory.Label = UiStrings.SettingMemoryEnableLabel;
+        _enableLongTermMemory.Description = UiStrings.SettingMemoryEnableDesc;
 
-        _enableCitationPills.Label = UiStrings.SettingRenderCitationPillsLabel;
-        _enableCitationPills.Description = UiStrings.SettingRenderCitationPillsDesc;
+        _enableTodoReminders.Label = UiStrings.SettingTodoRemindersLabel;
+        _enableTodoReminders.Description = UiStrings.SettingTodoRemindersDesc;
 
-        _enableNativeMermaidEngine.Label = UiStrings.SettingRenderNativeMermaidLabel;
-        _enableNativeMermaidEngine.Description = UiStrings.SettingRenderNativeMermaidDesc;
+        _allowRemoteImageLoading.Label = UiStrings.SettingRemoteImagesLabel;
+        _allowRemoteImageLoading.Description = UiStrings.SettingRemoteImagesDesc;
 
-        _enableMermaidLenientMode.Label = UiStrings.SettingRenderMermaidLenientLabel;
-        _enableMermaidLenientMode.Description = UiStrings.SettingRenderMermaidLenientDesc;
-
-        _enableNativeMathRendering.Label = UiStrings.SettingRenderNativeMathLabel;
-        _enableNativeMathRendering.Description = UiStrings.SettingRenderNativeMathDesc;
-
-        _showRenderDebugger.Label = UiStrings.SettingDevShowRenderDebuggerLabel;
-        _showRenderDebugger.Description = UiStrings.SettingDevShowRenderDebuggerDesc;
+        _mermaidRenderMode.Label = UiStrings.SettingMermaidModeLabel;
+        _mermaidRenderMode.Description = UiStrings.SettingMermaidModeDesc;
+        UpdateChoiceListPreservingValue(_mermaidRenderMode, BuildMermaidModeChoices());
 
         IReadOnlyList<ProviderConfig>? cachedProviders;
         lock (_providerChoicesLock)
@@ -750,38 +567,56 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
 
     public void SetWebSearchEngine(string engineId)
     {
-        _webSearchEngine.Value = WebSearchEngineMetadata.NormalizeEngineId(engineId);
+        var normalized = WebSearchEngineMetadata.NormalizeEngineId(engineId);
+        lock (_hiddenSettingsLock)
+        {
+            _webSearchEngine = normalized;
+        }
+
         SaveSettings();
         Changed?.Invoke();
     }
 
     public void SetWebSearchMaxResults(int maxResults)
     {
-        _webSearchMaxResults.Value = Math.Clamp(maxResults, 1, 10).ToString(CultureInfo.InvariantCulture);
+        var clamped = Math.Clamp(maxResults, 1, 10);
+        lock (_hiddenSettingsLock)
+        {
+            _webSearchMaxResults = clamped;
+        }
+
         SaveSettings();
         Changed?.Invoke();
     }
 
     public void SetTodoToolsEnabled(bool enabled)
     {
-        if (_enableTodoToolsInChat.Value == enabled)
+        lock (_hiddenSettingsLock)
         {
-            return;
+            if (_enableTodoToolsInChat == enabled)
+            {
+                return;
+            }
+
+            _enableTodoToolsInChat = enabled;
         }
 
-        _enableTodoToolsInChat.Value = enabled;
         SaveSettings();
         Changed?.Invoke();
     }
 
     public void SetWebSearchToolsEnabled(bool enabled)
     {
-        if (_enableWebSearchToolsInChat.Value == enabled)
+        lock (_hiddenSettingsLock)
         {
-            return;
+            if (_enableWebSearchToolsInChat == enabled)
+            {
+                return;
+            }
+
+            _enableWebSearchToolsInChat = enabled;
         }
 
-        _enableWebSearchToolsInChat.Value = enabled;
         SaveSettings();
         Changed?.Invoke();
     }
@@ -805,19 +640,12 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             ? Math.Clamp(parsedContext, 1, 100)
             : GlobalChatSettings.Default.MaxContextTurns;
 
-        var maxRenderedTurns = int.TryParse(_maxRenderedTurns.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedRendered)
-            ? Math.Clamp(parsedRendered, 1, 50)
-            : GlobalChatSettings.Default.MaxRenderedTurns;
-
-        var throttleMs = int.TryParse(_streamThrottleMs.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedThrottle)
-            ? Math.Clamp(parsedThrottle, 50, 300)
-            : GlobalChatSettings.Default.StreamThrottleMs;
-
-        var notifMode = _notificationMode.Value switch
+        var (notifMode, silentNotifications) = _notificationMode.Value switch
         {
-            "errorsOnly" => DesktopNotificationMode.ErrorsOnly,
-            "muted" => DesktopNotificationMode.Muted,
-            _ => DesktopNotificationMode.All,
+            "allSilent" => (DesktopNotificationMode.All, true),
+            "errorsOnly" => (DesktopNotificationMode.ErrorsOnly, false),
+            "muted" => (DesktopNotificationMode.Muted, false),
+            _ => (DesktopNotificationMode.All, false),
         };
 
         var mermaidMode = _mermaidRenderMode.Value switch
@@ -828,26 +656,31 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             _ => MermaidRenderMode.LocalOnly,
         };
 
-        var memoryMaxItems = int.TryParse(_memoryMaxInjectItems.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMemItems)
-            ? Math.Clamp(parsedMemItems, 1, 30)
-            : GlobalChatSettings.Default.MemoryMaxInjectItems;
-
-        var memoryMaxChars = int.TryParse(_memoryMaxInjectChars.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedMemChars)
-            ? Math.Clamp(parsedMemChars, 200, 6000)
-            : GlobalChatSettings.Default.MemoryMaxInjectChars;
-
-        var webSearchMaxResults = int.TryParse(_webSearchMaxResults.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedWebMax)
-            ? Math.Clamp(parsedWebMax, 1, 10)
-            : GlobalChatSettings.Default.WebSearchMaxResults;
-
-        var webSearchEngine = WebSearchEngineMetadata.NormalizeEngineId(_webSearchEngine.Value);
-
         var codeBlockStyle = _codeBlockStyle.Value switch
         {
             "fluent" => CodeBlockStyle.Fluent,
-            "legacy" => CodeBlockStyle.Legacy,
             _ => CodeBlockStyle.VitePressMac,
         };
+
+        var (fallbackRankingMode, nonAiFallbackBehavior) = _fallbackRankingMode.Value switch
+        {
+            "smartHide" => (FallbackRankingMode.Smart, NonAiFallbackBehavior.Hide),
+            "alwaysTop" => (FallbackRankingMode.AlwaysPrioritize, NonAiFallbackBehavior.DemoteToBottom),
+            "classic" => (FallbackRankingMode.Classic, NonAiFallbackBehavior.DemoteToBottom),
+            _ => (FallbackRankingMode.Smart, NonAiFallbackBehavior.DemoteToBottom),
+        };
+
+        bool enableTodoTools;
+        bool enableWebSearchTools;
+        string webSearchEngine;
+        int webSearchMaxResults;
+        lock (_hiddenSettingsLock)
+        {
+            enableTodoTools = _enableTodoToolsInChat;
+            enableWebSearchTools = _enableWebSearchToolsInChat;
+            webSearchEngine = _webSearchEngine;
+            webSearchMaxResults = _webSearchMaxResults;
+        }
 
         return new GlobalChatSettings
         {
@@ -858,35 +691,168 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             TimeoutSeconds = timeout,
             HttpProxy = _httpProxy.Value?.Trim() ?? string.Empty,
             MaxContextTurns = maxContextTurns,
-            MaxRenderedTurns = maxRenderedTurns,
-            StreamThrottleMs = throttleMs,
+            MaxRenderedTurns = GlobalChatSettings.Default.MaxRenderedTurns,
+            StreamThrottleMs = GlobalChatSettings.Default.StreamThrottleMs,
             EnableDesktopNotifications = notifMode != DesktopNotificationMode.Muted,
             NotificationMode = notifMode,
-            SilentDesktopNotifications = _silentDesktopNotifications.Value,
+            SilentDesktopNotifications = silentNotifications,
             HideAfterCopy = _hideAfterCopy.Value,
             CollapseReasoningWhenDone = _collapseReasoningWhenDone.Value,
             MermaidRenderMode = mermaidMode,
             AllowRemoteImageLoading = _allowRemoteImageLoading.Value,
             EnableLongTermMemory = _enableLongTermMemory.Value,
-            MemoryMaxInjectItems = memoryMaxItems,
-            MemoryMaxInjectChars = memoryMaxChars,
+            MemoryMaxInjectItems = GlobalChatSettings.Default.MemoryMaxInjectItems,
+            MemoryMaxInjectChars = GlobalChatSettings.Default.MemoryMaxInjectChars,
             EnableTodoReminders = _enableTodoReminders.Value,
-            EnableTodoToolsInChat = _enableTodoToolsInChat.Value,
-            EnableWebSearchToolsInChat = _enableWebSearchToolsInChat.Value,
+            EnableTodoToolsInChat = enableTodoTools,
+            EnableWebSearchToolsInChat = enableWebSearchTools,
             WebSearchEngine = webSearchEngine,
             WebSearchMaxResults = webSearchMaxResults,
-            ShowEstimatedCostInTokenStats = _showEstimatedCostInTokenStats.Value,
-            EnableAdaptiveProseRendering = _enableAdaptiveProseRendering.Value,
-            EnableFluentCodeCard = _enableFluentCodeCard.Value,
+            ShowEstimatedCostInTokenStats = GlobalChatSettings.Default.ShowEstimatedCostInTokenStats,
+            FallbackRankingMode = fallbackRankingMode,
+            NonAiFallbackBehavior = nonAiFallbackBehavior,
+            EnableAdaptiveProseRendering = true,
+            EnableFluentCodeCard = true,
             CodeBlockStyle = codeBlockStyle,
             ShowCodeLineNumbers = _showCodeLineNumbers.Value,
-            EnableFluentReasoningPanel = _enableFluentReasoningPanel.Value,
-            EnableCitationPills = _enableCitationPills.Value,
-            EnableNativeMermaidEngine = _enableNativeMermaidEngine.Value,
-            EnableMermaidLenientMode = _enableMermaidLenientMode.Value,
-            EnableNativeMathRendering = _enableNativeMathRendering.Value,
-            ShowRenderDebugger = _showRenderDebugger.Value,
+            EnableFluentReasoningPanel = true,
+            EnableCitationPills = true,
+            EnableNativeMermaidEngine = true,
+            EnableMermaidLenientMode = true,
+            EnableNativeMathRendering = true,
+            ShowRenderDebugger = false,
         };
+    }
+
+    private bool ApplyLegacyMigrations(PersistedSettingsPeek peek)
+    {
+        var migrated = false;
+
+        // Legacy boolean disable flag -> unified notificationMode
+        if (peek.LegacyNotificationsDisabled &&
+            !string.Equals(_notificationMode.Value, "muted", StringComparison.OrdinalIgnoreCase))
+        {
+            _notificationMode.Value = "muted";
+            migrated = true;
+        }
+        else if (peek.LegacySilentNotifications &&
+                 string.Equals(_notificationMode.Value, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            _notificationMode.Value = "allSilent";
+            migrated = true;
+        }
+
+        // Legacy separate nonAiFallbackBehavior="hide" -> unified fallbackRankingMode="smartHide"
+        if (peek.LegacyHideNonAiFallback &&
+            string.Equals(_fallbackRankingMode.Value, "smart", StringComparison.OrdinalIgnoreCase))
+        {
+            _fallbackRankingMode.Value = "smartHide";
+            migrated = true;
+        }
+
+        // Retired "legacy" code block style choice -> default VitePress Mac
+        if (string.Equals(_codeBlockStyle.Value, "legacy", StringComparison.OrdinalIgnoreCase))
+        {
+            _codeBlockStyle.Value = "vitePressMac";
+            migrated = true;
+        }
+
+        return migrated;
+    }
+
+    private void LoadHiddenSettingsFromFile()
+    {
+        if (string.IsNullOrWhiteSpace(FilePath) || !File.Exists(FilePath))
+        {
+            return;
+        }
+
+        try
+        {
+            using var fs = File.OpenRead(FilePath);
+            using var doc = JsonDocument.Parse(fs);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return;
+            }
+
+            var todoTools = TryExtractBoolSetting(root, Namespaced("enableTodoToolsInChat"));
+            var webTools = TryExtractBoolSetting(root, Namespaced("enableWebSearchToolsInChat"));
+            var webEngine = TryExtractStringSetting(root, Namespaced("webSearchEngine"));
+            var webMaxRaw = TryExtractStringSetting(root, Namespaced("webSearchMaxResults"));
+            var webMax = int.TryParse(webMaxRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedWebMax)
+                ? Math.Clamp(parsedWebMax, 1, 10)
+                : (int?)null;
+
+            lock (_hiddenSettingsLock)
+            {
+                if (todoTools.HasValue)
+                {
+                    _enableTodoToolsInChat = todoTools.Value;
+                }
+
+                if (webTools.HasValue)
+                {
+                    _enableWebSearchToolsInChat = webTools.Value;
+                }
+
+                if (!string.IsNullOrWhiteSpace(webEngine))
+                {
+                    _webSearchEngine = WebSearchEngineMetadata.NormalizeEngineId(webEngine);
+                }
+
+                if (webMax.HasValue)
+                {
+                    _webSearchMaxResults = webMax.Value;
+                }
+            }
+        }
+        catch
+        {
+            // Keep defaults if settings.json is momentarily unreadable
+        }
+    }
+
+    private void PersistHiddenSettingsToFile()
+    {
+        if (string.IsNullOrWhiteSpace(FilePath))
+        {
+            return;
+        }
+
+        bool enableTodoTools;
+        bool enableWebSearchTools;
+        string webSearchEngine;
+        int webSearchMaxResults;
+        lock (_hiddenSettingsLock)
+        {
+            enableTodoTools = _enableTodoToolsInChat;
+            enableWebSearchTools = _enableWebSearchToolsInChat;
+            webSearchEngine = _webSearchEngine;
+            webSearchMaxResults = _webSearchMaxResults;
+        }
+
+        try
+        {
+            var raw = File.Exists(FilePath) ? File.ReadAllText(FilePath) : "{}";
+            var root = JsonNode.Parse(raw) as JsonObject ?? [];
+
+            root[Namespaced("enableTodoToolsInChat")] = enableTodoTools ? "true" : "false";
+            root[Namespaced("enableWebSearchToolsInChat")] = enableWebSearchTools ? "true" : "false";
+            root[Namespaced("webSearchEngine")] = webSearchEngine;
+            root[Namespaced("webSearchMaxResults")] = webSearchMaxResults.ToString(CultureInfo.InvariantCulture);
+
+            // Clear superseded legacy flags so future loads don't re-trigger old migrations
+            root.Remove(Namespaced("silentDesktopNotifications"));
+            root.Remove(Namespaced("nonAiFallbackBehavior"));
+
+            File.WriteAllText(FilePath, root.ToJsonString(IndentedJsonOptions));
+        }
+        catch
+        {
+            // Non-fatal if disk write fails transiently
+        }
     }
 
     private bool SyncUnmodifiedDefaultSystemPrompt()
@@ -930,9 +896,18 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         new ChoiceSetSetting.Choice(UiStrings.SettingLanguageEn, AppLanguageMetadata.EnUsValue),
     ];
 
+    private static List<ChoiceSetSetting.Choice> BuildFallbackRankingModeChoices() =>
+    [
+        new ChoiceSetSetting.Choice(UiStrings.SettingFallbackRankingSmart, "smart"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingFallbackRankingSmartHide, "smartHide"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingFallbackRankingAlwaysTop, "alwaysTop"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingFallbackRankingClassic, "classic"),
+    ];
+
     private static List<ChoiceSetSetting.Choice> BuildNotificationModeChoices() =>
     [
         new ChoiceSetSetting.Choice(UiStrings.SettingNotifAll, "all"),
+        new ChoiceSetSetting.Choice(UiStrings.SettingNotifAllSilent, "allSilent"),
         new ChoiceSetSetting.Choice(UiStrings.SettingNotifErrorsOnly, "errorsOnly"),
         new ChoiceSetSetting.Choice(UiStrings.SettingNotifMuted, "muted"),
     ];
@@ -949,19 +924,6 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
     [
         new ChoiceSetSetting.Choice(UiStrings.SettingCodeBlockStyleVitePress, "vitePressMac"),
         new ChoiceSetSetting.Choice(UiStrings.SettingCodeBlockStyleFluent, "fluent"),
-        new ChoiceSetSetting.Choice(UiStrings.SettingCodeBlockStyleLegacy, "legacy"),
-    ];
-
-    private static List<ChoiceSetSetting.Choice> BuildWebSearchEngineChoices() =>
-    [
-        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Auto), WebSearchEngineIds.Auto),
-        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Bing), WebSearchEngineIds.Bing),
-        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.DuckDuckGo), WebSearchEngineIds.DuckDuckGo),
-        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Tavily), WebSearchEngineIds.Tavily),
-        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Brave), WebSearchEngineIds.Brave),
-        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Serper), WebSearchEngineIds.Serper),
-        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.Bocha), WebSearchEngineIds.Bocha),
-        new ChoiceSetSetting.Choice(UiStrings.SettingWebSearchEngineChoice(WebSearchEngineIds.SearXng), WebSearchEngineIds.SearXng),
     ];
 
     private static List<ChoiceSetSetting.Choice> BuildBuiltInProviderChoices()
@@ -1017,11 +979,18 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
         return true;
     }
 
-    private static (string? Language, string? DefaultProviderId, bool LegacyNotificationsDisabled) PeekPersistedSettings(string filePath)
+    private readonly record struct PersistedSettingsPeek(
+        string? Language,
+        string? DefaultProviderId,
+        bool LegacyNotificationsDisabled,
+        bool LegacySilentNotifications,
+        bool LegacyHideNonAiFallback);
+
+    private static PersistedSettingsPeek PeekPersistedSettings(string filePath)
     {
         if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
-            return (null, null, false);
+            return default;
         }
 
         try
@@ -1031,7 +1000,7 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                return (null, null, false);
+                return default;
             }
 
             var language = TryExtractStringSetting(root, Namespaced("language"));
@@ -1040,23 +1009,33 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             var notifMode = TryExtractStringSetting(root, Namespaced("notificationMode"));
             var legacyDisabled = legacyBool == false &&
                                  !string.Equals(notifMode, "muted", StringComparison.OrdinalIgnoreCase);
+            var legacySilent = TryExtractBoolSetting(root, Namespaced("silentDesktopNotifications")) == true;
+            var legacyNonAiBehavior = TryExtractStringSetting(root, Namespaced("nonAiFallbackBehavior"));
+            var legacyHideNonAi = string.Equals(legacyNonAiBehavior, "hide", StringComparison.OrdinalIgnoreCase);
 
-            return (
-                string.IsNullOrWhiteSpace(language) ? null : language.Trim(),
-                string.IsNullOrWhiteSpace(defaultProvider) ? null : NormalizeProviderId(defaultProvider),
-                legacyDisabled);
+            return new PersistedSettingsPeek(
+                Language: string.IsNullOrWhiteSpace(language) ? null : language.Trim(),
+                DefaultProviderId: string.IsNullOrWhiteSpace(defaultProvider) ? null : NormalizeProviderId(defaultProvider),
+                LegacyNotificationsDisabled: legacyDisabled,
+                LegacySilentNotifications: legacySilent,
+                LegacyHideNonAiFallback: legacyHideNonAi);
         }
         catch
         {
-            return (null, null, false);
+            return default;
         }
     }
 
     private static string? TryExtractStringSetting(JsonElement root, string key)
     {
-        if (TryLocateSettingElement(root, key, out var el) && el.ValueKind == JsonValueKind.String)
+        if (TryLocateSettingElement(root, key, out var el))
         {
-            return el.GetString();
+            return el.ValueKind switch
+            {
+                JsonValueKind.String => el.GetString(),
+                JsonValueKind.Number => el.GetRawText(),
+                _ => null,
+            };
         }
 
         return null;
@@ -1074,6 +1053,20 @@ internal sealed class GlobalSettingsManager : JsonSettingsManager
             if (el.ValueKind == JsonValueKind.False)
             {
                 return false;
+            }
+
+            if (el.ValueKind == JsonValueKind.String)
+            {
+                var text = el.GetString();
+                if (string.Equals(text, "true", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                if (string.Equals(text, "false", StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
             }
         }
 

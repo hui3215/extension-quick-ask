@@ -18,6 +18,19 @@ public enum DesktopNotificationMode
     Muted = 2,
 }
 
+public enum FallbackRankingMode
+{
+    Smart = 0,
+    AlwaysPrioritize = 1,
+    Classic = 2,
+}
+
+public enum NonAiFallbackBehavior
+{
+    DemoteToBottom = 0,
+    Hide = 1,
+}
+
 public sealed record GlobalChatSettings
 {
     public AppLanguagePreference Language { get; init; } = AppLanguagePreference.Auto;
@@ -67,6 +80,10 @@ public sealed record GlobalChatSettings
     public int WebSearchMaxResults { get; init; } = 5;
 
     public bool ShowEstimatedCostInTokenStats { get; init; } = true;
+
+    public FallbackRankingMode FallbackRankingMode { get; init; } = FallbackRankingMode.Smart;
+
+    public NonAiFallbackBehavior NonAiFallbackBehavior { get; init; } = NonAiFallbackBehavior.DemoteToBottom;
 
     public bool AllowRemoteImageLoading { get; init; } = true;
 

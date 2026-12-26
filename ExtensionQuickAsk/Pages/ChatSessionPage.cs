@@ -95,11 +95,11 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         RefreshView(rebuildCommands: true, suppressItemsChanged: true);
     }
 
-    private ChatSessionPage(AppServices services, DeferredPromptRequest deferredRequest)
+    private ChatSessionPage(AppServices services, DeferredPromptRequest deferredRequest, string? initialId = null)
     {
         _services = services;
         _deferredRequest = deferredRequest;
-        Id = $"quickask.deferred.{Guid.NewGuid():N}";
+        Id = string.IsNullOrWhiteSpace(initialId) ? $"quickask.deferred.{Guid.NewGuid():N}" : initialId;
         Name = UiStrings.ChatAskNowName;
         Title = IconCatalog.FormatShortTitle(
             string.IsNullOrWhiteSpace(deferredRequest.Prompt) ? UiStrings.ChatClipboardAskTitle : deferredRequest.Prompt,
@@ -113,8 +113,11 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _contentItems = [_markdownContent, _followUpForm];
     }
 
-    public static ChatSessionPage CreateForDeferredPrompt(AppServices services, DeferredPromptRequest request) =>
-        new(services, request);
+    public static ChatSessionPage CreateForDeferredPrompt(
+        AppServices services,
+        DeferredPromptRequest request,
+        string? initialId = null) =>
+        new(services, request, initialId);
 
     public string? SessionId => _sessionId;
 

@@ -14,7 +14,7 @@ using Microsoft.CommandPalette.Extensions.Toolkit;
 
 namespace ExtensionQuickAsk;
 
-public partial class ExtensionQuickAskCommandsProvider : CommandProvider
+public partial class ExtensionQuickAskCommandsProvider : CommandProvider, ICommandProvider2
 {
     private const string SessionIdPrefix = "quickask.session.";
 
@@ -169,6 +169,17 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
     public override IFallbackCommandItem[] FallbackCommands() => _fallbackCommands;
 
     public override ICommandItem[] GetDockBands() => [_dockManager.DockBand];
+
+    /// <summary>
+    /// Registers <see cref="IFallbackCommandItem2"/> in Command Palette's WinRT type cache so the
+    /// host reliably reads <see cref="QuickAskFallbackItem.FallbackId"/> across the out-of-proc ABI
+    /// (missing from SDK 0.11's default stubs, which caused fallback ID drift on every keystroke).
+    /// </summary>
+    object[] ICommandProvider2.GetApiExtensionStubs() =>
+    [
+        .. base.GetApiExtensionStubs(),
+        new SupportFallbackCommandItem2Stub(),
+    ];
 
     public override ICommandItem? GetCommandItem(string id)
     {
@@ -628,6 +639,31 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider
                 RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
             },
         ];
+    }
+
+    private sealed partial class SupportFallbackCommandItem2Stub : IFallbackCommandItem2
+    {
+        public string Title => string.Empty;
+
+        public string Subtitle => string.Empty;
+
+        public IIconInfo Icon => null!;
+
+        public ICommand Command => null!;
+
+        public IContextItem[] MoreCommands => [];
+
+        public IFallbackHandler FallbackHandler => null!;
+
+        public string DisplayTitle => string.Empty;
+
+        public string Id => string.Empty;
+
+        public event Windows.Foundation.TypedEventHandler<object, IPropChangedEventArgs> PropChanged
+        {
+            add { }
+            remove { }
+        }
     }
 
     private sealed partial class ClearAllSessionsCommand : InvokableCommand

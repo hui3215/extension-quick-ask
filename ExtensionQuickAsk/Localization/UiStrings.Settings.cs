@@ -8,15 +8,38 @@ internal static partial class UiStrings
     public static string SettingLanguageLabel => AppLocalization.T("界面语言 / Language", "Language / 界面语言");
     public static string SettingLanguageDesc => AppLocalization.T(
         "切换扩展的界面语言、内置指令模板、AI 工具说明与系统提示词；修改后立即生效，无需重启 Command Palette",
-        "Switch extension UI language, built-in prompt templates, AI tool descriptions, and default system prompts. Takes effect immediately without restarting Command Palette.");
+        "Switch extension UI language, built-in prompt templates, AI tool descriptions, and default system prompts. Takes effect immediately.");
     public static string SettingLanguageAuto => AppLocalization.T("跟随系统（自动） / Auto", "Auto (Follow System)");
     public static string SettingLanguageZh => "简体中文 (zh-CN)";
     public static string SettingLanguageEn => "English (en-US)";
 
+    public static string SettingFallbackRankingModeLabel => AppLocalization.T("全局结果中的 AI 提问排序", "AI Ask Ranking in Global Results");
+    public static string SettingFallbackRankingModeDesc => AppLocalization.T(
+        "自动识别自然语言提问、显式指令（/tr /web /todo @模型 ?）与系统操作（应用/命令行/路径/网址/计算）动态调整排序。提示：首次使用请在 Command Palette「设置 → 扩展 → AI Chat → 回退命令 → 向 AI 快速提问」开启「包含在全局结果中」",
+        "Automatically distinguishes AI questions and explicit directives (/tr /web /todo @model ?) from apps, CLI commands, paths, URLs, and math to adjust ranking in Command Palette Results. Tip: enable 'Include in global results' once under Command Palette Settings → Extensions → AI Chat → Fallbacks → Quick Ask AI.");
+    public static string SettingFallbackRankingSmart => AppLocalization.T("智能意图排序（推荐 · 问 AI 置顶，非 AI 沉底）", "Smart Intent Ranking (Recommended · Boost AI, Demote Non-AI)");
+    public static string SettingFallbackRankingSmartHide => AppLocalization.T("智能意图排序（问 AI 置顶，非 AI 直接隐藏）", "Smart Intent Ranking (Boost AI, Hide Non-AI Inputs)");
+    public static string SettingFallbackRankingAlwaysTop => AppLocalization.T("始终优先置顶（所有输入均排在 WinGet / 运行 / 网页搜索前）", "Always Prioritize (Rank Above WinGet / Run / Web Search)");
+    public static string SettingFallbackRankingClassic => AppLocalization.T("经典固定样式（向 AI 提问：{输入}，不做意图升降权）", "Classic Fixed Format (Ask AI: {query}, No Intent Reordering)");
+
+    public static string SettingHideAfterCopyLabel => AppLocalization.T("复制回复/代码块后自动隐藏面板", "Auto-Hide Palette After Copy");
+    public static string SettingHideAfterCopyDesc => AppLocalization.T(
+        "按 Ctrl+Shift+C / Ctrl+Shift+K 复制后自动隐藏面板回到原窗口，同时保留当前会话现场",
+        "Hide Command Palette after copying with Ctrl+Shift+C / Ctrl+Shift+K while preserving the active session");
+
+    public static string SettingNotifModeLabel => AppLocalization.T("后台桌面通知策略", "Background Desktop Notifications");
+    public static string SettingNotifModeDesc => AppLocalization.T(
+        "关闭命令面板后，控制后台 AI 生成完成或异常时是否弹出 Windows 桌面通知及提示音",
+        "Control Windows toast notifications and sound when background tasks finish or fail while Command Palette is closed");
+    public static string SettingNotifAll => AppLocalization.T("完成与异常均通知（有声）", "Notify on completion & errors (with sound)");
+    public static string SettingNotifAllSilent => AppLocalization.T("完成与异常均通知（静音）", "Notify on completion & errors (silent)");
+    public static string SettingNotifErrorsOnly => AppLocalization.T("仅请求异常时通知", "Errors only");
+    public static string SettingNotifMuted => AppLocalization.T("关闭所有后台通知", "Off (disable all)");
+
     public static string SettingDefaultProviderLabel => AppLocalization.T("默认 AI 服务商", "Default AI Provider");
     public static string SettingDefaultProviderDesc => AppLocalization.T(
-        "快速提问和新建会话默认使用的平台（支持内置与已启用的自定义服务商；API Key 请在「模型与 API 配置」中安全配置）",
-        "Default platform for Quick Ask and new sessions (supports built-in and enabled custom providers; configure API keys securely in 'AI Models & API Config')");
+        "快速提问和新建会话默认使用的平台（API Key 与具体模型请在「AI 模型与 API 配置」中设置）",
+        "Default platform for Quick Ask and new sessions (configure API keys and models in 'AI Models & API Config')");
 
     public static string SettingDefaultSystemPromptLabel => AppLocalization.T("默认 System Prompt", "Default System Prompt");
     public static string SettingDefaultSystemPromptDesc => AppLocalization.T(
@@ -36,201 +59,56 @@ internal static partial class UiStrings
         "单次对话流式请求的超时上限（10 ~ 600 秒，默认 120）",
         "Timeout limit for a single streaming request (10–600 seconds, default 120)");
 
-    public static string SettingProxyLabel => AppLocalization.T("HTTP 代理地址（可选）", "HTTP Proxy URL (Optional)");
-    public static string SettingProxyDesc => AppLocalization.T(
-        "如需通过代理访问海外 AI 服务，填写例如 http://127.0.0.1:7890；留空则使用系统网络",
-        "Optional proxy URL (e.g. http://127.0.0.1:7890) for routing AI requests; leave empty to use system network");
-
     public static string SettingMaxContextTurnsLabel => AppLocalization.T("上下文携带最大轮数", "Max Context Turns");
     public static string SettingMaxContextTurnsDesc => AppLocalization.T(
         "发送给模型时仅携带最近 K 轮有效对话，控制 Token 消耗（默认 10 轮）",
         "Send only the most recent K turns to the model to control token usage (default 10)");
 
-    public static string SettingMaxRenderedTurnsLabel => AppLocalization.T("对话页默认渲染最近轮数", "Max Rendered Turns");
-    public static string SettingMaxRenderedTurnsDesc => AppLocalization.T(
-        "打开长会话时仅渲染最近 N 轮 Markdown 保证毫秒级响应，更多历史通过分页查看（默认 8 轮）",
-        "Render only the most recent N turns on open for fast responsiveness; browse older turns in History (default 8)");
-
-    public static string SettingStreamThrottleLabel => AppLocalization.T("流式刷新节流间隔（毫秒）", "Streaming Refresh Interval (ms)");
-    public static string SettingStreamThrottleDesc => AppLocalization.T(
-        "合并高频 SSE Token 刷新以防止界面抖动（推荐 80 ~ 150，默认 100）",
-        "Coalesce frequent SSE token updates to prevent UI flicker (recommended 80–150, default 100)");
-
-    public static string SettingNotifModeLabel => AppLocalization.T("后台桌面通知策略", "Background Desktop Notifications");
-    public static string SettingNotifModeDesc => AppLocalization.T(
-        "关闭命令面板后，控制后台任务完成或异常时是否弹出 Windows 桌面通知（选择静音即关闭所有后台通知）",
-        "Control Windows toast notifications when background tasks finish or fail while Command Palette is closed");
-    public static string SettingNotifAll => AppLocalization.T("完成与异常均通知", "Notify on completion & errors");
-    public static string SettingNotifErrorsOnly => AppLocalization.T("仅请求异常时通知", "Errors only");
-    public static string SettingNotifMuted => AppLocalization.T("静音/关闭所有后台通知", "Muted (disable all)");
-
-    public static string SettingSilentNotifLabel => AppLocalization.T("桌面通知静音弹出", "Silent Desktop Notifications");
-    public static string SettingSilentNotifDesc => AppLocalization.T(
-        "仅显示视觉通知卡片，不播放 Windows 提示音",
-        "Show visual toast cards without playing the Windows notification sound");
-
-    public static string SettingHideAfterCopyLabel => AppLocalization.T("复制回复/代码块后自动隐藏面板", "Auto-Hide Palette After Copy");
-    public static string SettingHideAfterCopyDesc => AppLocalization.T(
-        "按 Ctrl+Shift+C / Ctrl+Shift+K 复制后自动隐藏面板回到原窗口，同时保留当前会话现场",
-        "Hide Command Palette after copying with Ctrl+Shift+C / Ctrl+Shift+K while preserving the active session");
+    public static string SettingProxyLabel => AppLocalization.T("HTTP 代理地址（可选）", "HTTP Proxy URL (Optional)");
+    public static string SettingProxyDesc => AppLocalization.T(
+        "如需通过代理访问海外 AI 服务，填写例如 http://127.0.0.1:7890；留空则使用系统网络",
+        "Optional proxy URL (e.g. http://127.0.0.1:7890) for routing AI requests; leave empty to use system network");
 
     public static string SettingCollapseReasoningLabel => AppLocalization.T("推理模型回复完成后自动折叠思考链", "Auto-Collapse Reasoning When Done");
     public static string SettingCollapseReasoningDesc => AppLocalization.T(
-        "正文开始输出或完成后自动将思考过程折叠为单行摘要，按 Ctrl+Shift+T 可随时展开/收起",
-        "Collapse reasoning traces into a single-line summary once content streams or finishes (toggle anytime with Ctrl+Shift+T)");
+        "正文开始输出或完成后自动折叠思考过程，按 Ctrl+Shift+T 可随时展开/收起",
+        "Collapse reasoning traces once content streams or finishes (toggle anytime with Ctrl+Shift+T)");
 
-    public static string SettingMermaidModeLabel => AppLocalization.T("Mermaid 图表渲染隐私策略", "Mermaid Diagram Rendering Privacy");
+    public static string SettingCodeBlockStyleLabel => AppLocalization.T("代码块视觉风格", "Code Block Style");
+    public static string SettingCodeBlockStyleDesc => AppLocalization.T(
+        "选择回复中代码块的卡片样式：VitePress Mac 风格（红黄绿三点、代码组标签、高亮/Diff 色带）或 Fluent 2 卡片",
+        "Choose how code blocks render in replies: VitePress Mac Style (traffic lights, code-group tabs, highlight/diff bands) or Fluent 2 Card");
+    public static string SettingCodeBlockStyleVitePress => AppLocalization.T("VitePress Mac 风格（推荐）", "VitePress Mac Style (Recommended)");
+    public static string SettingCodeBlockStyleFluent => AppLocalization.T("Fluent 2 卡片", "Fluent 2 Card");
+
+    public static string SettingShowCodeLineNumbersLabel => AppLocalization.T("代码块默认显示行号", "Show Code Line Numbers");
+    public static string SettingShowCodeLineNumbersDesc => AppLocalization.T(
+        "在代码块左侧默认显示行号与竖线分隔（单个代码块仍可通过 :no-line-numbers 覆盖）",
+        "Show line numbers and vertical divider by default (individual blocks can override via :no-line-numbers)");
+
+    public static string SettingMemoryEnableLabel => AppLocalization.T("启用 AI 长期记忆（Memory）", "Enable Long-Term Memory");
+    public static string SettingMemoryEnableDesc => AppLocalization.T(
+        "对话中自动召回常驻与相关的本地长期记忆并注入上下文（纯本地检索，零额外网络请求）",
+        "Automatically recall pinned and relevant local long-term memories into chat context (local-only, zero extra network requests)");
+
+    public static string SettingTodoRemindersLabel => AppLocalization.T("启用待办事项（Todo）到期桌面提醒", "Enable Todo Due Reminders");
+    public static string SettingTodoRemindersDesc => AppLocalization.T(
+        "后台扫描设定了提醒时间的未完成待办，到期时弹出 Windows 原生通知（工具开关请在「AI 工具管理」中配置）",
+        "Scan open todos with reminders and show Windows toast alerts when due (configure AI tools in 'AI Tools Management')");
+
+    public static string SettingRemoteImagesLabel => AppLocalization.T("允许自动加载 AI 输出中的远程图片", "Auto-Load Remote Images");
+    public static string SettingRemoteImagesDesc => AppLocalization.T(
+        "开启后自动拉取并本地缓存 Markdown 中的 http(s):// 图片；关闭后拦截所有第三方图片外网请求",
+        "Automatically fetch and cache remote http(s):// Markdown images locally; disable to block outbound image requests");
+
+    public static string SettingMermaidModeLabel => AppLocalization.T("Mermaid 图表渲染隐私策略", "Mermaid Diagram Privacy");
     public static string SettingMermaidModeDesc => AppLocalization.T(
-        "默认仅使用本地离线渲染，绝不将图表源码外发；若选择在线模式，图表源码将发送给第三方公网服务，且不受 Fluent 主题、宽松模式与配置白名单控制",
-        "Defaults to offline local rendering so diagram source never leaves your PC. Online modes send diagram source to third-party servers and do not apply Fluent theming, lenient repair, or config whitelisting.");
+        "默认仅本地离线渲染，绝不外发图表源码；选择在线模式时图表源码将发送至第三方渲染服务",
+        "Defaults to offline local rendering so diagram source never leaves your PC; online modes send source to third-party servers");
     public static string SettingMermaidLocalOnly => AppLocalization.T("仅本地离线渲染（推荐 · 零外发）", "Local Offline Only (Recommended · Private)");
     public static string SettingMermaidLocalFallback => AppLocalization.T("本地优先，失败时允许在线回退（外发第三方）", "Local First, Online Fallback (Sends to 3rd Party)");
     public static string SettingMermaidOnlineOnly => AppLocalization.T("仅在线渲染（kroki.io / mermaid.ink · 外发第三方）", "Online Only (kroki.io / mermaid.ink · 3rd Party)");
     public static string SettingMermaidOff => AppLocalization.T("关闭图表渲染（仅保留源码块）", "Off (Keep Code Blocks Only)");
-
-    public static string SettingRemoteImagesLabel => AppLocalization.T("允许自动加载 AI 输出中的远程图片", "Auto-Load Remote Images in Responses");
-    public static string SettingRemoteImagesDesc => AppLocalization.T(
-        "开启后自动拉取并本地缓存 Markdown 中的 http(s):// 图片；关闭后不再向第三方图片服务器发起外网请求",
-        "Automatically fetch and cache remote http(s):// Markdown images locally; disable to block outbound image requests");
-
-    public static string SettingMemoryEnableLabel => AppLocalization.T("启用 AI 长期记忆（Memory）", "Enable Long-Term Memory");
-    public static string SettingMemoryEnableDesc => AppLocalization.T(
-        "在对话中自动召回常驻与相关的本地长期记忆并按预算注入上下文（零额外网络请求）",
-        "Automatically recall pinned and relevant local long-term memories into chat context (zero extra network requests)");
-
-    public static string SettingMemoryMaxItemsLabel => AppLocalization.T("单次对话最大注入记忆条数", "Max Injected Memories per Turn");
-    public static string SettingMemoryMaxItemsDesc => AppLocalization.T(
-        "控制每次请求最多注入的长期记忆条目数（1 ~ 30，默认 8）",
-        "Maximum number of long-term memories injected per request (1–30, default 8)");
-
-    public static string SettingMemoryMaxCharsLabel => AppLocalization.T("单次对话最大注入记忆字符数", "Max Injected Memory Characters");
-    public static string SettingMemoryMaxCharsDesc => AppLocalization.T(
-        "控制每次注入记忆的字符预算上限，防止挤占上下文窗口（200 ~ 6000，默认 1200）",
-        "Character budget cap for injected memories to preserve context window (200–6000, default 1200)");
-
-    public static string SettingTodoRemindersLabel => AppLocalization.T("启用待办事项（Todo）到期桌面提醒", "Enable Todo Due Reminders");
-    public static string SettingTodoRemindersDesc => AppLocalization.T(
-        "后台每分钟扫描设定了提醒时间的未完成待办，到期时弹出 Windows 原生通知（遵守静音策略）",
-        "Scan open todos with reminders every minute and show Windows toast alerts when due (respects mute policy)");
-
-    public static string SettingTodoToolsLabel => AppLocalization.T("在 AI 对话中启用 Todo 工具调用（Function Calling）", "Enable Todo Function Calling in Chat");
-    public static string SettingTodoToolsDesc => AppLocalization.T(
-        "全局允许 AI 调用本地待办工具（单个工具的独立开关与默认参数可在「模型与 API 配置 → AI 工具管理」中细调）",
-        "Allow AI to invoke local Todo tools during chat (configure individual tools in 'AI Models & API Config → AI Tools')");
-
-    public static string SettingWebSearchToolsLabel => AppLocalization.T("在 AI 对话中启用联网搜索工具（web_search / fetch_webpage）", "Enable Web Search Tools in Chat");
-    public static string SettingWebSearchToolsDesc => AppLocalization.T(
-        "全局允许 AI 联网检索并精读网页正文（单个工具开关、搜索引擎与抓取参数可在「模型与 API 配置 → AI 工具管理」中细调）",
-        "Allow AI to search the web and read webpages (configure individual tools & search engines in 'AI Models & API Config → AI Tools')");
-
-    public static string SettingWebSearchEngineLabel => AppLocalization.T("默认联网搜索引擎", "Default Web Search Engine");
-    public static string SettingWebSearchEngineDesc => AppLocalization.T(
-        "默认免 Key 开箱即用；Tavily / Brave / Serper / 博查 / SearXNG 请在「模型与 API 配置 → 联网搜索引擎配置」中安全设置密钥或地址",
-        "Keyless engines work out of the box; configure API keys or URLs for Tavily / Brave / Serper / Bocha / SearXNG in 'AI Models & API Config → Web Search Engine Config'");
-
-    public static string SettingWebSearchEngineChoice(string engineId) => engineId switch
-    {
-        Core.Models.WebSearchEngineIds.Auto => AppLocalization.T("自动（免 Key · Bing RSS 优先，DuckDuckGo 回退）", "Auto (No Key · Bing RSS first, DuckDuckGo fallback)"),
-        Core.Models.WebSearchEngineIds.Bing => AppLocalization.T("Bing RSS（免 Key）", "Bing RSS (No Key)"),
-        Core.Models.WebSearchEngineIds.DuckDuckGo => AppLocalization.T("DuckDuckGo HTML（免 Key）", "DuckDuckGo HTML (No Key)"),
-        Core.Models.WebSearchEngineIds.Tavily => AppLocalization.T("Tavily Search API（需配 Key）", "Tavily Search API (API Key required)"),
-        Core.Models.WebSearchEngineIds.Brave => AppLocalization.T("Brave Search API（需配 Key）", "Brave Search API (API Key required)"),
-        Core.Models.WebSearchEngineIds.Serper => AppLocalization.T("Serper / Google Search API（需配 Key）", "Serper / Google Search API (API Key required)"),
-        Core.Models.WebSearchEngineIds.Bocha => AppLocalization.T("博查 Bocha AI Search（中文友好 · 需配 Key）", "Bocha AI Search (Chinese-friendly · API Key required)"),
-        Core.Models.WebSearchEngineIds.SearXng => AppLocalization.T("自建 SearXNG 实例（需配 URL）", "Self-Hosted SearXNG (Instance URL required)"),
-        _ => engineId,
-    };
-
-    public static string SettingWebSearchMaxResultsLabel => AppLocalization.T("单次联网搜索默认返回条数", "Default Web Search Max Results");
-    public static string SettingWebSearchMaxResultsDesc => AppLocalization.T(
-        "控制 web_search 工具默认返回给模型的搜索结果数量（1 ~ 10，默认 5）",
-        "Number of search results returned by web_search by default (1–10, default 5)");
-
-    public static string SettingShowEstimatedCostLabel => AppLocalization.T("在 Token 统计页显示参考费用估算", "Show Estimated Cost in Token Stats");
-    public static string SettingShowEstimatedCostDesc => AppLocalization.T(
-        "基于本地模型单价表在统计看板与报告中展示参考 USD 费用（本地纯计算，不产生外部请求）",
-        "Display reference USD cost estimates from the local pricing table (computed locally, no network requests)");
-
-    // Rendering module feature flags (Spec 12.6)
-    public static string SettingRenderAdaptiveProseLabel => AppLocalization.T(
-        "[渲染] 新版正文渲染（ChatGPT 版式 + 归一化）",
-        "[Rendering] New Prose Renderer (ChatGPT Layout + Normalization)");
-    public static string SettingRenderAdaptiveProseDesc => AppLocalization.T(
-        "启用 Markdown 归一化（统一 \\( \\)/\\[ \\] 公式、HTML 标签降级、中文软换行拼接、行内公式 Unicode 转换）及新版正文排版；关闭则使用原有 MarkdownContent 渲染",
-        "Enable Markdown normalization (\\( \\)/\\[ \\] math delimiters, HTML tag downgrade, CJK soft line joins, inline Unicode math) and new prose layout; disable to revert to legacy MarkdownContent.");
-
-    public static string SettingRenderFluentCodeCardLabel => AppLocalization.T(
-        "[渲染] Fluent 风格代码卡片",
-        "[Rendering] Fluent Design Code Cards");
-    public static string SettingRenderFluentCodeCardDesc => AppLocalization.T(
-        "使用 Fluent Caption 顶栏、Visual Studio 2022 语义配色（去粗体）与长代码折叠展开；关闭则恢复原有代码卡片样式",
-        "Use Fluent Caption header, Visual Studio 2022 semantic colors (non-bold keywords), and long-code collapse expander; disable for legacy code cards.");
-
-    public static string SettingCodeBlockStyleLabel => AppLocalization.T(
-        "[渲染] 代码块视觉风格",
-        "[Rendering] Code Block Visual Style");
-    public static string SettingCodeBlockStyleDesc => AppLocalization.T(
-        "选择代码块呈现方式：VitePress Mac 风格（纯原生组件，红黄绿三点、行号竖线、代码组标签、高亮/聚焦/Diff 色带，直接鼠标划选）、Fluent 2 卡片或经典卡片",
-        "Choose how code blocks render: VitePress Mac Style (pure-native elements with Mac traffic lights, line-number divider, code-group tabs, highlight/focus/diff bands & direct text selection), Fluent 2 Card, or Legacy Card.");
-    public static string SettingCodeBlockStyleVitePress => AppLocalization.T(
-        "VitePress Mac 风格（推荐 · 纯原生可选文本）",
-        "VitePress Mac Style (Recommended · Pure Native)");
-    public static string SettingCodeBlockStyleFluent => AppLocalization.T(
-        "Fluent 2 卡片（原生文本卡片）",
-        "Fluent 2 Card (Native Text Card)");
-    public static string SettingCodeBlockStyleLegacy => AppLocalization.T(
-        "经典卡片（Legacy）",
-        "Legacy Card");
-
-    public static string SettingShowCodeLineNumbersLabel => AppLocalization.T(
-        "[渲染] 代码块默认显示行号",
-        "[Rendering] Show Code Line Numbers by Default");
-    public static string SettingShowCodeLineNumbersDesc => AppLocalization.T(
-        "与 VitePress 一致默认显示行号与右侧竖线；单个代码块仍可通过 :no-line-numbers 或 :line-numbers[=起始行] 覆盖",
-        "Matches VitePress defaults by showing line numbers and vertical divider; individual blocks can still override via :no-line-numbers or :line-numbers[=start].");
-
-    public static string SettingRenderFluentReasoningLabel => AppLocalization.T(
-        "[渲染] Fluent 折叠思考面板",
-        "[Rendering] Fluent Collapsible Reasoning Panel");
-    public static string SettingRenderFluentReasoningDesc => AppLocalization.T(
-        "将推理模型的思考过程渲染为 Fluent Expander 风格卡片；关闭则恢复原有引用块摘要样式",
-        "Render reasoning traces as a Fluent Expander card; disable to revert to the legacy blockquote summary.");
-
-    public static string SettingRenderCitationPillsLabel => AppLocalization.T(
-        "[渲染] 联网引用来源标签按钮",
-        "[Rendering] Web Citation Source Pills");
-    public static string SettingRenderCitationPillsDesc => AppLocalization.T(
-        "将正文中的 [1] 引用标注转换为内联域名标签，并在文末显示来源按钮栏；关闭则使用普通 Markdown 来源列表",
-        "Turn inline [1] references into domain pills and display a source action bar below replies; disable for a plain Markdown list.");
-
-    public static string SettingRenderNativeMermaidLabel => AppLocalization.T(
-        "[渲染] 原生 Direct2D Mermaid 引擎",
-        "[Rendering] Native Direct2D Mermaid Engine");
-    public static string SettingRenderNativeMermaidDesc => AppLocalization.T(
-        "使用 100% 原生 Direct2D + DirectWrite Fluent 引擎离屏绘制全部 35 种 Mermaid 图表（零 WebView）；关闭则仅保留源码块或在线模式",
-        "Render all 35 official Mermaid diagram types natively via Direct2D + DirectWrite with Fluent theming (zero WebView); disable to keep raw code blocks or online mode.");
-
-    public static string SettingRenderMermaidLenientLabel => AppLocalization.T(
-        "[渲染] Mermaid 宽松模式（自动修复常见语法错误）",
-        "[Rendering] Mermaid Lenient Mode (Auto-Repair Syntax)");
-    public static string SettingRenderMermaidLenientDesc => AppLocalization.T(
-        "默认开启：仅在严格解析失败时介入，自动修复大模型常见的未加引号括号、全角符号、缺少 end 等错误；合法源码输出与官方完全一致",
-        "Enabled by default: intervenes only when strict parsing fails to fix common LLM syntax errors (unquoted parens, fullwidth punctuation, missing end). Valid diagrams remain byte-identical.");
-
-    public static string SettingRenderNativeMathLabel => AppLocalization.T(
-        "[渲染] 原生块级数学公式渲染",
-        "[Rendering] Native Block Math Rendering");
-    public static string SettingRenderNativeMathDesc => AppLocalization.T(
-        "使用 CSharpMath + Direct2D 在本地离屏排版 $$ 块级数学公式为高清 PNG；关闭则按原文显示公式源码",
-        "Typeset $$ block math formulas locally into crisp HiDPI PNGs via CSharpMath + Direct2D; disable to show raw formula source.");
-
-    // Developer Options (Spec 12.7)
-    public static string SettingDevShowRenderDebuggerLabel => AppLocalization.T(
-        "[开发者选项] 显示渲染调试台",
-        "[Developer Options] Show Render Debugger");
-    public static string SettingDevShowRenderDebuggerDesc => AppLocalization.T(
-        "在顶层命令中显示「渲染调试台 · AI Chat」，用于逐项查看测试用例集、新旧对照、剪贴板实测与 Command Palette 能力探针（Debug 构建始终显示）",
-        "Show 'Render Debugger · AI Chat' in top-level commands to inspect corpus fixtures, new-vs-legacy comparisons, clipboard rendering, and CmdPal capability probes (always visible in Debug builds).");
 
     public static string ProviderCustomSuffix(string name) => AppLocalization.IsZh
         ? $"{name}（自定义）"

@@ -221,18 +221,21 @@ internal sealed partial class QuickAskHotpathCache : IDisposable
 
 internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDisposable
 {
+    public const string FallbackId = "com.quickask.aichat.fallback.ask";
+
     private readonly AppServices _services;
     private string _lastQuery = string.Empty;
     private bool _disposed;
 
     public QuickAskFallbackItem(AppServices services)
-        : base(UiStrings.FallbackDisplayTitle, "com.quickask.aichat.fallback.ask")
+        : base(new NoOpCommand { Id = FallbackId }, UiStrings.FallbackDisplayTitle, FallbackId)
     {
         _services = services;
         Title = string.Empty;
         Subtitle = UiStrings.FallbackDefaultSubtitle;
         Icon = IconCatalog.QuickAsk;
         AppLocalization.LanguageChanged += OnLanguageChanged;
+        _services.SettingsManager.Changed += OnSettingsChanged;
     }
 
     public override string DisplayTitle => UiStrings.FallbackDisplayTitle;
@@ -248,6 +251,17 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
 
         _disposed = true;
         AppLocalization.LanguageChanged -= OnLanguageChanged;
+        _services.SettingsManager.Changed -= OnSettingsChanged;
+    }
+
+    private void OnSettingsChanged()
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(_lastQuery))
+        {
+            return;
+        }
+
+        UpdateQuery(_lastQuery);
     }
 
     private void OnLanguageChanged(AppLanguage _)
@@ -276,19 +290,24 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
         {
             Title = string.Empty;
             Subtitle = string.Empty;
-            Command = new NoOpCommand();
+            Command = new NoOpCommand { Id = FallbackId };
             MoreCommands = [];
             return;
         }
 
         // Zero synchronous SQLite reads on the hot typing path: served from short-TTL memory cache
         var snapshot = _services.FallbackMetadataCache.GetSnapshot();
+        var global = _services.SettingsManager.GetSnapshot();
         var parsed = QuickPromptParser.Parse(trimmed, snapshot.Templates, snapshot.EnabledProviders);
 
         if (parsed.ActionKind == QuickActionKind.OpenMemories)
         {
             var counts = snapshot.MemoryCounts;
-            Title = UiStrings.FallbackOpenMemoriesTitle;
+            Title = FallbackPresentationFormatter.FormatActionTitle(
+                trimmed,
+                QuickActionKind.OpenMemories,
+                string.Empty,
+                global.FallbackRankingMode);
             Subtitle = UiStrings.TopMemoriesCounts(counts.Total, counts.Enabled, counts.Pinned);
             Icon = IconCatalog.Memory;
             Command = new MemoriesListPage(_services);
@@ -300,7 +319,11 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
         {
             var memContent = parsed.CleanPrompt;
             var memTitle = UserMemory.DeriveShortTitle(memContent);
-            Title = UiStrings.FallbackSaveMemoryTitle(IconCatalog.FormatShortTitle(memContent, 30));
+            Title = FallbackPresentationFormatter.FormatActionTitle(
+                trimmed,
+                QuickActionKind.Remember,
+                IconCatalog.FormatShortTitle(memContent, 30),
+                global.FallbackRankingMode);
             Subtitle = UiStrings.FallbackSaveMemorySubtitle;
             Icon = IconCatalog.Memory;
             Command = new AnonymousCommand(() =>
@@ -316,6 +339,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
                 _services.TaskManager.NotifyMemoriesChanged();
             })
             {
+                Id = FallbackId,
                 Name = UiStrings.FallbackSaveMemoryName,
                 Icon = IconCatalog.Memory,
                 Result = CommandResult.ShowToast(new ToastArgs
@@ -344,7 +368,11 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
         if (parsed.ActionKind == QuickActionKind.OpenTodos)
         {
             var counts = snapshot.TodoCounts;
-            Title = UiStrings.FallbackOpenTodosTitle;
+            Title = FallbackPresentationFormatter.FormatActionTitle(
+                trimmed,
+                QuickActionKind.OpenTodos,
+                string.Empty,
+                global.FallbackRankingMode);
             Subtitle = UiStrings.TopTodosCounts(counts.OpenCount, counts.DueTodayCount, counts.OverdueCount);
             Icon = IconCatalog.TodoList;
             Command = new TodoListPage(_services);
@@ -366,7 +394,11 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
                 previewParts.Add(parsedTodo.DueDisplayLabel);
             }
 
-            Title = UiStrings.FallbackNewTodoTitle(IconCatalog.FormatShortTitle(parsedTodo.Title, 30));
+            Title = FallbackPresentationFormatter.FormatActionTitle(
+                trimmed,
+                QuickActionKind.AddTodo,
+                IconCatalog.FormatShortTitle(parsedTodo.Title, 30),
+                global.FallbackRankingMode);
             Subtitle = UiStrings.FallbackNewTodoSubtitle(string.Join(" · ", previewParts));
             Icon = IconCatalog.TodoList;
             Command = new AnonymousCommand(() =>
@@ -375,6 +407,7 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
                 _services.TaskManager.NotifyTodosChanged();
             })
             {
+                Id = FallbackId,
                 Name = UiStrings.FallbackNewTodoName,
                 Icon = IconCatalog.TodoList,
                 Result = CommandResult.ShowToast(new ToastArgs
@@ -404,28 +437,40 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
             ? trimmed
             : parsed.CleanPrompt;
 
-        var global = _services.SettingsManager.GetSnapshot();
         var providerId = parsed.ProviderIdOverride ?? global.DefaultProviderId;
         var cfg = _services.FallbackMetadataCache.ResolveProviderConfig(snapshot, providerId);
         var model = !string.IsNullOrWhiteSpace(parsed.ModelIdOverride) ? parsed.ModelIdOverride : cfg.DefaultModel;
         var providerShort = cfg.GetShortDisplayTag();
 
-        var titlePrefix = !string.IsNullOrWhiteSpace(parsed.PresetTitle)
-            ? $"[{parsed.PresetTitle}] "
-            : parsed.ForceAttachClipboard
-                ? UiStrings.FallbackClipboardPrefix
-                : string.Empty;
-        var displayPrompt = string.IsNullOrWhiteSpace(actualPrompt) ? UiStrings.FallbackAnalyzeClipboard : actualPrompt;
-
         var webHint = parsed.ForceWebSearch
             ? UiStrings.FallbackWebHint(WebSearchEngineMetadata.GetShortName(global.WebSearchEngine))
             : string.Empty;
-        Title = UiStrings.FallbackAskTitle(titlePrefix, IconCatalog.FormatShortTitle(displayPrompt, 30));
-        Subtitle = UiStrings.FallbackAskSubtitle(providerShort, model, webHint);
+
+        var presentation = FallbackPresentationFormatter.FormatChat(
+            rawQuery: trimmed,
+            parsed: parsed,
+            providerShort: providerShort,
+            model: model,
+            webHint: webHint,
+            rankingMode: global.FallbackRankingMode,
+            nonAiBehavior: global.NonAiFallbackBehavior);
+
+        if (presentation.ShouldHide)
+        {
+            Title = string.Empty;
+            Subtitle = string.Empty;
+            Command = new NoOpCommand { Id = FallbackId };
+            MoreCommands = [];
+            return;
+        }
+
+        Title = presentation.Title;
+        Subtitle = presentation.Subtitle;
         Icon = parsed.ForceWebSearch ? IconCatalog.WebSearch : IconCatalog.GetModelIcon(cfg, model);
 
         // CreateForDeferredPrompt subscribes to ZERO events until actually opened (GetContent),
         // eliminating per-keystroke event leaks and registering into PageRegistry upon launch.
+        // Passing FallbackId keeps Command.Id invariant on older hosts that don't query IFallbackCommandItem2.
         Command = ChatSessionPage.CreateForDeferredPrompt(
             _services,
             new DeferredPromptRequest(
@@ -434,7 +479,8 @@ internal sealed partial class QuickAskFallbackItem : FallbackCommandItem, IDispo
                 Model: model,
                 SystemPrompt: parsed.SystemPromptOverride,
                 AttachClipboard: parsed.ForceAttachClipboard,
-                ForceWebSearch: parsed.ForceWebSearch));
+                ForceWebSearch: parsed.ForceWebSearch),
+            initialId: FallbackId);
 
         var more = new List<IContextItem>();
         if (!parsed.ForceAttachClipboard)

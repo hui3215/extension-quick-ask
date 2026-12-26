@@ -44,7 +44,8 @@ public sealed record ParsedQuickPrompt(
     bool IsIncompleteTrigger,
     string? ModelIdOverride = null,
     QuickActionKind ActionKind = QuickActionKind.Chat,
-    bool ForceWebSearch = false);
+    bool ForceWebSearch = false,
+    bool HasExplicitDirective = false);
 
 public static class QuickPromptParser
 {
@@ -198,9 +199,11 @@ public static class QuickPromptParser
         }
 
         var working = raw;
+        var consumedLeadingQuestionMark = false;
         if ((working.StartsWith('?') || working.StartsWith('？')) && working.Length > 1 && !char.IsWhiteSpace(working[1]))
         {
             working = working[1..].TrimStart();
+            consumedLeadingQuestionMark = true;
         }
 
         // Fast-path built-in local slash actions: /mem, /remember, /todo
@@ -219,7 +222,8 @@ public static class QuickPromptParser
                 ForceAttachClipboard: false,
                 IsIncompleteTrigger: false,
                 ModelIdOverride: null,
-                ActionKind: string.IsNullOrEmpty(memContent) ? QuickActionKind.OpenMemories : QuickActionKind.Remember);
+                ActionKind: string.IsNullOrEmpty(memContent) ? QuickActionKind.OpenMemories : QuickActionKind.Remember,
+                HasExplicitDirective: true);
         }
 
         if (string.Equals(firstToken, "/todo", StringComparison.OrdinalIgnoreCase))
@@ -235,7 +239,8 @@ public static class QuickPromptParser
                 ForceAttachClipboard: false,
                 IsIncompleteTrigger: false,
                 ModelIdOverride: null,
-                ActionKind: string.IsNullOrEmpty(todoContent) ? QuickActionKind.OpenTodos : QuickActionKind.AddTodo);
+                ActionKind: string.IsNullOrEmpty(todoContent) ? QuickActionKind.OpenTodos : QuickActionKind.AddTodo,
+                HasExplicitDirective: true);
         }
 
         string? providerId = null;
@@ -350,7 +355,8 @@ public static class QuickPromptParser
             ForceAttachClipboard: attachClipboard,
             IsIncompleteTrigger: isIncomplete,
             ModelIdOverride: resolvedModelId,
-            ForceWebSearch: forceWebSearch);
+            ForceWebSearch: forceWebSearch,
+            HasExplicitDirective: consumedAnyDirective || consumedLeadingQuestionMark);
     }
 
     private static string ExtractLeadingToken(string text, out string remainder)

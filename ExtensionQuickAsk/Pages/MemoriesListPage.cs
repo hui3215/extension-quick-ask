@@ -145,9 +145,19 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
             return [.. items];
         }
 
+        // Batch-load referenced source sessions in one SQL roundtrip to avoid N+1 queries.
+        var sourceSessionIds = memories
+            .Where(static m => !string.IsNullOrWhiteSpace(m.SourceSessionId))
+            .Select(static m => m.SourceSessionId!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var sourceSessions = sourceSessionIds.Count > 0
+            ? _services.Repository.GetSessionsByIds(sourceSessionIds)
+            : (IReadOnlyDictionary<string, ChatSession>)new Dictionary<string, ChatSession>(StringComparer.Ordinal);
+
         foreach (var mem in memories)
         {
-            items.Add(BuildMemoryListItem(mem, newFormPage));
+            items.Add(BuildMemoryListItem(mem, newFormPage, sourceSessions));
         }
 
         return [.. items];
@@ -190,7 +200,10 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         };
     }
 
-    private ListItem BuildMemoryListItem(UserMemory memory, EditMemoryFormPage newFormPage)
+    private ListItem BuildMemoryListItem(
+        UserMemory memory,
+        EditMemoryFormPage newFormPage,
+        IReadOnlyDictionary<string, ChatSession> sourceSessions)
     {
         var captured = memory;
         var editPage = new EditMemoryFormPage(_services, captured, onSaved: NotifyChanged);
@@ -335,17 +348,14 @@ internal sealed partial class MemoriesListPage : DynamicListPage, IDisposable
         };
 
         ChatSession? sourceSession = null;
-        if (!string.IsNullOrWhiteSpace(captured.SourceSessionId))
+        if (!string.IsNullOrWhiteSpace(captured.SourceSessionId) &&
+            sourceSessions.TryGetValue(captured.SourceSessionId, out sourceSession))
         {
-            sourceSession = _services.Repository.GetSession(captured.SourceSessionId);
-            if (sourceSession is not null)
+            more.Add(new CommandContextItem(_services.PageRegistry.GetLazyOrExisting(sourceSession.Id, sourceSession.Title, IconCatalog.Sessions))
             {
-                more.Add(new CommandContextItem(_services.PageRegistry.GetOrCreate(sourceSession.Id))
-                {
-                    Title = UiStrings.CommonOpenSourceSession(IconCatalog.FormatShortTitle(sourceSession.Title, 16)),
-                    Icon = IconCatalog.Sessions,
-                });
-            }
+                Title = UiStrings.CommonOpenSourceSession(IconCatalog.FormatShortTitle(sourceSession.Title, 16)),
+                Icon = IconCatalog.Sessions,
+            });
         }
 
         more.Add(new Separator());

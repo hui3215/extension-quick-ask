@@ -15,6 +15,7 @@ using ExtensionQuickAsk.Core.Security;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Core.Storage;
 using ExtensionQuickAsk.Core.Utilities;
+using ExtensionQuickAsk.Pages;
 using ExtensionQuickAsk.Services;
 using ExtensionQuickAsk.Settings;
 using Microsoft.CommandPalette.Extensions.Toolkit;
@@ -117,7 +118,9 @@ internal sealed partial class AppServices : IDisposable
         TaskManager.BackgroundNotificationRequested += info =>
             DesktopNotificationService.NotifyBackgroundCompletion(info, SettingsManager.GetSnapshot());
         EnterToSendService = new CommandPaletteEnterToSendService(
-            () => TaskManager.CurrentlyViewingSessionId);
+            () => TaskManager.CurrentlyViewingSessionId,
+            onSessionDeactivated: sessionId => TaskManager.MarkSessionDismissed(sessionId));
+        TaskManager.SessionDismissed += dismissedId => EnterToSendService.ClearActiveComposer(dismissedId);
         PageRegistry = new SessionPageRegistry(this);
         _todoReminderService = new TodoReminderService(
             Repository,
@@ -150,6 +153,9 @@ internal sealed partial class AppServices : IDisposable
 
     private readonly TodoReminderService _todoReminderService;
     private RenderFeatureFlags _lastRenderFlags;
+    private QuickAskLauncherPage? _sharedLauncherPage;
+    private QuickAskPage? _sharedQuickAskFormPage;
+    private NewSessionPage? _sharedNewSessionPage;
 
     public event Action<RenderFeatureFlags>? RenderSettingsChanged;
 
@@ -218,6 +224,25 @@ internal sealed partial class AppServices : IDisposable
     public SessionPageRegistry PageRegistry { get; }
 
     public CommandPaletteEnterToSendService EnterToSendService { get; }
+
+    internal void RegisterSharedPages(
+        QuickAskLauncherPage launcherPage,
+        QuickAskPage quickAskFormPage,
+        NewSessionPage newSessionPage)
+    {
+        _sharedLauncherPage = launcherPage;
+        _sharedQuickAskFormPage = quickAskFormPage;
+        _sharedNewSessionPage = newSessionPage;
+    }
+
+    internal QuickAskLauncherPage GetSharedLauncherPage() =>
+        _sharedLauncherPage ?? new QuickAskLauncherPage(this, subscribeLiveEvents: false);
+
+    internal QuickAskPage GetSharedQuickAskFormPage() =>
+        _sharedQuickAskFormPage ?? new QuickAskPage(this, subscribeLiveEvents: false);
+
+    internal NewSessionPage GetSharedNewSessionPage() =>
+        _sharedNewSessionPage ?? new NewSessionPage(this, subscribeLiveEvents: false);
 
     public void InvalidateQuickAskMetadataCache() => FallbackMetadataCache.Invalidate();
 

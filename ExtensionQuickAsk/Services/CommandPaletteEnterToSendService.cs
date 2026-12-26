@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using ExtensionQuickAsk.Core.Localization;
@@ -12,6 +13,7 @@ using Windows.Win32.System.Com;
 using Windows.Win32.System.Variant;
 using Windows.Win32.UI.Accessibility;
 using Windows.Win32.UI.Input.KeyboardAndMouse;
+using Windows.Win32.UI.WindowsAndMessaging;
 
 namespace ExtensionQuickAsk.Services;
 
@@ -19,14 +21,13 @@ namespace ExtensionQuickAsk.Services;
 /// Documented Windows UI Automation (<c>IUIAutomation</c>) observer on a dedicated MTA background
 /// thread that enables plain Enter-to-send inside the auto-wrapping multiline follow-up TextBox
 /// while preserving Shift+Enter manual newlines, multiline paste, and CJK IME composition Enter.
-/// Sleeps at 0% CPU whenever no chat composer is active.
+/// Uses an on-demand <c>EVENT_SYSTEM_FOREGROUND</c> hook while unfocused and auto-deactivates
+/// cleanly after the unfocused or SearchBox-navigation threshold so it sleeps at 0% CPU.
 /// </summary>
 internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposable
 {
-    private const int FocusedPollIntervalMs = 35;
-    private const int CmdPalIdlePollIntervalMs = 140;
-    private const int BackgroundPollIntervalMs = 240;
     private const int DefaultPostSubmitQuietMs = 650;
+    private const long MismatchGraceMs = 1_500;
     private const long AccessDeniedBackoffMs = 10_000;
     private const int HrAccessDenied = unchecked((int)0x80070005);
 
@@ -34,14 +35,17 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
     private static readonly Guid ClsidCuiAutomation = new(0xFF48DBA4, 0x60EF, 0x4201, 0xAA, 0x87, 0x54, 0x10, 0x3E, 0xEF, 0x59, 0x4E);
 
     private readonly Func<string?> _currentlyViewingSessionAccessor;
+    private readonly Action<string>? _onSessionDeactivated;
     private readonly Lock _registrationLock = new();
     private readonly AutoResetEvent _wakeSignal = new(false);
     private readonly InlineEnterSubmitDetector _detector = new();
+    private readonly EnterToSendIdlePolicy _idlePolicy = new();
 
     private Thread? _workerThread;
     private string? _activeSessionId;
     private Func<string, bool, bool>? _activeSubmitHandler;
     private long _postSubmitQuietUntilTickMs;
+    private bool _resetIdlePolicyRequested;
     private bool _disposed;
 
     // Worker-thread-only state
@@ -50,14 +54,20 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
     private IUIAutomationElement* _cachedFocusedElem;
     private int _cachedFocusedKey;
     private bool _cachedFocusedIsComposer;
+    private bool _cachedFocusedIsSearchBox;
+    private HWINEVENTHOOK _foregroundHook;
+    private long _mismatchSinceTickMs;
     private uint _lastCheckedPid;
     private bool _lastPidIsCmdPal;
     private HWND _deniedHwnd;
     private long _deniedUntilTickMs;
 
-    public CommandPaletteEnterToSendService(Func<string?> currentlyViewingSessionAccessor)
+    public CommandPaletteEnterToSendService(
+        Func<string?> currentlyViewingSessionAccessor,
+        Action<string>? onSessionDeactivated = null)
     {
         _currentlyViewingSessionAccessor = currentlyViewingSessionAccessor;
+        _onSessionDeactivated = onSessionDeactivated;
     }
 
     public void RegisterActiveComposer(string sessionId, Func<string, bool, bool> onEnterSubmit)
@@ -76,6 +86,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
 
             _activeSessionId = sessionId;
             _activeSubmitHandler = onEnterSubmit;
+            _resetIdlePolicyRequested = true;
             EnsureWorkerStartedLocked();
         }
 
@@ -214,6 +225,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                 string? activeSession;
                 Func<string, bool, bool>? submitHandler;
                 long quietUntil;
+                bool resetPolicy;
                 lock (_registrationLock)
                 {
                     if (_disposed)
@@ -224,44 +236,105 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                     activeSession = _activeSessionId;
                     submitHandler = _activeSubmitHandler;
                     quietUntil = _postSubmitQuietUntilTickMs;
+                    resetPolicy = _resetIdlePolicyRequested;
+                    _resetIdlePolicyRequested = false;
                 }
 
-                var viewingSession = _currentlyViewingSessionAccessor();
-                if (string.IsNullOrWhiteSpace(activeSession) ||
-                    submitHandler is null ||
-                    !string.Equals(viewingSession, activeSession, StringComparison.Ordinal))
+                if (resetPolicy)
                 {
+                    _idlePolicy.Reset();
+                    _mismatchSinceTickMs = 0;
+                }
+
+                if (string.IsNullOrWhiteSpace(activeSession) || submitHandler is null)
+                {
+                    UninstallForegroundHook();
                     ResetFocusTracking();
-                    _wakeSignal.WaitOne(string.IsNullOrWhiteSpace(activeSession) ? Timeout.Infinite : BackgroundPollIntervalMs);
+                    _idlePolicy.Reset();
+                    _mismatchSinceTickMs = 0;
+                    _wakeSignal.WaitOne(Timeout.Infinite);
                     continue;
                 }
 
                 var nowMs = Environment.TickCount64;
+                var viewingSession = _currentlyViewingSessionAccessor();
+                if (!string.Equals(viewingSession, activeSession, StringComparison.Ordinal))
+                {
+                    UninstallForegroundHook();
+                    ResetFocusTracking();
+                    _idlePolicy.Reset();
+
+                    if (_mismatchSinceTickMs == 0)
+                    {
+                        _mismatchSinceTickMs = nowMs;
+                    }
+                    else if (nowMs - _mismatchSinceTickMs >= MismatchGraceMs)
+                    {
+                        // Viewing state moved away without clearing composer; clear locally and return to 0% CPU sleep.
+                        ClearActiveComposer(activeSession);
+                        _mismatchSinceTickMs = 0;
+                        continue;
+                    }
+
+                    _wakeSignal.WaitOne(EnterToSendIdlePolicy.DefaultBackgroundFallbackPollIntervalMs);
+                    continue;
+                }
+
+                _mismatchSinceTickMs = 0;
+
                 if (nowMs < quietUntil)
                 {
+                    UninstallForegroundHook();
                     ResetFocusTracking();
-                    var remainingQuiet = (int)Math.Min(quietUntil - nowMs, BackgroundPollIntervalMs);
+                    var remainingQuiet = (int)Math.Min(quietUntil - nowMs, EnterToSendIdlePolicy.DefaultBackgroundFallbackPollIntervalMs);
                     _wakeSignal.WaitOne(Math.Max(25, remainingQuiet));
                     continue;
                 }
 
                 var fgHwnd = PInvoke.GetForegroundWindow();
-                if (fgHwnd.IsNull || !IsCommandPaletteWindow(fgHwnd, out var cmdPalPid))
+                if (fgHwnd.IsNull || !PInvoke.IsWindowVisible(fgHwnd) || !IsCommandPaletteWindow(fgHwnd, out var cmdPalPid))
                 {
                     ResetFocusTracking();
-                    _wakeSignal.WaitOne(BackgroundPollIntervalMs);
+                    var unfocusedDecision = _idlePolicy.Evaluate(EnterToSendObservationKind.CmdPalUnfocused, nowMs);
+                    if (unfocusedDecision.Action == EnterToSendIdleAction.DeactivateComposer)
+                    {
+                        DeactivateComposerAndSyncViewing(activeSession);
+                        continue;
+                    }
+
+                    EnsureForegroundHookInstalled();
+                    if (!_foregroundHook.IsNull)
+                    {
+                        // Event-driven 0% CPU sleep until either CmdPal regains foreground or threshold expires.
+                        WaitForWakeOrForegroundEvent(unfocusedDecision.WaitTimeoutMs);
+                    }
+                    else
+                    {
+                        _wakeSignal.WaitOne(Math.Min(unfocusedDecision.WaitTimeoutMs, EnterToSendIdlePolicy.DefaultBackgroundFallbackPollIntervalMs));
+                    }
+
                     continue;
                 }
+
+                // CmdPal is foreground and visible; unhook foreground watcher while actively observing.
+                UninstallForegroundHook();
 
                 if (fgHwnd == _deniedHwnd && nowMs < _deniedUntilTickMs)
                 {
                     ResetFocusTracking();
-                    _wakeSignal.WaitOne(BackgroundPollIntervalMs);
+                    _wakeSignal.WaitOne(EnterToSendIdlePolicy.DefaultBackgroundFallbackPollIntervalMs);
                     continue;
                 }
 
-                var isComposerFocused = PollFocusedElement(fgHwnd, cmdPalPid, activeSession, submitHandler, nowMs);
-                _wakeSignal.WaitOne(isComposerFocused ? FocusedPollIntervalMs : CmdPalIdlePollIntervalMs);
+                var observation = PollFocusedElement(fgHwnd, cmdPalPid, activeSession, submitHandler, nowMs);
+                var fgDecision = _idlePolicy.Evaluate(observation, nowMs);
+                if (fgDecision.Action == EnterToSendIdleAction.DeactivateComposer)
+                {
+                    DeactivateComposerAndSyncViewing(activeSession);
+                    continue;
+                }
+
+                _wakeSignal.WaitOne(fgDecision.WaitTimeoutMs);
             }
         }
         catch (Exception ex)
@@ -270,6 +343,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         }
         finally
         {
+            UninstallForegroundHook();
             ResetFocusTracking();
             if (_controlWalker is not null)
             {
@@ -290,7 +364,120 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         }
     }
 
-    private bool PollFocusedElement(
+    private void DeactivateComposerAndSyncViewing(string sessionId)
+    {
+        UninstallForegroundHook();
+        ResetFocusTracking();
+        _idlePolicy.Reset();
+        _mismatchSinceTickMs = 0;
+
+        bool cleared;
+        lock (_registrationLock)
+        {
+            if (string.Equals(_activeSessionId, sessionId, StringComparison.Ordinal))
+            {
+                _activeSessionId = null;
+                _activeSubmitHandler = null;
+                cleared = true;
+            }
+            else
+            {
+                cleared = false;
+            }
+        }
+
+        if (cleared)
+        {
+            try
+            {
+                _onSessionDeactivated?.Invoke(sessionId);
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    private void EnsureForegroundHookInstalled()
+    {
+        if (!_foregroundHook.IsNull)
+        {
+            return;
+        }
+
+        _foregroundHook = PInvoke.SetWinEventHook(
+            PInvoke.EVENT_SYSTEM_FOREGROUND,
+            PInvoke.EVENT_SYSTEM_FOREGROUND,
+            HMODULE.Null,
+            &OnForegroundWinEvent,
+            0,
+            0,
+            PInvoke.WINEVENT_OUTOFCONTEXT | PInvoke.WINEVENT_SKIPOWNPROCESS);
+    }
+
+    private void UninstallForegroundHook()
+    {
+        if (!_foregroundHook.IsNull)
+        {
+            _ = PInvoke.UnhookWinEvent(_foregroundHook);
+            _foregroundHook = default;
+        }
+    }
+
+    private void WaitForWakeOrForegroundEvent(int timeoutMs)
+    {
+        var safeHandle = _wakeSignal.SafeWaitHandle;
+        var addedRef = false;
+        try
+        {
+            safeHandle.DangerousAddRef(ref addedRef);
+            var handle = new HANDLE(safeHandle.DangerousGetHandle());
+            var waitResult = PInvoke.MsgWaitForMultipleObjectsEx(
+                1,
+                &handle,
+                (uint)Math.Max(1, timeoutMs),
+                QUEUE_STATUS_FLAGS.QS_ALLINPUT,
+                MSG_WAIT_FOR_MULTIPLE_OBJECTS_EX_FLAGS.MWMO_INPUTAVAILABLE);
+
+            // AutoResetEvent is automatically reset when signaled (WAIT_OBJECT_0 == 0).
+            if ((uint)waitResult == 1u)
+            {
+                // Drain queued WinEvent messages so the OS delivers OnForegroundWinEvent cleanly.
+                MSG msg;
+                while (PInvoke.PeekMessage(&msg, HWND.Null, 0, 0, PEEK_MESSAGE_REMOVE_TYPE.PM_REMOVE))
+                {
+                    _ = PInvoke.TranslateMessage(&msg);
+                    _ = PInvoke.DispatchMessage(&msg);
+                }
+            }
+        }
+        catch
+        {
+            _wakeSignal.WaitOne(Math.Min(timeoutMs, EnterToSendIdlePolicy.DefaultBackgroundFallbackPollIntervalMs));
+        }
+        finally
+        {
+            if (addedRef)
+            {
+                safeHandle.DangerousRelease();
+            }
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static void OnForegroundWinEvent(
+        HWINEVENTHOOK hWinEventHook,
+        uint @event,
+        HWND hwnd,
+        int idObject,
+        int idChild,
+        uint idEventThread,
+        uint dwmsEventTime)
+    {
+        // Delivery itself wakes MsgWaitForMultipleObjectsEx; WorkerLoop immediately re-checks foreground HWND.
+    }
+
+    private EnterToSendObservationKind PollFocusedElement(
         HWND fgHwnd,
         uint cmdPalPid,
         string activeSessionId,
@@ -299,7 +486,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
     {
         if (_uia is null)
         {
-            return false;
+            return EnterToSendObservationKind.CmdPalOtherControlFocused;
         }
 
         // Sample key states before reading UIA text so quick Enter taps are always latched.
@@ -316,7 +503,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
             if (focused is null)
             {
                 ResetFocusTracking();
-                return false;
+                return EnterToSendObservationKind.CmdPalOtherControlFocused;
             }
 
             var sameAsCached = _cachedFocusedElem is not null &&
@@ -327,12 +514,14 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                 _cachedFocusedElem = focused;
                 focused = null; // ownership transferred
                 _cachedFocusedKey++;
-                _cachedFocusedIsComposer = IsInlineFollowUpEditElement(_cachedFocusedElem, cmdPalPid);
+                _cachedFocusedIsComposer = ClassifyFocusedElement(_cachedFocusedElem, cmdPalPid, out _cachedFocusedIsSearchBox);
 
                 if (!_cachedFocusedIsComposer)
                 {
                     _detector.Reset();
-                    return false;
+                    return _cachedFocusedIsSearchBox
+                        ? EnterToSendObservationKind.CmdPalSearchBoxFocused
+                        : EnterToSendObservationKind.CmdPalOtherControlFocused;
                 }
 
                 // Clear any stale Enter latch from before focusing the input box
@@ -342,13 +531,15 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
 
             if (!_cachedFocusedIsComposer || _cachedFocusedElem is null)
             {
-                return false;
+                return _cachedFocusedIsSearchBox
+                    ? EnterToSendObservationKind.CmdPalSearchBoxFocused
+                    : EnterToSendObservationKind.CmdPalOtherControlFocused;
             }
 
             var text = TryReadElementText(_cachedFocusedElem);
             if (text is null)
             {
-                return true;
+                return EnterToSendObservationKind.ComposerFocused;
             }
 
             var decision = _detector.Evaluate(
@@ -374,7 +565,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
                 _ = submitHandler(decision.PromptToSend, clearedViaUia);
             }
 
-            return true;
+            return EnterToSendObservationKind.ComposerFocused;
         }
         catch (COMException ex)
         {
@@ -385,12 +576,12 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
             }
 
             ResetFocusTracking();
-            return false;
+            return EnterToSendObservationKind.CmdPalOtherControlFocused;
         }
         catch
         {
             ResetFocusTracking();
-            return false;
+            return EnterToSendObservationKind.CmdPalOtherControlFocused;
         }
         finally
         {
@@ -401,8 +592,9 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         }
     }
 
-    private bool IsInlineFollowUpEditElement(IUIAutomationElement* element, uint cmdPalPid)
+    private bool ClassifyFocusedElement(IUIAutomationElement* element, uint cmdPalPid, out bool isSearchBox)
     {
+        isSearchBox = false;
         if (element is null || _uia is null)
         {
             return false;
@@ -421,6 +613,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
         var autoId = ReadAndFreeBstr(element->CurrentAutomationId);
         if (string.Equals(autoId, "SearchBox", StringComparison.OrdinalIgnoreCase))
         {
+            isSearchBox = true;
             return false;
         }
 
@@ -717,6 +910,7 @@ internal sealed unsafe partial class CommandPaletteEnterToSendService : IDisposa
     {
         ReleaseCachedFocusedElement();
         _cachedFocusedIsComposer = false;
+        _cachedFocusedIsSearchBox = false;
         _detector.Reset();
     }
 

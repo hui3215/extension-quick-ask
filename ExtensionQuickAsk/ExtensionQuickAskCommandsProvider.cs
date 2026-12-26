@@ -46,6 +46,8 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider, IComma
     private readonly AiChatDockManager _dockManager;
     private ICommandItem[] _topLevelCommands;
     private readonly IFallbackCommandItem[] _fallbackCommands;
+    private string? _lastContinueSessionId;
+    private ChatSessionPage? _lastContinueSessionPage;
     private bool _disposed;
 
     public ExtensionQuickAskCommandsProvider()
@@ -61,9 +63,10 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider, IComma
         Icon = IconCatalog.AppBrand;
         Settings = _services.CommandSettings;
 
-        _quickAskLauncherPage = new QuickAskLauncherPage(_services);
-        _quickAskFormPage = new QuickAskPage(_services);
-        _newSessionPage = new NewSessionPage(_services);
+        _quickAskLauncherPage = new QuickAskLauncherPage(_services, subscribeLiveEvents: true);
+        _quickAskFormPage = new QuickAskPage(_services, subscribeLiveEvents: true);
+        _newSessionPage = new NewSessionPage(_services, subscribeLiveEvents: true);
+        _services.RegisterSharedPages(_quickAskLauncherPage, _quickAskFormPage, _newSessionPage);
         _sessionsListPage = new SessionsListPage(_services);
         _activeTasksPage = new ActiveTasksPage(_services);
         _clearSessionPickerPage = new ClearSessionPickerPage(_services);
@@ -254,12 +257,13 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider, IComma
             var session = _services.Repository.GetSession(sessionId);
             if (session is not null)
             {
-                var page = _services.PageRegistry.GetOrCreate(session.Id);
+                var itemIcon = IconCatalog.GetStatusOrModelIcon(session.Status, session.ProviderId, session.Model);
+                var page = _services.PageRegistry.GetLazyOrExisting(session.Id, session.Title, itemIcon);
                 return new CommandItem(page)
                 {
                     Title = IconCatalog.FormatShortTitle(session.Title, 16),
                     Subtitle = UiStrings.PinnedSessionSubtitle(session.Model, session.TurnCount),
-                    Icon = IconCatalog.GetStatusOrModelIcon(session.Status, session.ProviderId, session.Model),
+                    Icon = itemIcon,
                 };
             }
         }
@@ -606,21 +610,26 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider, IComma
 
         var live = _services.TaskManager.GetLiveSnapshot(target.Id);
         var effStatus = live?.Status ?? target.Status;
-        var page = _services.PageRegistry.GetOrCreate(target.Id);
+        var itemIcon = IconCatalog.GetStatusOrModelIcon(effStatus, target.ProviderId, target.Model);
+        var page = GetOrReuseContinueSessionPage(target, itemIcon);
 
         var statusPrefix = UiStrings.TopContinueStatusPrefix(effStatus);
 
-        _continueRecentItem.Command = page;
+        if (!ReferenceEquals(_continueRecentItem.Command, page))
+        {
+            _continueRecentItem.Command = page;
+        }
+
         _continueRecentItem.Title = UiStrings.TopContinueRecentWithTitle(statusPrefix, IconCatalog.FormatShortTitle(target.Title, 18));
         _continueRecentItem.Subtitle = UiStrings.TopContinueRecentSubtitle(
             AiProviderMetadata.GetShortTagName(target.ProviderId),
             target.Model,
             target.TurnCount,
             MarkdownConversationFormatter.FormatRelativeTime(target.UpdatedAtUtc));
-        _continueRecentItem.Icon = IconCatalog.GetStatusOrModelIcon(effStatus, target.ProviderId, target.Model);
+        _continueRecentItem.Icon = itemIcon;
         _continueRecentItem.MoreCommands =
         [
-            new CommandContextItem(new QuickFollowUpPage(_services, target.Id))
+            new CommandContextItem(new QuickFollowUpPage(_services, target.Id, initialTitle: target.Title, initialProviderId: target.ProviderId))
             {
                 Title = UiStrings.TopDirectFollowUp,
                 Icon = IconCatalog.FollowUp,
@@ -639,6 +648,26 @@ public partial class ExtensionQuickAskCommandsProvider : CommandProvider, IComma
                 RequestedShortcut = KeyboardShortcuts.CopyLastCodeBlock,
             },
         ];
+    }
+
+    private ChatSessionPage GetOrReuseContinueSessionPage(ChatSession target, IconInfo icon)
+    {
+        var existing = _services.PageRegistry.TryGet(target.Id);
+        if (existing is not null)
+        {
+            _lastContinueSessionId = target.Id;
+            _lastContinueSessionPage = existing;
+            return existing;
+        }
+
+        if (string.Equals(_lastContinueSessionId, target.Id, StringComparison.Ordinal) && _lastContinueSessionPage is not null)
+        {
+            return _lastContinueSessionPage;
+        }
+
+        _lastContinueSessionId = target.Id;
+        _lastContinueSessionPage = ChatSessionPage.CreateLazy(_services, target.Id, target.Title, icon);
+        return _lastContinueSessionPage;
     }
 
     private sealed partial class SupportFallbackCommandItem2Stub : IFallbackCommandItem2

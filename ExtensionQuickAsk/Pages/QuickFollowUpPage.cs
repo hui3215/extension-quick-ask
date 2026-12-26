@@ -21,26 +21,28 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
         string sessionId,
         Action? onSubmitted = null,
         bool editLastTurnMode = false,
-        string? initialPrompt = null)
+        string? initialPrompt = null,
+        string? initialTitle = null,
+        string? initialProviderId = null)
     {
         _services = services;
         _sessionId = sessionId;
         _onSubmitted = onSubmitted;
         _editLastTurnMode = editLastTurnMode;
 
-        var session = services.Repository.GetSession(sessionId);
+        // Zero SQLite reads in constructor; fresh title/accent are synced on GetItems().
         Id = editLastTurnMode ? $"quickask.editlast.{sessionId}" : $"quickask.quickfollowup.{sessionId}";
         Name = editLastTurnMode ? UiStrings.QuickFollowUpEditName : UiStrings.QuickFollowUpName;
         Title = editLastTurnMode
-            ? UiStrings.QuickFollowUpEditTitle(IconCatalog.FormatShortTitle(session?.Title, 16))
-            : UiStrings.QuickFollowUpTitle(IconCatalog.FormatShortTitle(session?.Title, 18));
+            ? UiStrings.QuickFollowUpEditTitle(IconCatalog.FormatShortTitle(initialTitle, 16))
+            : UiStrings.QuickFollowUpTitle(IconCatalog.FormatShortTitle(initialTitle, 18));
         Icon = editLastTurnMode ? IconCatalog.Edit : IconCatalog.FollowUp;
         PlaceholderText = editLastTurnMode
             ? UiStrings.QuickFollowUpEditPlaceholder
             : UiStrings.QuickFollowUpPlaceholder;
         ShowDetails = true;
-        AccentColor = session is not null
-            ? IconCatalog.GetProviderAccentColor(session.ProviderId)
+        AccentColor = !string.IsNullOrWhiteSpace(initialProviderId)
+            ? IconCatalog.GetProviderAccentColor(initialProviderId)
             : IconCatalog.StreamingColor;
 
         if (!string.IsNullOrWhiteSpace(initialPrompt))
@@ -53,6 +55,7 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var session = _services.Repository.GetSession(_sessionId);
         if (session is null)
         {
@@ -71,6 +74,16 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             ];
         }
 
+        var nextTitle = _editLastTurnMode
+            ? UiStrings.QuickFollowUpEditTitle(IconCatalog.FormatShortTitle(session.Title, 16))
+            : UiStrings.QuickFollowUpTitle(IconCatalog.FormatShortTitle(session.Title, 18));
+        if (!string.Equals(Title, nextTitle, StringComparison.Ordinal))
+        {
+            Title = nextTitle;
+        }
+
+        AccentColor = IconCatalog.GetProviderAccentColor(session.ProviderId);
+
         var live = _services.TaskManager.GetLiveSnapshot(_sessionId);
         var latestTurns = _services.Repository.GetLatestTurnsBySessionIds([_sessionId]);
         latestTurns.TryGetValue(_sessionId, out var latestTurn);
@@ -85,7 +98,9 @@ internal sealed partial class QuickFollowUpPage : DynamicListPage
             _sessionId,
             _onSubmitted,
             initialDraftPrompt: query,
-            editLastTurnMode: _editLastTurnMode);
+            editLastTurnMode: _editLastTurnMode,
+            initialTitle: session.Title,
+            initialProviderId: session.ProviderId);
 
         if (!string.IsNullOrWhiteSpace(query))
         {

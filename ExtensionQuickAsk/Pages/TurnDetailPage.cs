@@ -36,6 +36,7 @@ internal sealed partial class TurnDetailPage : ContentPage
 
     public override IContent[] GetContent()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var session = _services.Repository.GetSession(_sessionId);
         var turn = _services.Repository.GetTurn(_sessionId, _turnIndex);
         if (session is null || turn is null)
@@ -134,7 +135,7 @@ internal sealed partial class TurnDetailPage : ContentPage
             });
         }
 
-        commands.Add(new CommandContextItem(_services.PageRegistry.GetOrCreate(_sessionId))
+        commands.Add(new CommandContextItem(_services.PageRegistry.GetLazyOrExisting(_sessionId, session.Title, IconCatalog.Sessions))
         {
             Title = UiStrings.TurnDetailBackToLatest,
             Icon = IconCatalog.Sessions,

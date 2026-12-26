@@ -12,7 +12,10 @@ namespace ExtensionQuickAsk.Pages;
 
 internal sealed partial class EditTodoFormPage : ContentPage
 {
-    private readonly EditTodoForm _form;
+    private readonly AppServices _services;
+    private readonly TodoItem? _existingTodo;
+    private readonly ParsedTodoInput? _initialDraft;
+    private readonly Action? _onSaved;
 
     public EditTodoFormPage(
         AppServices services,
@@ -20,17 +23,27 @@ internal sealed partial class EditTodoFormPage : ContentPage
         ParsedTodoInput? initialDraft = null,
         Action? onSaved = null)
     {
+        _services = services;
+        _existingTodo = existingTodo;
+        _initialDraft = initialDraft;
+        _onSaved = onSaved;
+
         var isNew = existingTodo is null;
         Id = isNew ? $"quickask.todo.new.{Guid.NewGuid():N}" : $"quickask.todo.edit.{existingTodo!.Id}";
         Name = isNew ? UiStrings.EditTodoNewName : UiStrings.EditTodoEditTitle(IconCatalog.FormatShortTitle(existingTodo!.Title, 16));
         Title = isNew ? UiStrings.EditTodoNewTitle : UiStrings.EditTodoEditTitle(IconCatalog.FormatShortTitle(existingTodo!.Title, 18));
         Icon = isNew ? IconCatalog.NewSession : IconCatalog.Edit;
         AccentColor = IconCatalog.TodoAccent;
-
-        _form = new EditTodoForm(services, existingTodo, initialDraft, onSaved);
     }
 
-    public override IContent[] GetContent() => [_form];
+    public override IContent[] GetContent()
+    {
+        _services.TaskManager.MarkSessionDismissed();
+        var latest = _existingTodo is not null
+            ? _services.Repository.GetTodo(_existingTodo.Id) ?? _existingTodo
+            : null;
+        return [new EditTodoForm(_services, latest, _initialDraft, _onSaved)];
+    }
 
     private sealed partial class EditTodoForm : FormContent
     {

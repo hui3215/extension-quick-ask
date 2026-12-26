@@ -41,10 +41,11 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         Progress = new ProgressState { IsIndeterminate = true },
     };
 
-    private InlineFollowUpForm _followUpForm;
+    private InlineFollowUpForm? _followUpForm;
     private IContent[] _contentItems;
     private string? _sessionId;
     private DeferredPromptRequest? _deferredRequest;
+    private bool _isActive;
     private bool _subscribed;
     private bool _statusShown;
     private string _lastStatusMessageText = string.Empty;
@@ -82,17 +83,37 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     private string _lastBuiltImagesSignature = string.Empty;
     private bool _disposed;
 
-    public ChatSessionPage(AppServices services, string sessionId)
+    public ChatSessionPage(
+        AppServices services,
+        string sessionId,
+        bool activateImmediately = false,
+        string? initialTitle = null,
+        IconInfo? initialIcon = null)
     {
         _services = services;
         _sessionId = sessionId;
         Id = $"quickask.session.{sessionId}";
         Name = UiStrings.ChatOpenSessionName;
+        if (!string.IsNullOrWhiteSpace(initialTitle))
+        {
+            Title = initialTitle;
+        }
 
-        _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
-        _contentItems = [_markdownContent, _followUpForm];
-        EnsureSubscribedLocked();
-        RefreshView(rebuildCommands: true, suppressItemsChanged: true);
+        if (initialIcon is not null)
+        {
+            Icon = initialIcon;
+        }
+
+        _contentItems = [_markdownContent];
+
+        if (activateImmediately)
+        {
+            _isActive = true;
+            _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
+            _contentItems = [_markdownContent, _followUpForm];
+            EnsureSubscribedLocked();
+            RefreshView(rebuildCommands: true, suppressItemsChanged: true);
+        }
     }
 
     private ChatSessionPage(AppServices services, DeferredPromptRequest deferredRequest, string? initialId = null)
@@ -108,10 +129,17 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             ? IconCatalog.GetModelIcon(deferredRequest.ProviderId, deferredRequest.Model)
             : IconCatalog.QuickAsk;
 
-        // Zero event subscriptions in constructor: discarded keystroke previews are immediately GC-eligible.
-        _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
-        _contentItems = [_markdownContent, _followUpForm];
+        // Zero event subscriptions, zero DB reads, zero AdaptiveCard JSON in constructor:
+        // discarded keystroke previews and unopened list rows are immediately GC-eligible.
+        _contentItems = [_markdownContent];
     }
+
+    public static ChatSessionPage CreateLazy(
+        AppServices services,
+        string sessionId,
+        string? initialTitle = null,
+        IconInfo? initialIcon = null) =>
+        new(services, sessionId, activateImmediately: false, initialTitle: initialTitle, initialIcon: initialIcon);
 
     public static ChatSessionPage CreateForDeferredPrompt(
         AppServices services,
@@ -121,12 +149,23 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
     public string? SessionId => _sessionId;
 
+    internal bool IsActive
+    {
+        get
+        {
+            lock (_refreshLock)
+            {
+                return _isActive && !_disposed;
+            }
+        }
+    }
+
     internal void RefreshForLanguageChange()
     {
         string? activeId;
         lock (_refreshLock)
         {
-            if (_disposed)
+            if (_disposed || !_isActive)
             {
                 return;
             }
@@ -157,7 +196,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         string? activeId;
         lock (_refreshLock)
         {
-            if (_disposed)
+            if (_disposed || !_isActive)
             {
                 return;
             }
@@ -181,13 +220,13 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
     public override IContent[] GetContent()
     {
-        EnsureDeferredStartedAndSubscribed();
+        var (activeSessionId, followUpForm) = EnsureActivatedAndRegistered();
 
-        if (!string.IsNullOrWhiteSpace(_sessionId))
+        if (!string.IsNullOrWhiteSpace(activeSessionId))
         {
-            _services.TaskManager.MarkSessionViewing(_sessionId);
+            _services.TaskManager.MarkSessionViewing(activeSessionId);
             RefreshView(rebuildCommands: true, suppressItemsChanged: true);
-            _followUpForm.ActivateEnterToSend();
+            followUpForm?.ActivateEnterToSend();
         }
 
         lock (_refreshLock)
@@ -206,7 +245,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
         lock (_refreshLock)
         {
-            if (_disposed || string.IsNullOrWhiteSpace(_sessionId))
+            if (_disposed || !_isActive || string.IsNullOrWhiteSpace(_sessionId))
             {
                 return;
             }
@@ -289,7 +328,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 }
 
                 UpdateStreamingStatusLocked(effectiveStatus, live);
-                _followUpForm.SyncSessionState();
+                EnsureFollowUpFormLocked().SyncSessionState();
 
                 var imagesSignature = RichContentBuilder.BuildImagesStateSignature(_lastRenderedImages);
                 var shouldRebuildCommands = rebuildCommands ||
@@ -354,8 +393,36 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         }
     }
 
+    /// <summary>
+    /// Releases live event subscriptions and heavy render caches when evicted or replaced in
+    /// <see cref="SessionPageRegistry"/> without permanently bricking the page reference:
+    /// if a lingering list/Dock/navigation item opens this page again, <see cref="GetContent"/>
+    /// transparently reactivates and re-registers it.
+    /// </summary>
+    internal void Deactivate()
+    {
+        string? deactivatedSessionId;
+        lock (_refreshLock)
+        {
+            if (_disposed || !_isActive)
+            {
+                return;
+            }
+
+            _isActive = false;
+            deactivatedSessionId = _sessionId;
+            ReleaseLiveStateLocked();
+        }
+
+        if (!string.IsNullOrWhiteSpace(deactivatedSessionId))
+        {
+            _services.EnterToSendService.ClearActiveComposer(deactivatedSessionId);
+        }
+    }
+
     public void Dispose()
     {
+        string? disposedSessionId;
         lock (_refreshLock)
         {
             if (_disposed)
@@ -364,17 +431,47 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             }
 
             _disposed = true;
-            _services.EnterToSendService.ClearActiveComposer(_sessionId);
-            HideStreamingStatusLocked();
-            if (_subscribed)
-            {
-                _subscribed = false;
-                _services.TaskManager.SessionUpdated -= OnSessionUpdated;
-                _services.MermaidRenderer.DiagramRendered -= OnDiagramRendered;
-                _services.RemoteImageCache.ImageUpdated -= OnRemoteImageUpdated;
-            }
+            _isActive = false;
+            disposedSessionId = _sessionId;
+            ReleaseLiveStateLocked();
+        }
+
+        if (!string.IsNullOrWhiteSpace(disposedSessionId))
+        {
+            _services.EnterToSendService.ClearActiveComposer(disposedSessionId);
         }
     }
+
+    private void ReleaseLiveStateLocked()
+    {
+        HideStreamingStatusLocked();
+        if (_subscribed)
+        {
+            _subscribed = false;
+            _services.TaskManager.SessionUpdated -= OnSessionUpdated;
+            _services.MermaidRenderer.DiagramRendered -= OnDiagramRendered;
+            _services.RemoteImageCache.ImageUpdated -= OnRemoteImageUpdated;
+        }
+
+        _cachedPrefixKey = string.Empty;
+        _cachedPrefixMarkdown = string.Empty;
+        _cachedPrefixItems = [];
+        _activeTurnHeaderKey = string.Empty;
+        _activeTurnHeaderCard = null;
+        _cardPool.Clear();
+        _isStreamingLayoutActive = false;
+        _lastStreamingText = string.Empty;
+        _lastStaticMarkdown = string.Empty;
+        _lastRenderedImages = [];
+        _prefixHasPendingRemoteImages = false;
+        _lastBuiltCommandsStatus = (SessionRunStatus)(-1);
+        _lastBuiltImagesSignature = string.Empty;
+        _followUpForm = null;
+        _contentItems = [_markdownContent];
+    }
+
+    private InlineFollowUpForm EnsureFollowUpFormLocked() =>
+        _followUpForm ??= new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
 
     private void ToggleReasoningExpanded()
     {
@@ -392,7 +489,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
     private void EnsureSubscribedLocked()
     {
-        if (_subscribed || _disposed)
+        if (_subscribed || _disposed || !_isActive)
         {
             return;
         }
@@ -403,114 +500,144 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _services.RemoteImageCache.ImageUpdated += OnRemoteImageUpdated;
     }
 
-    private void EnsureDeferredStartedAndSubscribed()
+    private (string? SessionId, InlineFollowUpForm? FollowUpForm) EnsureActivatedAndRegistered()
     {
+        string? sessionToRegister = null;
+        string? activeSessionId = null;
+        InlineFollowUpForm? form = null;
+
         lock (_refreshLock)
         {
+            if (_disposed)
+            {
+                return (null, null);
+            }
+
             if (_sessionId is not null || _deferredRequest is null)
             {
-                EnsureSubscribedLocked();
-                return;
-            }
-
-            var req = _deferredRequest;
-            _deferredRequest = null;
-
-            var finalPrompt = req.Prompt?.Trim() ?? string.Empty;
-            var attachments = req.Attachments is { Count: > 0 }
-                ? new List<ChatAttachment>(req.Attachments)
-                : new List<ChatAttachment>();
-
-            if (req.AttachClipboard)
-            {
-                var clip = ClipboardInspectionService.Inspect(loadImageBytes: true);
-                var clipImages = clip.GetAllImageAttachments();
-                if (clipImages.Count > 0)
+                if (!string.IsNullOrWhiteSpace(_sessionId))
                 {
-                    attachments.AddRange(clipImages);
-                }
-
-                if (!string.IsNullOrWhiteSpace(clip.Text))
-                {
-                    finalPrompt = string.IsNullOrWhiteSpace(finalPrompt)
-                        ? UiStrings.PromptAnalyzeClipboard(clip.Text)
-                        : UiStrings.PromptAppendClipboard(finalPrompt, clip.Text);
+                    _isActive = true;
+                    form = EnsureFollowUpFormLocked();
+                    EnsureSubscribedLocked();
+                    sessionToRegister = _sessionId;
+                    activeSessionId = _sessionId;
                 }
             }
-
-            if (!string.IsNullOrWhiteSpace(req.FetchUrl) && Uri.TryCreate(req.FetchUrl, UriKind.Absolute, out var fetchUri))
+            else
             {
-                var webSession = _services.TaskManager.CreateSession(
-                    providerId: req.ProviderId,
-                    model: req.Model,
-                    title: MarkdownConversationFormatter.GenerateAutoTitle(
-                        string.IsNullOrWhiteSpace(finalPrompt) ? UiStrings.ChatWebSummaryTitle(fetchUri.Host) : finalPrompt),
-                    systemPrompt: req.SystemPrompt,
-                    isTemporary: true);
+                var req = _deferredRequest;
+                _deferredRequest = null;
+                _isActive = true;
+                form = EnsureFollowUpFormLocked();
 
-                _sessionId = webSession.Id;
-                Id = $"quickask.session.{webSession.Id}";
-                _services.PageRegistry.RegisterOrReplace(webSession.Id, this);
-                EnsureSubscribedLocked();
+                var finalPrompt = req.Prompt?.Trim() ?? string.Empty;
+                var attachments = req.Attachments is { Count: > 0 }
+                    ? new List<ChatAttachment>(req.Attachments)
+                    : new List<ChatAttachment>();
 
-                IsLoading = true;
-                _isWebFetching = true;
-                _markdownContent.Body = UiStrings.ChatFetchingWebpageMd(fetchUri.AbsoluteUri);
-                _contentItems = [_markdownContent, _followUpForm];
-                var capturedSessionId = webSession.Id;
-                var capturedQuestion = finalPrompt;
-                _ = System.Threading.Tasks.Task.Run(async () =>
+                if (req.AttachClipboard)
                 {
-                    var settings = _services.SettingsManager.GetSnapshot();
-                    var fetched = await WebPageContentFetcher.FetchReadableTextAsync(fetchUri, settings).ConfigureAwait(false);
-                    if (!fetched.Success)
+                    var clip = ClipboardInspectionService.Inspect(loadImageBytes: true);
+                    var clipImages = clip.GetAllImageAttachments();
+                    if (clipImages.Count > 0)
                     {
+                        attachments.AddRange(clipImages);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(clip.Text))
+                    {
+                        finalPrompt = string.IsNullOrWhiteSpace(finalPrompt)
+                            ? UiStrings.PromptAnalyzeClipboard(clip.Text)
+                            : UiStrings.PromptAppendClipboard(finalPrompt, clip.Text);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(req.FetchUrl) && Uri.TryCreate(req.FetchUrl, UriKind.Absolute, out var fetchUri))
+                {
+                    var webSession = _services.TaskManager.CreateSession(
+                        providerId: req.ProviderId,
+                        model: req.Model,
+                        title: MarkdownConversationFormatter.GenerateAutoTitle(
+                            string.IsNullOrWhiteSpace(finalPrompt) ? UiStrings.ChatWebSummaryTitle(fetchUri.Host) : finalPrompt),
+                        systemPrompt: req.SystemPrompt,
+                        isTemporary: true);
+
+                    _sessionId = webSession.Id;
+                    Id = $"quickask.session.{webSession.Id}";
+                    EnsureSubscribedLocked();
+
+                    IsLoading = true;
+                    _isWebFetching = true;
+                    _markdownContent.Body = UiStrings.ChatFetchingWebpageMd(fetchUri.AbsoluteUri);
+                    _contentItems = [_markdownContent, form];
+                    var capturedSessionId = webSession.Id;
+                    var capturedQuestion = finalPrompt;
+                    _ = System.Threading.Tasks.Task.Run(async () =>
+                    {
+                        var settings = _services.SettingsManager.GetSnapshot();
+                        var fetched = await WebPageContentFetcher.FetchReadableTextAsync(fetchUri, settings).ConfigureAwait(false);
+                        if (!fetched.Success)
+                        {
+                            lock (_refreshLock)
+                            {
+                                _isWebFetching = false;
+                                _markdownContent.Body = UiStrings.ChatWebFetchFailedMd(fetched.ErrorMessage, fetchUri.AbsoluteUri);
+                                IsLoading = false;
+                            }
+
+                            return;
+                        }
+
                         lock (_refreshLock)
                         {
                             _isWebFetching = false;
-                            _markdownContent.Body = UiStrings.ChatWebFetchFailedMd(fetched.ErrorMessage, fetchUri.AbsoluteUri);
-                            IsLoading = false;
                         }
 
-                        return;
-                    }
+                        var titleLine = string.IsNullOrWhiteSpace(fetched.Title) ? fetchUri.Host : fetched.Title;
+                        var combinedPrompt = string.IsNullOrWhiteSpace(capturedQuestion)
+                            ? UiStrings.PromptSummarizeWebpage(titleLine, fetched.Url, fetched.Content)
+                            : UiStrings.PromptAskAboutWebpage(capturedQuestion, titleLine, fetched.Url, fetched.Content);
 
-                    lock (_refreshLock)
+                        _services.TaskManager.MarkSessionViewing(capturedSessionId);
+                        _services.TaskManager.StartPrompt(capturedSessionId, combinedPrompt, forceWebSearch: req.ForceWebSearch);
+                    });
+
+                    sessionToRegister = webSession.Id;
+                    activeSessionId = webSession.Id;
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(finalPrompt) && attachments.Count == 0)
                     {
-                        _isWebFetching = false;
+                        finalPrompt = UiStrings.PromptDefaultGreeting;
                     }
 
-                    var titleLine = string.IsNullOrWhiteSpace(fetched.Title) ? fetchUri.Host : fetched.Title;
-                    var combinedPrompt = string.IsNullOrWhiteSpace(capturedQuestion)
-                        ? UiStrings.PromptSummarizeWebpage(titleLine, fetched.Url, fetched.Content)
-                        : UiStrings.PromptAskAboutWebpage(capturedQuestion, titleLine, fetched.Url, fetched.Content);
+                    var session = _services.TaskManager.CreateQuickSessionAndSend(
+                        finalPrompt,
+                        req.ProviderId,
+                        req.Model,
+                        req.SystemPrompt,
+                        attachments.Count > 0 ? attachments : null,
+                        useWebSearch: true,
+                        forceWebSearch: req.ForceWebSearch);
 
-                    _services.TaskManager.MarkSessionViewing(capturedSessionId);
-                    _services.TaskManager.StartPrompt(capturedSessionId, combinedPrompt, forceWebSearch: req.ForceWebSearch);
-                });
-
-                return;
+                    _sessionId = session.Id;
+                    Id = $"quickask.session.{session.Id}";
+                    EnsureSubscribedLocked();
+                    sessionToRegister = session.Id;
+                    activeSessionId = session.Id;
+                }
             }
-
-            if (string.IsNullOrWhiteSpace(finalPrompt) && attachments.Count == 0)
-            {
-                finalPrompt = UiStrings.PromptDefaultGreeting;
-            }
-
-            var session = _services.TaskManager.CreateQuickSessionAndSend(
-                finalPrompt,
-                req.ProviderId,
-                req.Model,
-                req.SystemPrompt,
-                attachments.Count > 0 ? attachments : null,
-                useWebSearch: true,
-                forceWebSearch: req.ForceWebSearch);
-
-            _sessionId = session.Id;
-            Id = $"quickask.session.{session.Id}";
-            _services.PageRegistry.RegisterOrReplace(session.Id, this);
-            EnsureSubscribedLocked();
         }
+
+        // Register outside _refreshLock to prevent lock-order inversions with SessionPageRegistry.
+        if (!string.IsNullOrWhiteSpace(sessionToRegister))
+        {
+            _services.PageRegistry.RegisterOrReplace(sessionToRegister, this);
+        }
+
+        return (activeSessionId, form);
     }
 
     private bool UpdateContentLocked(
@@ -650,7 +777,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 }
 
                 nextItems.Add(_streamingContent);
-                nextItems.Add(_followUpForm);
+                nextItems.Add(EnsureFollowUpFormLocked());
                 _contentItems = [.. nextItems];
                 _isStreamingLayoutActive = true;
                 _lastStaticMarkdown = string.Empty;
@@ -712,7 +839,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             structuredItems.Add(_markdownContent);
         }
 
-        structuredItems.Add(_followUpForm);
+        structuredItems.Add(EnsureFollowUpFormLocked());
         _contentItems = [.. structuredItems];
         _isStreamingLayoutActive = false;
         return true;
@@ -838,7 +965,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     {
         lock (_refreshLock)
         {
-            if (_disposed || string.IsNullOrWhiteSpace(_sessionId))
+            if (_disposed || !_isActive || string.IsNullOrWhiteSpace(_sessionId))
             {
                 return;
             }
@@ -854,7 +981,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     {
         lock (_refreshLock)
         {
-            if (_disposed || string.IsNullOrWhiteSpace(_sessionId))
+            if (_disposed || !_isActive || string.IsNullOrWhiteSpace(_sessionId))
             {
                 return;
             }
@@ -873,6 +1000,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     {
         string? sessionId;
         InlineFollowUpForm activeForm;
+        var needsRegistryRegister = false;
         lock (_refreshLock)
         {
             if (_disposed || string.IsNullOrWhiteSpace(_sessionId))
@@ -880,8 +1008,16 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 return;
             }
 
+            // Seamlessly reactivate if this page was evicted while still displayed in UI
+            if (!_isActive)
+            {
+                _isActive = true;
+                EnsureSubscribedLocked();
+                needsRegistryRegister = true;
+            }
+
             sessionId = _sessionId;
-            if (clearViaCardReset)
+            if (clearViaCardReset || _followUpForm is null)
             {
                 _followUpForm = new InlineFollowUpForm(_services, () => _sessionId, SubmitFollowUpPrompt);
             }
@@ -893,15 +1029,20 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             activeForm = _followUpForm;
         }
 
+        if (needsRegistryRegister)
+        {
+            _services.PageRegistry.RegisterOrReplace(sessionId, this);
+        }
+
         _services.EnterToSendService.NotifyPromptSubmitted(sessionId);
-        activeForm.ActivateEnterToSend();
         _services.TaskManager.MarkSessionViewing(sessionId);
+        activeForm.ActivateEnterToSend();
         _services.TaskManager.StartPrompt(sessionId, prompt);
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)
     {
-        if (_disposed || string.IsNullOrWhiteSpace(_sessionId))
+        if (_disposed || !_isActive || string.IsNullOrWhiteSpace(_sessionId))
         {
             return;
         }

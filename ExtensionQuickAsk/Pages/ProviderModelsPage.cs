@@ -20,7 +20,11 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
     private readonly string _providerId;
     private readonly Action? _onChanged;
 
-    public ProviderModelsPage(AppServices services, string providerId, Action? onChanged = null)
+    public ProviderModelsPage(
+        AppServices services,
+        string providerId,
+        Action? onChanged = null,
+        ProviderConfig? initialConfig = null)
     {
         _services = services;
         _providerId = AiProviderMetadata.IsBuiltInProviderId(providerId)
@@ -28,12 +32,17 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
             : providerId.Trim();
         _onChanged = onChanged;
 
-        var cfg = _services.Repository.GetProviderConfig(_providerId);
+        // Zero SQLite reads in constructor; fresh provider chrome is synced on GetItems().
+        var displayName = initialConfig?.DisplayName ?? _providerId;
         Id = $"quickask.provider.models.{_providerId}";
-        Name = UiStrings.ModelsPageName(cfg.DisplayName);
-        Title = UiStrings.ModelsPageTitle(cfg.DisplayName);
-        Icon = IconCatalog.GetProviderIcon(cfg);
-        AccentColor = IconCatalog.GetProviderAccentColor(cfg);
+        Name = UiStrings.ModelsPageName(displayName);
+        Title = UiStrings.ModelsPageTitle(displayName);
+        Icon = initialConfig is not null ? IconCatalog.GetProviderIcon(initialConfig) : IconCatalog.ModelList;
+        if (initialConfig is not null)
+        {
+            AccentColor = IconCatalog.GetProviderAccentColor(initialConfig);
+        }
+
         PlaceholderText = UiStrings.ModelsPagePlaceholder;
         ShowDetails = true;
     }
@@ -42,7 +51,12 @@ internal sealed partial class ProviderModelsPage : DynamicListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var cfg = _services.Repository.GetProviderConfig(_providerId);
+        Name = UiStrings.ModelsPageName(cfg.DisplayName);
+        Title = UiStrings.ModelsPageTitle(cfg.DisplayName);
+        Icon = IconCatalog.GetProviderIcon(cfg);
+        AccentColor = IconCatalog.GetProviderAccentColor(cfg);
         var global = _services.SettingsManager.GetSnapshot();
         var resolvedModels = _services.ModelCatalog.ResolveProviderModels(cfg, global, includeUnenabledCatalogModels: true);
         var query = SearchText?.Trim() ?? string.Empty;

@@ -58,6 +58,8 @@ public sealed class ChatTaskManager : IDisposable
 
     public event Action<SessionUpdateInfo>? SessionUpdated;
 
+    public event Action<string?>? SessionDismissed;
+
     public event Action<BackgroundNotificationInfo>? BackgroundNotificationRequested;
 
     public event Action? DockStateChanged;
@@ -483,9 +485,18 @@ public sealed class ChatTaskManager : IDisposable
 
     public void MarkSessionDismissed(string? sessionId = null)
     {
-        if (sessionId is null || string.Equals(_currentlyViewingSessionId, sessionId, StringComparison.Ordinal))
+        var previous = _currentlyViewingSessionId;
+        if (previous is null)
         {
-            _currentlyViewingSessionId = null;
+            return;
+        }
+
+        if (sessionId is null || string.Equals(previous, sessionId, StringComparison.Ordinal))
+        {
+            if (Interlocked.CompareExchange(ref _currentlyViewingSessionId, null, previous) == previous)
+            {
+                SessionDismissed?.Invoke(previous);
+            }
         }
     }
 
@@ -570,7 +581,12 @@ public sealed class ChatTaskManager : IDisposable
     {
         _lastSessionMemoryHits.Clear();
         _lastViewedTimestamps.Clear();
-        _currentlyViewingSessionId = null;
+        var previousViewing = Interlocked.Exchange(ref _currentlyViewingSessionId, null);
+        if (previousViewing is not null)
+        {
+            SessionDismissed?.Invoke(previousViewing);
+        }
+
         MemoriesChanged?.Invoke();
         TodosChanged?.Invoke();
         TokenUsageRecorded?.Invoke();

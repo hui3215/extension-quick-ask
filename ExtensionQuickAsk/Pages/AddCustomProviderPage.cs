@@ -29,6 +29,7 @@ internal sealed partial class AddCustomProviderPage : ListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var existingIds = _services.Repository.GetAllProviderConfigs()
             .Select(c => c.ProviderId)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);

@@ -84,8 +84,8 @@ internal sealed partial class ProviderConfigListPage : ListPage
 
             tags.Add(IconCatalog.CreateModelTag(cfg.ProviderId, cfg.DefaultModel, cfg));
 
-            var formPage = new ProviderConfigFormPage(_services, cfg.ProviderId, () => RaiseItemsChanged());
-            var modelsPage = new ProviderModelsPage(_services, cfg.ProviderId, () => RaiseItemsChanged());
+            var formPage = new ProviderConfigFormPage(_services, cfg, isNewCustomProvider: false, () => RaiseItemsChanged());
+            var modelsPage = new ProviderModelsPage(_services, cfg.ProviderId, () => RaiseItemsChanged(), initialConfig: cfg);
             var keyStatusText = cfg.HasApiKey
                 ? UiStrings.ProvKeySaved(cfg.ApiKeyHint ?? "••••")
                 : (IsLikelyLocalUrl(cfg.BaseUrl) ? UiStrings.ProvKeyLocalEndpoint : UiStrings.ProvKeyNotConfigured);

@@ -29,6 +29,8 @@ internal sealed partial class AiChatDockManager : IDisposable
     private readonly LocalizedDockBand _dockBand;
     private readonly Lock _updateLock = new();
     private string _lastDockMenuSignature = string.Empty;
+    private string? _lastFocusSessionId;
+    private ChatSessionPage? _lastFocusSessionPage;
     private bool _disposed;
 
     public AiChatDockManager(
@@ -140,7 +142,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                 nextSubtitle = snap is not null
                     ? UiStrings.DockStreamingProgress(snap.TotalGeneratedChars, IconCatalog.FormatElapsedSeconds(snap.ElapsedMs))
                     : UiStrings.DockConnecting;
-                nextCommand = _services.PageRegistry.GetOrCreate(focus.Id);
+                nextCommand = GetOrReuseFocusSessionPageLocked(focus, IconCatalog.StatusStreaming);
             }
             else if (summary.UnreadCount == 1 && summary.PrimaryFocusSession is not null)
             {
@@ -148,7 +150,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                 nextIcon = IconCatalog.StatusUnread;
                 nextTitle = UiStrings.DockUnreadTitle(IconCatalog.FormatShortTitle(focus.Title, 10));
                 nextSubtitle = UiStrings.DockUnreadSubtitle;
-                nextCommand = _services.PageRegistry.GetOrCreate(focus.Id);
+                nextCommand = GetOrReuseFocusSessionPageLocked(focus, IconCatalog.StatusUnread);
             }
             else if (summary.ErrorCount == 1 && summary.PrimaryFocusSession is not null)
             {
@@ -156,7 +158,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                 nextIcon = IconCatalog.StatusError;
                 nextTitle = UiStrings.DockErrorTitle;
                 nextSubtitle = UiStrings.DockErrorSubtitle(IconCatalog.FormatShortTitle(focus.Title, 12));
-                nextCommand = _services.PageRegistry.GetOrCreate(focus.Id);
+                nextCommand = GetOrReuseFocusSessionPageLocked(focus, IconCatalog.StatusError);
             }
             else if (summary.PausedCount > 0 && summary.PrimaryFocusSession is not null)
             {
@@ -165,7 +167,7 @@ internal sealed partial class AiChatDockManager : IDisposable
                 nextTitle = UiStrings.DockPausedTitle(summary.PausedCount);
                 nextSubtitle = UiStrings.DockPausedSubtitle(IconCatalog.FormatShortTitle(focus.Title, 12));
                 nextCommand = summary.PausedCount == 1
-                    ? _services.PageRegistry.GetOrCreate(focus.Id)
+                    ? GetOrReuseFocusSessionPageLocked(focus, IconCatalog.StatusPaused)
                     : _activeTasksPage;
             }
 
@@ -211,6 +213,26 @@ internal sealed partial class AiChatDockManager : IDisposable
             _services.TaskManager.DockStateChanged -= RefreshDockState;
             AppLocalization.LanguageChanged -= OnLanguageChanged;
         }
+    }
+
+    private ChatSessionPage GetOrReuseFocusSessionPageLocked(Core.Models.ChatSession focus, IconInfo icon)
+    {
+        var existing = _services.PageRegistry.TryGet(focus.Id);
+        if (existing is not null)
+        {
+            _lastFocusSessionId = focus.Id;
+            _lastFocusSessionPage = existing;
+            return existing;
+        }
+
+        if (string.Equals(_lastFocusSessionId, focus.Id, StringComparison.Ordinal) && _lastFocusSessionPage is not null)
+        {
+            return _lastFocusSessionPage;
+        }
+
+        _lastFocusSessionId = focus.Id;
+        _lastFocusSessionPage = ChatSessionPage.CreateLazy(_services, focus.Id, focus.Title, icon);
+        return _lastFocusSessionPage;
     }
 
     private void OnLanguageChanged(AppLanguage _)

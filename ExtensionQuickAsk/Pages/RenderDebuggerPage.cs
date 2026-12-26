@@ -57,6 +57,7 @@ internal sealed partial class RenderDebuggerPage : DynamicListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var query = SearchText?.Trim() ?? string.Empty;
         var filter = _filters.CurrentFilterId ?? "all";
         var items = new List<IListItem>(20);

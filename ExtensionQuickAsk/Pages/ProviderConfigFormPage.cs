@@ -21,42 +21,72 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
     private readonly string _providerId;
     private readonly ProviderConfig? _newDraft;
     private readonly Action? _onSaved;
-    private readonly MarkdownContent _statusBanner;
-    private ProviderConfigForm _form;
+    private MarkdownContent? _statusBanner;
+    private ProviderConfigForm? _form;
     private bool _isSavedOnce;
 
     public ProviderConfigFormPage(AppServices services, string providerId, Action? onSaved = null)
-        : this(services, services.Repository.GetProviderConfig(providerId), isNewCustomProvider: false, onSaved)
+        : this(services, providerId, initialConfig: null, isNewCustomProvider: false, onSaved)
     {
     }
 
     public ProviderConfigFormPage(AppServices services, ProviderConfig initialConfig, bool isNewCustomProvider, Action? onSaved = null)
+        : this(services, initialConfig.ProviderId, initialConfig, isNewCustomProvider, onSaved)
+    {
+    }
+
+    private ProviderConfigFormPage(
+        AppServices services,
+        string providerId,
+        ProviderConfig? initialConfig,
+        bool isNewCustomProvider,
+        Action? onSaved)
     {
         _services = services;
-        _providerId = initialConfig.ProviderId;
+        _providerId = providerId;
         _newDraft = isNewCustomProvider ? initialConfig : null;
         _isSavedOnce = !isNewCustomProvider;
         _onSaved = onSaved;
 
+        // Zero SQLite reads and zero AdaptiveCard JSON generation in constructor.
         Id = $"quickask.provider.config.{_providerId}";
-        Name = isNewCustomProvider ? UiStrings.ProvFormAddName(initialConfig.DisplayName) : UiStrings.ProvFormConfigName(initialConfig.DisplayName);
-        Title = isNewCustomProvider ? UiStrings.ProvFormAddTitle(initialConfig.DisplayName) : UiStrings.ProvFormConfigTitle(initialConfig.DisplayName);
-        Icon = IconCatalog.GetProviderIcon(initialConfig);
-        AccentColor = IconCatalog.GetProviderAccentColor(initialConfig);
-
-        _statusBanner = new MarkdownContent(BuildStatusMarkdown(_services, initialConfig, null, isNewCustomProvider));
-        _form = new ProviderConfigForm(_services, initialConfig, isNewCustomProvider, OnStatusUpdated, RebuildForm);
-        Commands = BuildCommands(initialConfig, isNewCustomProvider);
+        var displayName = initialConfig?.DisplayName ?? _providerId;
+        Name = isNewCustomProvider ? UiStrings.ProvFormAddName(displayName) : UiStrings.ProvFormConfigName(displayName);
+        Title = isNewCustomProvider ? UiStrings.ProvFormAddTitle(displayName) : UiStrings.ProvFormConfigTitle(displayName);
+        if (initialConfig is not null)
+        {
+            Icon = IconCatalog.GetProviderIcon(initialConfig);
+            AccentColor = IconCatalog.GetProviderAccentColor(initialConfig);
+        }
+        else
+        {
+            Icon = IconCatalog.ProviderConfig;
+        }
     }
 
-    public override IContent[] GetContent() => [_statusBanner, _form];
+    public override IContent[] GetContent()
+    {
+        _services.TaskManager.MarkSessionDismissed();
+        var isUnsavedCustom = !_isSavedOnce && _newDraft is not null;
+        var cfg = isUnsavedCustom ? _newDraft! : _services.Repository.GetProviderConfig(_providerId);
+
+        Name = isUnsavedCustom ? UiStrings.ProvFormAddName(cfg.DisplayName) : UiStrings.ProvFormConfigName(cfg.DisplayName);
+        Title = isUnsavedCustom ? UiStrings.ProvFormAddTitle(cfg.DisplayName) : UiStrings.ProvFormConfigTitle(cfg.DisplayName);
+        Icon = IconCatalog.GetProviderIcon(cfg);
+        AccentColor = IconCatalog.GetProviderAccentColor(cfg);
+
+        _statusBanner = new MarkdownContent(BuildStatusMarkdown(_services, cfg, null, isUnsavedCustom));
+        _form = new ProviderConfigForm(_services, cfg, isUnsavedCustom, OnStatusUpdated, RebuildForm);
+        Commands = BuildCommands(cfg, isUnsavedCustom);
+        return [_statusBanner, _form];
+    }
 
     private IContextItem[] BuildCommands(ProviderConfig cfg, bool isUnsavedCustom)
     {
         var list = new List<IContextItem>();
         if (!isUnsavedCustom)
         {
-            list.Add(new CommandContextItem(new ProviderModelsPage(_services, _providerId, () => RebuildForm(null)))
+            list.Add(new CommandContextItem(new ProviderModelsPage(_services, _providerId, () => RebuildForm(null), initialConfig: cfg))
             {
                 Title = UiStrings.ProvFormManageModelsTitle,
                 Subtitle = UiStrings.ProvFormManageModelsSubtitle,
@@ -119,7 +149,10 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
     private void OnStatusUpdated(string markdownMessage, bool isLoading)
     {
         IsLoading = isLoading;
-        _statusBanner.Body = markdownMessage;
+        if (_statusBanner is not null)
+        {
+            _statusBanner.Body = markdownMessage;
+        }
     }
 
     private void RunRefreshCatalogAsync()
@@ -171,6 +204,7 @@ internal sealed partial class ProviderConfigFormPage : ContentPage
         _isSavedOnce = true;
         var cfg = _services.Repository.GetProviderConfig(_providerId);
         Title = UiStrings.ProvFormConfigTitle(cfg.DisplayName);
+        _statusBanner ??= new MarkdownContent(string.Empty);
         _statusBanner.Body = BuildStatusMarkdown(_services, cfg, feedbackMarkdown, isUnsavedCustom: false);
         _form = new ProviderConfigForm(_services, cfg, isNewCustomProvider: false, OnStatusUpdated, RebuildForm);
         Commands = BuildCommands(cfg, isUnsavedCustom: false);

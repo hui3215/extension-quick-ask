@@ -16,12 +16,14 @@ namespace ExtensionQuickAsk.Pages;
 internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposable
 {
     private readonly AppServices _services;
+    private readonly bool _subscribed;
     private QuickAskProviderFilters _filters;
     private bool _disposed;
 
-    public QuickAskLauncherPage(AppServices services)
+    public QuickAskLauncherPage(AppServices services, bool subscribeLiveEvents = false)
     {
         _services = services;
+        _subscribed = subscribeLiveEvents;
         Id = "quickask.cmd.quick";
         Name = UiStrings.LauncherName;
         Title = UiStrings.TopQuickAskTitle;
@@ -32,8 +34,11 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         _filters = CreateProviderFilters("default");
         Filters = _filters;
 
-        UpdateAccentFromSelection();
-        _services.TaskManager.SessionUpdated += OnSessionUpdated;
+        UpdateAccentFromSelection(useCacheOnly: true);
+        if (_subscribed)
+        {
+            _services.TaskManager.SessionUpdated += OnSessionUpdated;
+        }
     }
 
     internal void RefreshLocalizedChrome()
@@ -90,7 +95,10 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         }
 
         _disposed = true;
-        _services.TaskManager.SessionUpdated -= OnSessionUpdated;
+        if (_subscribed)
+        {
+            _services.TaskManager.SessionUpdated -= OnSessionUpdated;
+        }
     }
 
     private IListItem[] BuildEmptyDashboardItems(
@@ -106,7 +114,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             UpdateAccentFromSelection();
             RaiseItemsChanged();
         });
-        var multilinePage = new QuickAskPage(_services);
+        var multilinePage = _services.GetSharedQuickAskFormPage();
         var providerConfigPage = new ProviderConfigListPage(_services);
         var webSearchConfigPage = new WebSearchConfigListPage(_services);
         var templatesPage = new PromptTemplatesListPage(_services);
@@ -172,7 +180,8 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 var live = _services.TaskManager.GetLiveSnapshot(session.Id);
                 var effStatus = live?.Status ?? session.Status;
                 latestTurns.TryGetValue(session.Id, out var latestTurn);
-                var page = _services.PageRegistry.GetOrCreate(session.Id);
+                var itemIcon = IconCatalog.GetStatusOrModelIcon(effStatus, session.ProviderId, session.Model);
+                var page = _services.PageRegistry.GetLazyOrExisting(session.Id, session.Title, itemIcon);
 
                 var tags = new List<ITag>();
                 var statusTag = IconCatalog.CreateStatusTag(effStatus, live);
@@ -192,12 +201,12 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                     Section = UiStrings.LauncherSectionContinue,
                     Title = IconCatalog.FormatShortTitle(session.Title, 24),
                     Subtitle = subtitle,
-                    Icon = IconCatalog.GetStatusOrModelIcon(effStatus, session.ProviderId, session.Model),
+                    Icon = itemIcon,
                     Tags = [.. tags],
                     Details = BuildSessionResumeDetails(session, effStatus, latestTurn, live),
                     MoreCommands =
                     [
-                        new CommandContextItem(new QuickFollowUpPage(_services, session.Id))
+                        new CommandContextItem(new QuickFollowUpPage(_services, session.Id, initialTitle: session.Title, initialProviderId: session.ProviderId))
                         {
                             Title = UiStrings.TopDirectFollowUp,
                             Icon = IconCatalog.FollowUp,
@@ -451,7 +460,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
             Icon = IconCatalog.TemplateSlash,
         });
 
-        items.Add(new ListItem(new NewSessionPage(_services))
+        items.Add(new ListItem(_services.GetSharedNewSessionPage())
         {
             Section = UiStrings.QuickFollowUpSectionMore,
             Title = UiStrings.TopNewSessionTitle,
@@ -673,7 +682,7 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
                 FetchUrl: hasClipUrl ? clipUrl!.AbsoluteUri : null,
                 ForceWebSearch: parsed.ForceWebSearch));
 
-        var multilineWithDraftPage = new QuickAskPage(_services, initialDraftPrompt: promptText);
+        var multilineWithDraftPage = new QuickAskPage(_services, initialDraftPrompt: promptText, subscribeLiveEvents: false);
         var switchModelPage = new SwitchModelPage(_services, sessionId: null, filterProviderId: null, onSwitched: () =>
         {
             UpdateAccentFromSelection();
@@ -1112,10 +1121,24 @@ internal sealed partial class QuickAskLauncherPage : DynamicListPage, IDisposabl
         return _services.Repository.GetProviderConfig(global.DefaultProviderId);
     }
 
-    private void UpdateAccentFromSelection()
+    private void UpdateAccentFromSelection(bool useCacheOnly = false)
     {
         var global = _services.SettingsManager.GetSnapshot();
-        var cfg = ResolveTargetProviderConfig(null, global);
+        ProviderConfig cfg;
+        if (useCacheOnly)
+        {
+            var snap = _services.FallbackMetadataCache.GetSnapshot();
+            var filterId = _filters.CurrentFilterId;
+            var pid = !string.IsNullOrWhiteSpace(filterId) && filterId.StartsWith("provider:", StringComparison.OrdinalIgnoreCase)
+                ? filterId["provider:".Length..]
+                : global.DefaultProviderId;
+            cfg = _services.FallbackMetadataCache.ResolveProviderConfig(snap, pid);
+        }
+        else
+        {
+            cfg = ResolveTargetProviderConfig(null, global);
+        }
+
         AccentColor = IconCatalog.GetProviderAccentColor(cfg);
     }
 

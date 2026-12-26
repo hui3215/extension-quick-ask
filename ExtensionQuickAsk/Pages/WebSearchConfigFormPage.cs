@@ -15,8 +15,8 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
     private readonly AppServices _services;
     private readonly string _engineId;
     private readonly Action? _onSaved;
-    private readonly MarkdownContent _statusBanner;
-    private WebSearchConfigForm _form;
+    private MarkdownContent? _statusBanner;
+    private WebSearchConfigForm? _form;
 
     public WebSearchConfigFormPage(AppServices services, string engineId, Action? onSaved = null)
     {
@@ -24,21 +24,25 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
         _engineId = WebSearchEngineMetadata.NormalizeEngineId(engineId);
         _onSaved = onSaved;
 
+        // Zero SQLite reads and zero AdaptiveCard JSON generation in constructor.
         var desc = WebSearchEngineMetadata.GetDescriptor(_engineId);
-        var cfg = _services.Repository.GetWebSearchEngineConfig(_engineId);
-        var isDefault = IsCurrentlyDefault();
-
         Id = $"quickask.websearch.config.{_engineId}";
         Name = UiStrings.ToolFormName(desc.ShortName);
         Title = UiStrings.WebSearchFormTitle(desc.ShortName);
         Icon = IconCatalog.GetWebSearchEngineIcon(_engineId);
         AccentColor = IconCatalog.WebSearchAccent;
-
-        _statusBanner = new MarkdownContent(BuildStatusMarkdown(desc, cfg, isDefault, feedback: null));
-        _form = new WebSearchConfigForm(_services, desc, cfg, OnStatusUpdated, RebuildForm);
     }
 
-    public override IContent[] GetContent() => [_statusBanner, _form];
+    public override IContent[] GetContent()
+    {
+        _services.TaskManager.MarkSessionDismissed();
+        var desc = WebSearchEngineMetadata.GetDescriptor(_engineId);
+        var cfg = _services.Repository.GetWebSearchEngineConfig(_engineId);
+        var isDefault = IsCurrentlyDefault();
+        _statusBanner = new MarkdownContent(BuildStatusMarkdown(desc, cfg, isDefault, feedback: null));
+        _form = new WebSearchConfigForm(_services, desc, cfg, OnStatusUpdated, RebuildForm);
+        return [_statusBanner, _form];
+    }
 
     private bool IsCurrentlyDefault() =>
         string.Equals(
@@ -49,13 +53,17 @@ internal sealed partial class WebSearchConfigFormPage : ContentPage
     private void OnStatusUpdated(string markdownMessage, bool isLoading)
     {
         IsLoading = isLoading;
-        _statusBanner.Body = markdownMessage;
+        if (_statusBanner is not null)
+        {
+            _statusBanner.Body = markdownMessage;
+        }
     }
 
     private void RebuildForm(string? feedbackMarkdown)
     {
         var desc = WebSearchEngineMetadata.GetDescriptor(_engineId);
         var cfg = _services.Repository.GetWebSearchEngineConfig(_engineId);
+        _statusBanner ??= new MarkdownContent(string.Empty);
         _statusBanner.Body = BuildStatusMarkdown(desc, cfg, IsCurrentlyDefault(), feedbackMarkdown);
         _form = new WebSearchConfigForm(_services, desc, cfg, OnStatusUpdated, RebuildForm);
         _onSaved?.Invoke();

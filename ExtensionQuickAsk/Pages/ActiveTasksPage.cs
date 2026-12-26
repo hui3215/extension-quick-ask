@@ -45,7 +45,7 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
         RaiseItemsChanged();
     }
 
-    private CommandItem BuildEmptyContent() => new(new QuickAskLauncherPage(_services))
+    private CommandItem BuildEmptyContent() => new(_services.GetSharedLauncherPage())
     {
         Title = UiStrings.ActiveTasksEmptyTitle,
         Subtitle = UiStrings.ActiveTasksEmptySub,
@@ -124,7 +124,8 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
             var session = entry.Session;
             var live = entry.Live;
             var eff = entry.Status;
-            var page = _services.PageRegistry.GetOrCreate(session.Id);
+            var itemIcon = IconCatalog.GetStatusOrModelIcon(eff, session.ProviderId, session.Model);
+            var page = _services.PageRegistry.GetLazyOrExisting(session.Id, session.Title, itemIcon);
             latestTurns.TryGetValue(session.Id, out var latestTurn);
 
             var tags = new List<ITag>(2);
@@ -207,7 +208,7 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
                 });
             }
 
-            more.Add(new CommandContextItem(new QuickFollowUpPage(_services, session.Id, () => RaiseItemsChanged()))
+            more.Add(new CommandContextItem(new QuickFollowUpPage(_services, session.Id, () => RaiseItemsChanged(), initialTitle: session.Title, initialProviderId: session.ProviderId))
             {
                 Title = UiStrings.QuickFollowUpName,
                 Icon = IconCatalog.FollowUp,
@@ -264,7 +265,7 @@ internal sealed partial class ActiveTasksPage : ListPage, IDisposable
                 Section = GetSectionTitle(eff),
                 Title = IconCatalog.FormatShortTitle(session.Title, 22),
                 Subtitle = subtitle,
-                Icon = IconCatalog.GetStatusOrModelIcon(eff, session.ProviderId, session.Model),
+                Icon = itemIcon,
                 Tags = [.. tags],
                 Details = new Details
                 {

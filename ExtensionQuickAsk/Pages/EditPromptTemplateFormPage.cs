@@ -12,20 +12,28 @@ namespace ExtensionQuickAsk.Pages;
 
 internal sealed partial class EditPromptTemplateFormPage : ContentPage
 {
-    private readonly EditPromptTemplateForm _form;
+    private readonly AppServices _services;
+    private readonly PromptTemplate? _existingTemplate;
+    private readonly Action? _onSaved;
 
     public EditPromptTemplateFormPage(AppServices services, PromptTemplate? existingTemplate, Action? onSaved = null)
     {
+        _services = services;
+        _existingTemplate = existingTemplate;
+        _onSaved = onSaved;
+
         var isNew = existingTemplate is null;
         Id = isNew ? $"quickask.template.new.{Guid.NewGuid():N}" : $"quickask.template.edit.{existingTemplate!.Id}";
         Name = isNew ? UiStrings.EditTmplNewName : UiStrings.EditTmplEditName(existingTemplate!.Command);
         Title = isNew ? UiStrings.EditTmplNewTitle : UiStrings.EditTmplEditTitle(existingTemplate!.Command);
         Icon = isNew ? IconCatalog.NewSession : IconCatalog.Edit;
-
-        _form = new EditPromptTemplateForm(services, existingTemplate, onSaved);
     }
 
-    public override IContent[] GetContent() => [_form];
+    public override IContent[] GetContent()
+    {
+        _services.TaskManager.MarkSessionDismissed();
+        return [new EditPromptTemplateForm(_services, _existingTemplate, _onSaved)];
+    }
 
     private sealed partial class EditPromptTemplateForm : FormContent
     {

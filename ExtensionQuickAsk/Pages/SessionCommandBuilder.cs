@@ -25,7 +25,12 @@ internal static partial class SessionCommandBuilder
     {
         var list = new List<IContextItem>();
         var isRunning = effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming;
-        var quickFollowUpPage = new QuickFollowUpPage(services, session.Id, refreshPage);
+        var quickFollowUpPage = new QuickFollowUpPage(
+            services,
+            session.Id,
+            refreshPage,
+            initialTitle: session.Title,
+            initialProviderId: session.ProviderId);
         var copyFullReplyCmd = new CopyLatestReplyCommand(services, session.Id, codeBlockOnly: false);
         var copyLastCodeCmd = new CopyLatestReplyCommand(services, session.Id, codeBlockOnly: true);
 
@@ -167,7 +172,12 @@ internal static partial class SessionCommandBuilder
         }
 
         // Multiline & attachment follow-up form (Ctrl+L)
-        list.Add(new CommandContextItem(new FollowUpFormPage(services, session.Id, refreshPage))
+        list.Add(new CommandContextItem(new FollowUpFormPage(
+            services,
+            session.Id,
+            refreshPage,
+            initialTitle: session.Title,
+            initialProviderId: session.ProviderId))
         {
             Title = UiStrings.FollowUpFormName,
             Subtitle = UiStrings.CmdMultilineFollowUpSub,
@@ -181,8 +191,8 @@ internal static partial class SessionCommandBuilder
             var lastUserPrompt = services.Repository.GetLastMessage(session.Id, ChatMessageRole.User)?.Content ?? string.Empty;
             var hasNewlines = lastUserPrompt.Contains('\n', StringComparison.Ordinal);
             ICommand editLastCmd = hasNewlines
-                ? new FollowUpFormPage(services, session.Id, refreshPage, initialDraftPrompt: lastUserPrompt, editLastTurnMode: true)
-                : new QuickFollowUpPage(services, session.Id, refreshPage, editLastTurnMode: true, initialPrompt: lastUserPrompt);
+                ? new FollowUpFormPage(services, session.Id, refreshPage, initialDraftPrompt: lastUserPrompt, editLastTurnMode: true, initialTitle: session.Title, initialProviderId: session.ProviderId)
+                : new QuickFollowUpPage(services, session.Id, refreshPage, editLastTurnMode: true, initialPrompt: lastUserPrompt, initialTitle: session.Title, initialProviderId: session.ProviderId);
 
             list.Add(new CommandContextItem(editLastCmd)
             {
@@ -231,7 +241,7 @@ internal static partial class SessionCommandBuilder
         }
 
         // New quick ask (Ctrl+N) — single canonical entry, no duplicate
-        var askCmd = newQuickAskCommand ?? new QuickAskLauncherPage(services);
+        var askCmd = newQuickAskCommand ?? services.GetSharedLauncherPage();
         list.Add(new CommandContextItem(askCmd)
         {
             Title = UiStrings.CmdNewQuickAsk,
@@ -252,7 +262,7 @@ internal static partial class SessionCommandBuilder
         });
 
         // Browse all history (Ctrl+H)
-        list.Add(new CommandContextItem(new SessionHistoryPage(services, session.Id))
+        list.Add(new CommandContextItem(new SessionHistoryPage(services, session.Id, initialTitle: session.Title, initialProviderId: session.ProviderId))
         {
             Title = UiStrings.CmdBrowseHistory(session.TurnCount),
             Subtitle = UiStrings.CmdBrowseHistorySub,
@@ -471,7 +481,7 @@ internal static partial class SessionCommandBuilder
         });
 
         // Rename / Archive (F2)
-        list.Add(new CommandContextItem(new RenameSessionPage(services, session.Id, refreshPage))
+        list.Add(new CommandContextItem(new RenameSessionPage(services, session.Id, refreshPage, initialTitle: session.Title, isTemporary: session.IsTemporary))
         {
             Title = session.IsTemporary ? UiStrings.CmdArchiveRename : UiStrings.CmdRenameSession,
             Subtitle = session.IsTemporary ? UiStrings.CmdArchiveRenameSub : UiStrings.CmdCurrentTitleSub(session.Title),

@@ -10,7 +10,10 @@ namespace ExtensionQuickAsk.Pages;
 
 internal sealed partial class EditMemoryFormPage : ContentPage
 {
-    private readonly EditMemoryForm _form;
+    private readonly AppServices _services;
+    private readonly UserMemory? _existingMemory;
+    private readonly string? _initialDraftContent;
+    private readonly Action? _onSaved;
 
     public EditMemoryFormPage(
         AppServices services,
@@ -18,17 +21,27 @@ internal sealed partial class EditMemoryFormPage : ContentPage
         string? initialDraftContent = null,
         Action? onSaved = null)
     {
+        _services = services;
+        _existingMemory = existingMemory;
+        _initialDraftContent = initialDraftContent;
+        _onSaved = onSaved;
+
         var isNew = existingMemory is null;
         Id = isNew ? $"quickask.memory.new.{Guid.NewGuid():N}" : $"quickask.memory.edit.{existingMemory!.Id}";
         Name = isNew ? UiStrings.EditMemoryNewTitle : UiStrings.EditMemoryEditTitle(IconCatalog.FormatShortTitle(existingMemory!.Title, 16));
         Title = isNew ? UiStrings.EditMemoryNewTitle : UiStrings.EditMemoryEditTitle(IconCatalog.FormatShortTitle(existingMemory!.Title, 18));
         Icon = isNew ? IconCatalog.NewSession : IconCatalog.Edit;
         AccentColor = IconCatalog.MemoryAccent;
-
-        _form = new EditMemoryForm(services, existingMemory, initialDraftContent, onSaved);
     }
 
-    public override IContent[] GetContent() => [_form];
+    public override IContent[] GetContent()
+    {
+        _services.TaskManager.MarkSessionDismissed();
+        var latest = _existingMemory is not null
+            ? _services.Repository.GetMemory(_existingMemory.Id) ?? _existingMemory
+            : null;
+        return [new EditMemoryForm(_services, latest, _initialDraftContent, _onSaved)];
+    }
 
     private sealed partial class EditMemoryForm : FormContent
     {

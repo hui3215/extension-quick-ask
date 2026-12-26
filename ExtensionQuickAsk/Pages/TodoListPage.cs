@@ -113,6 +113,17 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
 
         var filteredListForCopy = ordered.Select(x => x.Todo).ToList();
         var completedCount = _services.Repository.GetTodoSummaryCounts(nowLocal).CompletedCount;
+        var sourceSessionIds = ordered
+            .Where(static x => !string.IsNullOrWhiteSpace(x.Todo.SourceSessionId))
+            .Select(static x => x.Todo.SourceSessionId!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var sourceSessions = sourceSessionIds.Count > 0
+            ? _services.Repository.GetSessionsByIds(sourceSessionIds)
+            : (IReadOnlyDictionary<string, ChatSession>)new Dictionary<string, ChatSession>(StringComparer.Ordinal);
+        var aiDailyPlanPrompt = openTodosForPlan.Count > 0
+            ? TodoExtractorService.BuildAiDailyPlanPrompt(openTodosForPlan)
+            : null;
 
         foreach (var entry in ordered)
         {
@@ -124,8 +135,10 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
                 todayEndUtc,
                 newBlankForm,
                 filteredListForCopy,
-                openTodosForPlan,
-                completedCount));
+                openTodosForPlan.Count,
+                aiDailyPlanPrompt,
+                completedCount,
+                sourceSessions));
         }
 
         return [.. items];
@@ -273,8 +286,10 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         long todayEndUtc,
         EditTodoFormPage newBlankForm,
         List<TodoItem> filteredTodos,
-        List<TodoItem> openTodosForPlan,
-        int completedCount)
+        int openTodosPlanCount,
+        string? aiDailyPlanPrompt,
+        int completedCount,
+        IReadOnlyDictionary<string, ChatSession> sourceSessions)
     {
         var captured = todo;
         var isCompleted = captured.Status == TodoStatus.Completed;
@@ -498,29 +513,26 @@ internal sealed partial class TodoListPage : DynamicListPage, IDisposable
         };
 
         ChatSession? sourceSession = null;
-        if (!string.IsNullOrWhiteSpace(captured.SourceSessionId))
+        if (!string.IsNullOrWhiteSpace(captured.SourceSessionId) &&
+            sourceSessions.TryGetValue(captured.SourceSessionId, out sourceSession))
         {
-            sourceSession = _services.Repository.GetSession(captured.SourceSessionId);
-            if (sourceSession is not null)
+            more.Add(new CommandContextItem(_services.PageRegistry.GetLazyOrExisting(sourceSession.Id, sourceSession.Title, IconCatalog.Sessions))
             {
-                more.Add(new CommandContextItem(_services.PageRegistry.GetOrCreate(sourceSession.Id))
-                {
-                    Title = UiStrings.CommonOpenSourceSession(IconCatalog.FormatShortTitle(sourceSession.Title, 16)),
-                    Icon = IconCatalog.Sessions,
-                });
-            }
+                Title = UiStrings.CommonOpenSourceSession(IconCatalog.FormatShortTitle(sourceSession.Title, 16)),
+                Icon = IconCatalog.Sessions,
+            });
         }
 
-        if (openTodosForPlan.Count > 0)
+        if (openTodosPlanCount > 0 && !string.IsNullOrWhiteSpace(aiDailyPlanPrompt))
         {
             var aiPlanPage = ChatSessionPage.CreateForDeferredPrompt(
                 _services,
                 new DeferredPromptRequest(
-                    Prompt: TodoExtractorService.BuildAiDailyPlanPrompt(openTodosForPlan)));
+                    Prompt: aiDailyPlanPrompt));
             more.Add(new Separator());
             more.Add(new CommandContextItem(aiPlanPage)
             {
-                Title = UiStrings.TodoAiDailyPlanTitle(openTodosForPlan.Count),
+                Title = UiStrings.TodoAiDailyPlanTitle(openTodosPlanCount),
                 Subtitle = UiStrings.TodoAiDailyPlanSub,
                 Icon = IconCatalog.AiSparkle,
             });

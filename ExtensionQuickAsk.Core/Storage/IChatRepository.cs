@@ -132,6 +132,8 @@ public interface IChatRepository : ITokenUsageRepository, IMemoryRepository, ITo
 
     ChatSession? GetSession(string sessionId);
 
+    IReadOnlyDictionary<string, ChatSession> GetSessionsByIds(IReadOnlyList<string> sessionIds);
+
     IReadOnlyList<ChatSession> QuerySessions(string? searchQuery = null, string? filterId = null, int limit = 100);
 
     int GetSessionCount();

@@ -16,8 +16,8 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
     private readonly AppServices _services;
     private readonly AiToolDescriptor _descriptor;
     private readonly Action? _onSaved;
-    private readonly MarkdownContent _statusBanner;
-    private AiToolConfigForm _form;
+    private MarkdownContent? _statusBanner;
+    private AiToolConfigForm? _form;
 
     public AiToolConfigFormPage(AppServices services, string toolId, Action? onSaved = null)
     {
@@ -26,20 +26,24 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
             ?? throw new ArgumentException($"Unknown AI tool '{toolId}'.", nameof(toolId));
         _onSaved = onSaved;
 
+        // Zero SQLite reads and zero AdaptiveCard JSON generation in constructor.
         Id = $"quickask.tool.config.{_descriptor.ToolId}";
         Name = UiStrings.ToolFormName(_descriptor.ShortName);
         Title = UiStrings.ToolFormTitle(_descriptor.DisplayName);
         Icon = IconCatalog.Tools;
         AccentColor = IconCatalog.WebSearchAccent;
+    }
 
+    public override IContent[] GetContent()
+    {
+        _services.TaskManager.MarkSessionDismissed();
         var cfg = _services.Repository.GetAiToolConfig(_descriptor.ToolId);
         var global = _services.SettingsManager.GetSnapshot();
         _statusBanner = new MarkdownContent(BuildStatusMarkdown(_descriptor, cfg, global, feedback: null));
         _form = new AiToolConfigForm(_services, _descriptor, cfg, global, RebuildForm);
         Commands = BuildPageCommands();
+        return [_statusBanner, _form];
     }
-
-    public override IContent[] GetContent() => [_statusBanner, _form];
 
     private IContextItem[] BuildPageCommands()
     {
@@ -77,6 +81,7 @@ internal sealed partial class AiToolConfigFormPage : ContentPage
     {
         var cfg = _services.Repository.GetAiToolConfig(_descriptor.ToolId);
         var global = _services.SettingsManager.GetSnapshot();
+        _statusBanner ??= new MarkdownContent(string.Empty);
         _statusBanner.Body = BuildStatusMarkdown(_descriptor, cfg, global, feedbackMarkdown);
         _form = new AiToolConfigForm(_services, _descriptor, cfg, global, RebuildForm);
         _onSaved?.Invoke();

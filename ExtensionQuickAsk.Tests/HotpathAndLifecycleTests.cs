@@ -1,6 +1,7 @@
 using System.Text.Json;
 using ExtensionQuickAsk.Core.Models;
 using ExtensionQuickAsk.Core.Services;
+using ExtensionQuickAsk.Core.Storage;
 using Xunit;
 
 namespace ExtensionQuickAsk.Tests;
@@ -215,6 +216,82 @@ public sealed class HotpathAndLifecycleTests : IDisposable
 
         var disabled = GlobalChatSettings.Default with { AllowRemoteImageLoading = false };
         Assert.False(disabled.AllowRemoteImageLoading);
+    }
+
+    [Fact]
+    public void EnterToSendIdlePolicy_DeactivatesAfterUnfocusedThreshold_AndResetsOnQuickReturn()
+    {
+        var policy = new EnterToSendIdlePolicy(
+            unfocusedDeactivateThresholdMs: 10_000,
+            searchBoxDeactivateThresholdMs: 1_500);
+
+        // Initial focus loss enters event-driven wait with full remaining budget
+        var d0 = policy.Evaluate(EnterToSendObservationKind.CmdPalUnfocused, nowMs: 1_000);
+        Assert.Equal(EnterToSendIdleAction.WaitForForegroundOrTimeout, d0.Action);
+        Assert.Equal(10_000, d0.WaitTimeoutMs);
+
+        // Still unfocused 4s later -> remaining budget shrinks to 6s
+        var d1 = policy.Evaluate(EnterToSendObservationKind.CmdPalUnfocused, nowMs: 5_000);
+        Assert.Equal(EnterToSendIdleAction.WaitForForegroundOrTimeout, d1.Action);
+        Assert.Equal(6_000, d1.WaitTimeoutMs);
+
+        // Quick Alt+Tab back to CmdPal composer resets unfocused grace window
+        var dBack = policy.Evaluate(EnterToSendObservationKind.ComposerFocused, nowMs: 6_000);
+        Assert.Equal(EnterToSendIdleAction.Poll, dBack.Action);
+        Assert.Equal(EnterToSendIdlePolicy.DefaultFocusedPollIntervalMs, dBack.WaitTimeoutMs);
+
+        // Unfocused again starts a fresh 10s window and deactivates cleanly once elapsed
+        var d2 = policy.Evaluate(EnterToSendObservationKind.CmdPalUnfocused, nowMs: 20_000);
+        Assert.Equal(EnterToSendIdleAction.WaitForForegroundOrTimeout, d2.Action);
+        Assert.Equal(10_000, d2.WaitTimeoutMs);
+
+        var d3 = policy.Evaluate(EnterToSendObservationKind.CmdPalUnfocused, nowMs: 30_000);
+        Assert.Equal(EnterToSendIdleAction.DeactivateComposer, d3.Action);
+    }
+
+    [Fact]
+    public void EnterToSendIdlePolicy_DeactivatesOnSustainedSearchBoxFocus_ButNotDuringLongReading()
+    {
+        var policy = new EnterToSendIdlePolicy(
+            unfocusedDeactivateThresholdMs: 15_000,
+            searchBoxDeactivateThresholdMs: 1_500);
+
+        // Reading response body (other CmdPal control) never triggers deactivation
+        for (var t = 0L; t <= 120_000; t += 10_000)
+        {
+            var reading = policy.Evaluate(EnterToSendObservationKind.CmdPalOtherControlFocused, nowMs: t);
+            Assert.Equal(EnterToSendIdleAction.Poll, reading.Action);
+            Assert.Equal(EnterToSendIdlePolicy.DefaultCmdPalIdlePollIntervalMs, reading.WaitTimeoutMs);
+        }
+
+        // Navigating to CmdPal Home / another extension focuses SearchBox -> deactivates after threshold
+        var s0 = policy.Evaluate(EnterToSendObservationKind.CmdPalSearchBoxFocused, nowMs: 200_000);
+        Assert.Equal(EnterToSendIdleAction.Poll, s0.Action);
+
+        var s1 = policy.Evaluate(EnterToSendObservationKind.CmdPalSearchBoxFocused, nowMs: 201_000);
+        Assert.Equal(EnterToSendIdleAction.Poll, s1.Action);
+
+        var s2 = policy.Evaluate(EnterToSendObservationKind.CmdPalSearchBoxFocused, nowMs: 201_500);
+        Assert.Equal(EnterToSendIdleAction.DeactivateComposer, s2.Action);
+    }
+
+    [Fact]
+    public void SqliteChatRepository_GetSessionsByIds_BatchLoadsDistinctExistingSessions()
+    {
+        var dbPath = Path.Combine(CreateTempDir(), "batch_sessions.db");
+        using var repo = new SqliteChatRepository(dbPath);
+        repo.Initialize();
+
+        var s1 = repo.CreateSession(new ChatSession { Title = "Alpha", ProviderId = AiProviderMetadata.OpenAiId, Model = "gpt-4.1-mini" });
+        var s2 = repo.CreateSession(new ChatSession { Title = "Beta", ProviderId = AiProviderMetadata.DeepSeekId, Model = "deepseek-chat", IsPinned = true });
+        _ = repo.CreateSession(new ChatSession { Title = "Gamma", ProviderId = AiProviderMetadata.OpenAiId, Model = "gpt-4.1-mini" });
+
+        var found = repo.GetSessionsByIds([s1.Id, s2.Id, s1.Id, "missing-id", "", "   "]);
+        Assert.Equal(2, found.Count);
+        Assert.Equal("Alpha", found[s1.Id].Title);
+        Assert.Equal("Beta", found[s2.Id].Title);
+        Assert.True(found[s2.Id].IsPinned);
+        Assert.Empty(repo.GetSessionsByIds([]));
     }
 
     public void Dispose()

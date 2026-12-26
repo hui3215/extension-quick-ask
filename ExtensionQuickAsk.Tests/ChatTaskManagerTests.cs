@@ -558,6 +558,48 @@ public sealed class ChatTaskManagerTests : IDisposable
         Assert.Equal("已输出片段·续写A·续写B", finalMsg.Content);
     }
 
+    [Fact]
+    public async Task MarkSessionDismissed_FiresSessionDismissedOnce_AndAllowsCompletionNotificationWhileHostForeground()
+    {
+        var fakeProvider = new FakeStreamingProvider(
+            [new AiStreamChunk(AiChunkKind.Content, "后台生成完毕的回复内容")],
+            delayPerChunkMs: 60);
+
+        // Host window stays foreground (e.g., user backed out to CmdPal Home or another extension)
+        using var manager = CreateManager(fakeProvider, foregroundChecker: () => true);
+        var dismissedIds = new List<string?>();
+        BackgroundNotificationInfo? notification = null;
+        manager.SessionDismissed += id => dismissedIds.Add(id);
+        manager.BackgroundNotificationRequested += info => Volatile.Write(ref notification, info);
+
+        var session = manager.CreateSession(title: "切换回首页测试");
+        manager.MarkSessionViewing(session.Id);
+        Assert.Equal(session.Id, manager.CurrentlyViewingSessionId);
+
+        // Dismissing a different session ID must NOT clear the active viewing session
+        manager.MarkSessionDismissed("other-session-id");
+        Assert.Equal(session.Id, manager.CurrentlyViewingSessionId);
+        Assert.Empty(dismissedIds);
+
+        manager.StartPrompt(session.Id, "异步生成一条长回复");
+
+        // Auto-deactivation or navigation away dismisses the session while streaming
+        manager.MarkSessionDismissed(session.Id);
+        manager.MarkSessionDismissed(session.Id); // idempotent second call
+        Assert.Null(manager.CurrentlyViewingSessionId);
+        Assert.Single(dismissedIds);
+        Assert.Equal(session.Id, dismissedIds[0]);
+
+        await WaitUntilAsync(() => !manager.IsSessionRunning(session.Id), 3000);
+
+        var completed = _repo.GetSession(session.Id)!;
+        Assert.Equal(SessionRunStatus.CompletedUnread, completed.Status);
+        Assert.Equal(1, completed.UnreadCount);
+        var received = Volatile.Read(ref notification);
+        Assert.NotNull(received);
+        Assert.Equal(session.Id, received!.SessionId);
+    }
+
     private ChatTaskManager CreateManager(
         IAiChatProvider provider,
         Func<bool> foregroundChecker,

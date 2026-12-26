@@ -18,6 +18,7 @@ namespace ExtensionQuickAsk.Pages;
 internal sealed partial class NewSessionPage : ContentPage, IDisposable
 {
     private readonly AppServices _services;
+    private readonly bool _subscribeLiveEvents;
     private readonly MarkdownContent _markdownContent = new(string.Empty);
     private readonly PlainTextContent _streamingContent = new()
     {
@@ -27,8 +28,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private readonly Lock _lock = new();
     private readonly AdaptiveCardObjectPool _cardPool = new();
     private readonly Dictionary<long, bool> _reasoningExpandedByMessageId = [];
-    private NewSessionCardForm _createForm;
-    private InlineFollowUpForm _followUpForm;
+    private NewSessionCardForm? _createForm;
+    private InlineFollowUpForm? _followUpForm;
     private IContent[] _contentItems;
     private string? _activeSessionId;
     private string _activeTurnHeaderKey = string.Empty;
@@ -45,22 +46,22 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
     private bool _lastCmdUseWebSearch = true;
     private bool? _lastCmdUseReasoning;
     private string _lastCmdImagesSignature = string.Empty;
+    private Action<SessionUpdateInfo>? _sessionUpdatedHandler;
+    private Action? _diagramRenderedHandler;
+    private Action? _remoteImageUpdatedHandler;
     private bool _disposed;
 
-    public NewSessionPage(AppServices services)
+    public NewSessionPage(AppServices services, bool subscribeLiveEvents = false)
     {
         _services = services;
+        _subscribeLiveEvents = subscribeLiveEvents;
         Id = "quickask.cmd.new";
         Name = UiStrings.NewSessionName;
         Title = UiStrings.LegacyPinnedNewSessionTitle;
         Icon = IconCatalog.NewSession;
 
-        _createForm = new NewSessionCardForm(_services, OnSessionCreated);
-        _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
-        _contentItems = [_markdownContent, _followUpForm];
-        _services.TaskManager.SessionUpdated += OnSessionUpdated;
-        _services.MermaidRenderer.DiagramRendered += OnDiagramRendered;
-        _services.RemoteImageCache.ImageUpdated += OnRemoteImageUpdated;
+        // Zero DB queries, zero AdaptiveCard JSON, and zero singleton event subscriptions in constructor.
+        _contentItems = [_markdownContent];
     }
 
     internal void RefreshLocalizedChrome()
@@ -77,18 +78,21 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             Name = UiStrings.NewSessionName;
             if (_activeSessionId is null)
             {
-                isFormMode = true;
                 Title = UiStrings.LegacyPinnedNewSessionTitle;
-                _createForm = new NewSessionCardForm(_services, OnSessionCreated);
-                Commands =
-                [
-                    new CommandContextItem(new ProviderConfigListPage(_services))
-                    {
-                        Title = UiStrings.TopProviderConfigShort,
-                        Icon = IconCatalog.ProviderConfig,
-                        RequestedShortcut = KeyboardShortcuts.OpenProviderConfig,
-                    },
-                ];
+                if (_createForm is not null)
+                {
+                    isFormMode = true;
+                    _createForm = new NewSessionCardForm(_services, OnSessionCreated);
+                    Commands =
+                    [
+                        new CommandContextItem(new ProviderConfigListPage(_services))
+                        {
+                            Title = UiStrings.TopProviderConfigShort,
+                            Icon = IconCatalog.ProviderConfig,
+                            RequestedShortcut = KeyboardShortcuts.OpenProviderConfig,
+                        },
+                    ];
+                }
             }
             else
             {
@@ -144,9 +148,10 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 return [_createForm];
             }
 
+            EnsureSubscribedLocked();
             _services.TaskManager.MarkSessionViewing(_activeSessionId);
             outcome = RefreshActiveSessionLocked(rebuildCommands: true);
-            _followUpForm.ActivateEnterToSend();
+            EnsureFollowUpFormLocked().ActivateEnterToSend();
             result = _contentItems;
         }
 
@@ -161,6 +166,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         {
             previousSessionId = _activeSessionId;
             _activeSessionId = null;
+            UnsubscribeLocked();
             _collapseReasoningOverride = null;
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
@@ -181,6 +187,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
 
     public void Dispose()
     {
+        string? activeSession;
         lock (_lock)
         {
             if (_disposed)
@@ -189,10 +196,101 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             }
 
             _disposed = true;
-            _services.EnterToSendService.ClearActiveComposer(_activeSessionId);
-            _services.TaskManager.SessionUpdated -= OnSessionUpdated;
-            _services.MermaidRenderer.DiagramRendered -= OnDiagramRendered;
-            _services.RemoteImageCache.ImageUpdated -= OnRemoteImageUpdated;
+            activeSession = _activeSessionId;
+            UnsubscribeLocked();
+        }
+
+        _services.EnterToSendService.ClearActiveComposer(activeSession);
+    }
+
+    private InlineFollowUpForm EnsureFollowUpFormLocked() =>
+        _followUpForm ??= new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
+
+    private void EnsureSubscribedLocked()
+    {
+        if (_disposed || _sessionUpdatedHandler is not null)
+        {
+            return;
+        }
+
+        if (_subscribeLiveEvents)
+        {
+            _sessionUpdatedHandler = OnSessionUpdated;
+            _diagramRenderedHandler = OnDiagramRendered;
+            _remoteImageUpdatedHandler = OnRemoteImageUpdated;
+            _services.TaskManager.SessionUpdated += _sessionUpdatedHandler;
+            _services.MermaidRenderer.DiagramRendered += _diagramRenderedHandler;
+            _services.RemoteImageCache.ImageUpdated += _remoteImageUpdatedHandler;
+            return;
+        }
+
+        var weak = new WeakReference<NewSessionPage>(this);
+        var taskManager = _services.TaskManager;
+        var mermaid = _services.MermaidRenderer;
+        var remoteImages = _services.RemoteImageCache;
+
+        Action<SessionUpdateInfo>? weakSession = null;
+        weakSession = info =>
+        {
+            if (!weak.TryGetTarget(out var page))
+            {
+                taskManager.SessionUpdated -= weakSession;
+                return;
+            }
+
+            page.OnSessionUpdated(info);
+        };
+
+        Action? weakDiagram = null;
+        weakDiagram = () =>
+        {
+            if (!weak.TryGetTarget(out var page))
+            {
+                mermaid.DiagramRendered -= weakDiagram;
+                return;
+            }
+
+            page.OnDiagramRendered();
+        };
+
+        Action? weakRemote = null;
+        weakRemote = () =>
+        {
+            if (!weak.TryGetTarget(out var page))
+            {
+                remoteImages.ImageUpdated -= weakRemote;
+                return;
+            }
+
+            page.OnRemoteImageUpdated();
+        };
+
+        _sessionUpdatedHandler = weakSession;
+        _diagramRenderedHandler = weakDiagram;
+        _remoteImageUpdatedHandler = weakRemote;
+        taskManager.SessionUpdated += weakSession;
+        mermaid.DiagramRendered += weakDiagram;
+        remoteImages.ImageUpdated += weakRemote;
+    }
+
+    private void UnsubscribeLocked()
+    {
+        if (_sessionUpdatedHandler is not null)
+        {
+            _services.TaskManager.SessionUpdated -= _sessionUpdatedHandler;
+            _sessionUpdatedHandler = null;
+        }
+
+        if (_diagramRenderedHandler is not null)
+        {
+            _services.MermaidRenderer.DiagramRendered -= _diagramRenderedHandler;
+            _diagramRenderedHandler = null;
+        }
+
+        if (_remoteImageUpdatedHandler is not null)
+        {
+            _services.RemoteImageCache.ImageUpdated -= _remoteImageUpdatedHandler;
+            _remoteImageUpdatedHandler = null;
         }
     }
 
@@ -243,6 +341,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         lock (_lock)
         {
             _activeSessionId = sessionId;
+            EnsureSubscribedLocked();
             _isStreamingLayoutActive = false;
             _lastStaticMarkdown = string.Empty;
             _lastRenderedImages = [];
@@ -276,7 +375,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             }
 
             sessionId = _activeSessionId;
-            if (clearViaCardReset)
+            if (clearViaCardReset || _followUpForm is null)
             {
                 _followUpForm = new InlineFollowUpForm(_services, () => _activeSessionId, SubmitFollowUpPrompt);
             }
@@ -291,8 +390,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
         }
 
         _services.EnterToSendService.NotifyPromptSubmitted(sessionId);
-        activeForm.ActivateEnterToSend();
         _services.TaskManager.MarkSessionViewing(sessionId);
+        activeForm.ActivateEnterToSend();
         _services.TaskManager.StartPrompt(sessionId, prompt);
     }
 
@@ -428,7 +527,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             fullMarkdown,
             isStreaming: effectiveStatus is SessionRunStatus.Pending or SessionRunStatus.Streaming);
 
-        _followUpForm.SyncSessionState();
+        EnsureFollowUpFormLocked().SyncSessionState();
 
         var updateDetailsAndCommands = false;
         Details? nextDetails = null;
@@ -571,7 +670,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 }
 
                 nextItems.Add(_streamingContent);
-                nextItems.Add(_followUpForm);
+                nextItems.Add(EnsureFollowUpFormLocked());
                 _contentItems = [.. nextItems];
                 return true;
             }
@@ -612,7 +711,7 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
             builtItems.Add(_markdownContent);
         }
 
-        builtItems.Add(_followUpForm);
+        builtItems.Add(EnsureFollowUpFormLocked());
         _contentItems = [.. builtItems];
         _isStreamingLayoutActive = false;
         return true;

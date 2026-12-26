@@ -28,6 +28,7 @@ internal sealed partial class PromptTemplatesListPage : DynamicListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var templates = _services.Repository.GetAllPromptTemplates();
         var query = SearchText?.Trim() ?? string.Empty;
         var filtered = string.IsNullOrWhiteSpace(query)

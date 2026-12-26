@@ -518,7 +518,7 @@ internal sealed partial class TokenUsageStatsPage : ContentPage, IDisposable
 
         if (dashboard.ActivityOverview.TotalRequests == 0)
         {
-            items.Add(new CommandContextItem(new QuickAskLauncherPage(_services))
+            items.Add(new CommandContextItem(_services.GetSharedLauncherPage())
             {
                 Title = UiStrings.TokenCmdQuickAsk,
                 Icon = IconCatalog.QuickAsk,

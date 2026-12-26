@@ -43,6 +43,7 @@ internal sealed partial class CodeBlockPickerPage : DynamicListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var query = SearchText?.Trim() ?? string.Empty;
         var filtered = string.IsNullOrWhiteSpace(query)
             ? _blocks

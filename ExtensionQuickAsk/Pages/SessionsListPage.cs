@@ -58,7 +58,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         return filters;
     }
 
-    private CommandItem BuildEmptyContent() => new(new QuickAskLauncherPage(_services))
+    private CommandItem BuildEmptyContent() => new(_services.GetSharedLauncherPage())
     {
         Title = UiStrings.SessionsEmptyTitle,
         Subtitle = UiStrings.SessionsEmptySub,
@@ -122,7 +122,8 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
         ChatTurn? latestTurn,
         string sectionName)
     {
-        var page = _services.PageRegistry.GetOrCreate(session.Id);
+        var itemIcon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model);
+        var page = _services.PageRegistry.GetLazyOrExisting(session.Id, session.Title, itemIcon);
 
         // Keep row tags restrained (<= 3)
         var tags = new List<ITag>(3);
@@ -148,7 +149,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
             Section = sectionName,
             Title = IconCatalog.FormatShortTitle(session.Title, 22),
             Subtitle = subtitle,
-            Icon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model),
+            Icon = itemIcon,
             Tags = [.. tags],
             Details = details,
             MoreCommands = moreCommands,
@@ -159,7 +160,7 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
     {
         var list = new List<IContextItem>
         {
-            new CommandContextItem(new QuickFollowUpPage(_services, session.Id, () => RaiseItemsChanged()))
+            new CommandContextItem(new QuickFollowUpPage(_services, session.Id, () => RaiseItemsChanged(), initialTitle: session.Title, initialProviderId: session.ProviderId))
             {
                 Title = UiStrings.TopDirectFollowUp,
                 Subtitle = UiStrings.SessionsDirectFollowUpSub,
@@ -258,21 +259,21 @@ internal sealed partial class SessionsListPage : DynamicListPage, IDisposable
 
         list.Add(new Separator());
 
-        list.Add(new CommandContextItem(new QuickAskLauncherPage(_services))
+        list.Add(new CommandContextItem(_services.GetSharedLauncherPage())
         {
             Title = UiStrings.CmdNewQuickAsk,
             Icon = IconCatalog.QuickAsk,
             RequestedShortcut = KeyboardShortcuts.NewQuickAsk,
         });
 
-        list.Add(new CommandContextItem(new SessionHistoryPage(_services, session.Id))
+        list.Add(new CommandContextItem(new SessionHistoryPage(_services, session.Id, initialTitle: session.Title, initialProviderId: session.ProviderId))
         {
             Title = UiStrings.SessionsBrowseHistoryShort(session.TurnCount),
             Icon = IconCatalog.History,
             RequestedShortcut = KeyboardShortcuts.OpenHistory,
         });
 
-        list.Add(new CommandContextItem(new RenameSessionPage(_services, session.Id, () => RaiseItemsChanged()))
+        list.Add(new CommandContextItem(new RenameSessionPage(_services, session.Id, () => RaiseItemsChanged(), initialTitle: session.Title, isTemporary: session.IsTemporary))
         {
             Title = session.IsTemporary ? UiStrings.SessionsRenameArchive : UiStrings.CmdRenameSession,
             Icon = IconCatalog.Rename,

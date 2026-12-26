@@ -17,7 +17,7 @@ internal sealed partial class FollowUpFormPage : ContentPage
     private readonly Action? _onSubmitted;
     private readonly bool _editLastTurnMode;
     private readonly List<ChatAttachment> _attachments = [];
-    private FollowUpCardForm _form;
+    private FollowUpCardForm? _form;
     private string _draftPrompt;
     private bool _multiLineMode = true;
     private bool _attachClipboardDefault;
@@ -27,7 +27,9 @@ internal sealed partial class FollowUpFormPage : ContentPage
         string sessionId,
         Action? onSubmitted = null,
         string? initialDraftPrompt = null,
-        bool editLastTurnMode = false)
+        bool editLastTurnMode = false,
+        string? initialTitle = null,
+        string? initialProviderId = null)
     {
         _services = services;
         _sessionId = sessionId;
@@ -35,23 +37,30 @@ internal sealed partial class FollowUpFormPage : ContentPage
         _editLastTurnMode = editLastTurnMode;
         _draftPrompt = initialDraftPrompt?.Trim() ?? string.Empty;
 
-        var session = services.Repository.GetSession(sessionId);
+        // Zero SQLite reads, zero AdaptiveCard JSON, and zero Commands allocation in constructor.
         Id = editLastTurnMode ? $"quickask.editlast.form.{sessionId}" : $"quickask.followup.{sessionId}";
         Name = editLastTurnMode ? UiStrings.FollowUpFormEditName : UiStrings.FollowUpFormName;
         Title = editLastTurnMode
-            ? UiStrings.QuickFollowUpEditTitle(IconCatalog.FormatShortTitle(session?.Title, 16))
-            : UiStrings.FollowUpFormTitle(IconCatalog.FormatShortTitle(session?.Title, 18));
+            ? UiStrings.QuickFollowUpEditTitle(IconCatalog.FormatShortTitle(initialTitle, 16))
+            : UiStrings.FollowUpFormTitle(IconCatalog.FormatShortTitle(initialTitle, 18));
         Icon = editLastTurnMode ? IconCatalog.Edit : IconCatalog.AttachFile;
-        AccentColor = session is not null
-            ? IconCatalog.GetProviderAccentColor(session.ProviderId)
+        AccentColor = !string.IsNullOrWhiteSpace(initialProviderId)
+            ? IconCatalog.GetProviderAccentColor(initialProviderId)
             : IconCatalog.StreamingColor;
-
-        _form = BuildForm();
-        Commands = BuildCommands();
     }
 
     public override IContent[] GetContent()
     {
+        _services.TaskManager.MarkSessionDismissed();
+        var session = _services.Repository.GetSession(_sessionId);
+        if (session is not null)
+        {
+            Title = _editLastTurnMode
+                ? UiStrings.QuickFollowUpEditTitle(IconCatalog.FormatShortTitle(session.Title, 16))
+                : UiStrings.FollowUpFormTitle(IconCatalog.FormatShortTitle(session.Title, 18));
+            AccentColor = IconCatalog.GetProviderAccentColor(session.ProviderId);
+        }
+
         _form = BuildForm();
         Commands = BuildCommands();
         return [_form];

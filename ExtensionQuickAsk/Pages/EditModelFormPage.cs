@@ -20,8 +20,8 @@ internal sealed partial class EditModelFormPage : ContentPage
     private readonly string _providerId;
     private readonly Action? _onSaved;
     private string? _modelId;
-    private readonly MarkdownContent _headerBanner;
-    private EditModelForm _form;
+    private MarkdownContent? _headerBanner;
+    private EditModelForm? _form;
 
     public EditModelFormPage(AppServices services, string providerId, string? originalModelId, Action? onSaved = null)
     {
@@ -30,22 +30,27 @@ internal sealed partial class EditModelFormPage : ContentPage
         _modelId = string.IsNullOrWhiteSpace(originalModelId) ? null : originalModelId.Trim();
         _onSaved = onSaved;
 
+        // Zero SQLite reads and zero AdaptiveCard JSON generation in constructor.
         var isNew = _modelId is null;
         Id = isNew ? $"quickask.model.add.{providerId}" : $"quickask.model.edit.{providerId}.{_modelId}";
         Name = isNew ? UiStrings.ModelsAddManualTitle : UiStrings.EditModelConfigName(_modelId!);
         Title = isNew ? UiStrings.EditModelAddTitle : UiStrings.EditModelEditTitle(_modelId!);
         Icon = isNew ? IconCatalog.NewSession : IconCatalog.Edit;
-
-        _headerBanner = new MarkdownContent(BuildHeaderMarkdown());
-        _form = new EditModelForm(_services, _providerId, _modelId, OnModelUpdated);
     }
 
-    public override IContent[] GetContent() => [_headerBanner, _form];
+    public override IContent[] GetContent()
+    {
+        _services.TaskManager.MarkSessionDismissed();
+        _headerBanner = new MarkdownContent(BuildHeaderMarkdown());
+        _form = new EditModelForm(_services, _providerId, _modelId, OnModelUpdated);
+        return [_headerBanner, _form];
+    }
 
     private void OnModelUpdated(string savedModelId)
     {
         _modelId = savedModelId;
         Title = UiStrings.EditModelEditTitle(savedModelId);
+        _headerBanner ??= new MarkdownContent(string.Empty);
         _headerBanner.Body = BuildHeaderMarkdown();
         _form = new EditModelForm(_services, _providerId, _modelId, OnModelUpdated);
         _onSaved?.Invoke();

@@ -9,19 +9,43 @@ namespace ExtensionQuickAsk.Pages;
 
 internal sealed partial class RenameSessionPage : ContentPage
 {
-    private readonly RenameForm _form;
+    private readonly AppServices _services;
+    private readonly string _sessionId;
+    private readonly Action? _onRenamed;
+    private readonly string? _initialTitle;
 
-    public RenameSessionPage(AppServices services, string sessionId, Action? onRenamed = null)
+    public RenameSessionPage(
+        AppServices services,
+        string sessionId,
+        Action? onRenamed = null,
+        string? initialTitle = null,
+        bool isTemporary = false)
     {
-        var session = services.Repository.GetSession(sessionId);
+        _services = services;
+        _sessionId = sessionId;
+        _onRenamed = onRenamed;
+        _initialTitle = initialTitle;
+
+        // Zero SQLite reads and zero AdaptiveCard JSON generation in constructor.
         Id = $"quickask.rename.{sessionId}";
-        Name = session?.IsTemporary == true ? UiStrings.RenameArchiveName : UiStrings.CmdRenameSession;
-        Title = session?.IsTemporary == true ? UiStrings.RenameArchiveTitle : UiStrings.CmdRenameSession;
+        Name = isTemporary ? UiStrings.RenameArchiveName : UiStrings.CmdRenameSession;
+        Title = isTemporary ? UiStrings.RenameArchiveTitle : UiStrings.CmdRenameSession;
         Icon = IconCatalog.Rename;
-        _form = new RenameForm(services, sessionId, session?.Title ?? UiStrings.RenameDefaultTitle, onRenamed);
     }
 
-    public override IContent[] GetContent() => [_form];
+    public override IContent[] GetContent()
+    {
+        _services.TaskManager.MarkSessionDismissed();
+        var session = _services.Repository.GetSession(_sessionId);
+        if (session is not null)
+        {
+            Name = session.IsTemporary ? UiStrings.RenameArchiveName : UiStrings.CmdRenameSession;
+            Title = session.IsTemporary ? UiStrings.RenameArchiveTitle : UiStrings.CmdRenameSession;
+        }
+
+        var currentTitle = session?.Title ?? _initialTitle ?? UiStrings.RenameDefaultTitle;
+        return [new RenameForm(_services, _sessionId, currentTitle, _onRenamed)];
+    }
 
     private sealed partial class RenameForm : FormContent
     {

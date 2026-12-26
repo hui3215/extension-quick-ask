@@ -48,6 +48,7 @@ internal sealed partial class ImageGalleryPickerPage : DynamicListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var query = SearchText?.Trim() ?? string.Empty;
         var filtered = string.IsNullOrWhiteSpace(query)
             ? _images

@@ -45,6 +45,7 @@ internal sealed partial class SwitchModelPage : ListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
         var configs = _services.Repository.GetAllProviderConfigs();
         var global = _services.SettingsManager.GetSnapshot();
         var session = _sessionId is not null ? _services.Repository.GetSession(_sessionId) : null;

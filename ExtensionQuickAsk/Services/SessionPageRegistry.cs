@@ -3,13 +3,16 @@ using System.Collections.Generic;
 using System.Threading;
 using ExtensionQuickAsk.Core.Services;
 using ExtensionQuickAsk.Pages;
+using Microsoft.CommandPalette.Extensions.Toolkit;
 
 namespace ExtensionQuickAsk.Services;
 
 /// <summary>
-/// Bounded LRU registry of <see cref="ChatSessionPage"/> instances.
-/// Never evicts actively streaming/pending sessions or the currently viewed session;
-/// disposes evicted pages cleanly outside the lock so all event subscriptions are unbound.
+/// Bounded LRU registry of actively opened <see cref="ChatSessionPage"/> instances.
+/// Never evicts actively streaming/pending sessions or the currently viewed session.
+/// Evicted/replaced pages are deactivated (unsubscribed + render caches released) outside the lock
+/// so lingering list/Dock handles transparently reactivate if clicked later; permanent disposal
+/// occurs only when the registry itself is disposed at shutdown.
 /// </summary>
 internal sealed partial class SessionPageRegistry : IDisposable
 {
@@ -40,6 +43,40 @@ internal sealed partial class SessionPageRegistry : IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns an already-active page without disturbing LRU order or triggering evictions, or
+    /// creates a zero-subscription, zero-DB lazy <see cref="ChatSessionPage"/> handle that only
+    /// activates and enters the LRU cache when opened via <see cref="ChatSessionPage.GetContent"/>.
+    /// </summary>
+    public ChatSessionPage GetLazyOrExisting(
+        string sessionId,
+        string? initialTitle = null,
+        IconInfo? initialIcon = null)
+    {
+        lock (_lock)
+        {
+            if (!_disposed && _map.TryGetValue(sessionId, out var existingNode))
+            {
+                return existingNode.Value.Page;
+            }
+        }
+
+        return ChatSessionPage.CreateLazy(_services, sessionId, initialTitle, initialIcon);
+    }
+
+    public ChatSessionPage? TryGet(string sessionId)
+    {
+        lock (_lock)
+        {
+            if (!_disposed && _map.TryGetValue(sessionId, out var existingNode))
+            {
+                return existingNode.Value.Page;
+            }
+
+            return null;
+        }
+    }
+
     public ChatSessionPage GetOrCreate(string sessionId)
     {
         lock (_lock)
@@ -52,7 +89,8 @@ internal sealed partial class SessionPageRegistry : IDisposable
         }
 
         // Construct outside _lock to avoid lock-order inversions during initial view refresh
-        var created = new ChatSessionPage(_services, sessionId);
+        var created = new ChatSessionPage(_services, sessionId, activateImmediately: true);
+        List<ChatSessionPage>? toDeactivate = null;
         List<ChatSessionPage>? toDispose = null;
         ChatSessionPage winner;
 
@@ -67,17 +105,18 @@ internal sealed partial class SessionPageRegistry : IDisposable
             {
                 MoveToFrontLocked(racedNode);
                 winner = racedNode.Value.Page;
-                toDispose = [created];
+                toDeactivate = [created];
             }
             else
             {
                 var node = _lruList.AddFirst(new RegistryEntry(sessionId, created));
                 _map[sessionId] = node;
                 winner = created;
-                toDispose = CollectEvictionsLocked();
+                toDeactivate = CollectEvictionsLocked();
             }
         }
 
+        DeactivatePages(toDeactivate);
         DisposePages(toDispose);
         return winner;
     }
@@ -89,6 +128,7 @@ internal sealed partial class SessionPageRegistry : IDisposable
             return;
         }
 
+        List<ChatSessionPage>? toDeactivate = null;
         List<ChatSessionPage>? toDispose = null;
         lock (_lock)
         {
@@ -102,20 +142,21 @@ internal sealed partial class SessionPageRegistry : IDisposable
                 if (!ReferenceEquals(oldPage, page))
                 {
                     existingNode.Value = new RegistryEntry(sessionId, page);
-                    toDispose = [oldPage];
+                    toDeactivate = [oldPage];
                 }
 
                 MoveToFrontLocked(existingNode);
-                AppendEvictionsLocked(ref toDispose);
+                AppendEvictionsLocked(ref toDeactivate);
             }
             else
             {
                 var node = _lruList.AddFirst(new RegistryEntry(sessionId, page));
                 _map[sessionId] = node;
-                toDispose = CollectEvictionsLocked();
+                toDeactivate = CollectEvictionsLocked();
             }
         }
 
+        DeactivatePages(toDeactivate);
         DisposePages(toDispose);
     }
 
@@ -131,7 +172,7 @@ internal sealed partial class SessionPageRegistry : IDisposable
             }
         }
 
-        removed?.Dispose();
+        removed?.Deactivate();
     }
 
     public void RefreshAllForLanguageChange()
@@ -196,25 +237,8 @@ internal sealed partial class SessionPageRegistry : IDisposable
 
     public void ClearAll()
     {
-        List<ChatSessionPage> pages;
-        lock (_lock)
-        {
-            if (_map.Count == 0)
-            {
-                return;
-            }
-
-            pages = new List<ChatSessionPage>(_map.Count);
-            foreach (var entry in _lruList)
-            {
-                pages.Add(entry.Page);
-            }
-
-            _map.Clear();
-            _lruList.Clear();
-        }
-
-        DisposePages(pages);
+        var pages = DrainAllLocked();
+        DeactivatePages(pages);
     }
 
     public void Dispose()
@@ -230,7 +254,29 @@ internal sealed partial class SessionPageRegistry : IDisposable
         }
 
         _services.TaskManager.SessionUpdated -= OnSessionUpdated;
-        ClearAll();
+        var pages = DrainAllLocked();
+        DisposePages(pages);
+    }
+
+    private List<ChatSessionPage>? DrainAllLocked()
+    {
+        lock (_lock)
+        {
+            if (_map.Count == 0)
+            {
+                return null;
+            }
+
+            var pages = new List<ChatSessionPage>(_map.Count);
+            foreach (var entry in _lruList)
+            {
+                pages.Add(entry.Page);
+            }
+
+            _map.Clear();
+            _lruList.Clear();
+            return pages;
+        }
     }
 
     private void OnSessionUpdated(SessionUpdateInfo info)
@@ -240,7 +286,7 @@ internal sealed partial class SessionPageRegistry : IDisposable
             return;
         }
 
-        List<ChatSessionPage>? toDispose;
+        List<ChatSessionPage>? toDeactivate;
         lock (_lock)
         {
             if (_disposed || _map.Count <= _maxInactivePages)
@@ -248,10 +294,10 @@ internal sealed partial class SessionPageRegistry : IDisposable
                 return;
             }
 
-            toDispose = CollectEvictionsLocked();
+            toDeactivate = CollectEvictionsLocked();
         }
 
-        DisposePages(toDispose);
+        DeactivatePages(toDeactivate);
     }
 
     private void MoveToFrontLocked(LinkedListNode<RegistryEntry> node)
@@ -326,6 +372,25 @@ internal sealed partial class SessionPageRegistry : IDisposable
     private bool IsProtectedSession(string sessionId) =>
         _services.TaskManager.IsSessionRunning(sessionId) ||
         string.Equals(_services.TaskManager.CurrentlyViewingSessionId, sessionId, StringComparison.Ordinal);
+
+    private static void DeactivatePages(List<ChatSessionPage>? pages)
+    {
+        if (pages is null)
+        {
+            return;
+        }
+
+        for (var i = 0; i < pages.Count; i++)
+        {
+            try
+            {
+                pages[i].Deactivate();
+            }
+            catch
+            {
+            }
+        }
+    }
 
     private static void DisposePages(List<ChatSessionPage>? pages)
     {

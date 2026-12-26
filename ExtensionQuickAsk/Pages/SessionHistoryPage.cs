@@ -21,24 +21,30 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
     private readonly List<IListItem> _loadedItems = [];
     private int? _cursorBeforeTurn;
     private bool _hasMore;
+    private bool _initialized;
     private string _activeQuery = string.Empty;
     private int _totalTurnCount;
 
-    public SessionHistoryPage(AppServices services, string sessionId)
+    public SessionHistoryPage(
+        AppServices services,
+        string sessionId,
+        string? initialTitle = null,
+        string? initialProviderId = null)
     {
         _services = services;
         _sessionId = sessionId;
 
-        var session = _services.Repository.GetSession(sessionId);
+        // Zero DB queries and zero TurnDetailPage allocations in constructor:
+        // SessionsListPage constructs up to 150 rows per GetItems(), so defer all SQLite work until opened.
         Id = $"quickask.history.{sessionId}";
         Name = UiStrings.HistoryPageName;
-        Title = UiStrings.HistoryPageTitle(IconCatalog.FormatShortTitle(session?.Title, 16));
+        Title = UiStrings.HistoryPageTitle(IconCatalog.FormatShortTitle(initialTitle, 16));
         Icon = IconCatalog.History;
         PlaceholderText = UiStrings.HistoryPlaceholder;
         ShowDetails = true;
-        if (session is not null)
+        if (!string.IsNullOrWhiteSpace(initialProviderId))
         {
-            AccentColor = IconCatalog.GetProviderAccentColor(session.ProviderId);
+            AccentColor = IconCatalog.GetProviderAccentColor(initialProviderId);
         }
 
         EmptyContent = new CommandItem(new NoOpCommand())
@@ -47,8 +53,6 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
             Subtitle = UiStrings.HistoryEmptySub,
             Icon = IconCatalog.History,
         };
-
-        ResetAndLoadFirstPage(string.Empty);
     }
 
     public override bool HasMoreItems
@@ -65,6 +69,19 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
 
     public override IListItem[] GetItems()
     {
+        _services.TaskManager.MarkSessionDismissed();
+
+        bool needsInit;
+        lock (_stateLock)
+        {
+            needsInit = !_initialized;
+        }
+
+        if (needsInit)
+        {
+            ResetAndLoadFirstPage(SearchText ?? string.Empty);
+        }
+
         lock (_stateLock)
         {
             return [.. _loadedItems];
@@ -74,6 +91,7 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
     public override void LoadMore()
     {
         int newTotal;
+        ChatSession? loadedSession;
         lock (_stateLock)
         {
             if (!_hasMore)
@@ -81,11 +99,11 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
                 return;
             }
 
-            AppendNextPageLocked();
+            loadedSession = AppendNextPageLocked();
             newTotal = _loadedItems.Count;
         }
 
-        UpdateTitleAndMoreFlag();
+        UpdateTitleAndMoreFlag(loadedSession);
         RaiseItemsChanged(newTotal);
     }
 
@@ -97,25 +115,27 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
 
     private void ResetAndLoadFirstPage(string query)
     {
+        ChatSession? loadedSession;
         lock (_stateLock)
         {
+            _initialized = true;
             _activeQuery = query.Trim();
             _loadedItems.Clear();
             _cursorBeforeTurn = null;
             _hasMore = true;
-            AppendNextPageLocked();
+            loadedSession = AppendNextPageLocked();
         }
 
-        UpdateTitleAndMoreFlag();
+        UpdateTitleAndMoreFlag(loadedSession);
     }
 
-    private void AppendNextPageLocked()
+    private ChatSession? AppendNextPageLocked()
     {
         var session = _services.Repository.GetSession(_sessionId);
         if (session is null)
         {
             _hasMore = false;
-            return;
+            return null;
         }
 
         var page = _services.Repository.GetSessionTurnsPage(
@@ -135,9 +155,11 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
                 _loadedItems.Add(BuildTurnListItem(session, turn));
             }
         }
+
+        return session;
     }
 
-    private void UpdateTitleAndMoreFlag()
+    private void UpdateTitleAndMoreFlag(ChatSession? session)
     {
         int loaded;
         int total;
@@ -152,7 +174,12 @@ internal sealed partial class SessionHistoryPage : DynamicListPage
         }
 
         base.HasMoreItems = more;
-        var session = _services.Repository.GetSession(_sessionId);
+        session ??= _services.Repository.GetSession(_sessionId);
+        if (session is not null)
+        {
+            AccentColor = IconCatalog.GetProviderAccentColor(session.ProviderId);
+        }
+
         var baseName = IconCatalog.FormatShortTitle(session?.Title, 14);
         Title = string.IsNullOrWhiteSpace(query)
             ? UiStrings.HistoryTitleLoaded(baseName, loaded, total)

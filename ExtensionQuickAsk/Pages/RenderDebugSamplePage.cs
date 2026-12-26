@@ -506,16 +506,122 @@ internal sealed partial class RenderDebugSamplePage : ContentPage
             return;
         }
 
-        const string sampleReasoning = "1. Check PowerToys Command Palette Adaptive Card 1.5 host support.\n2. Confirm RichTextBlock keeps user text literal (no double Markdown parsing).\n3. Validate Fluent 2 semantic colors in Light and Dark themes.\n4. Enforce http/https/mailto whitelist on all outbound actions.";
-        target.Add(new ReasoningPanelFormContent(
+        // 1. Live active Thinking & Tool Execution Timeline preview matching the design reference
+        var liveDemoNodes = new List<ExecutionTraceNode>
+        {
+            new()
+            {
+                Id = "demo_t1",
+                Kind = ExecutionTraceNodeKind.Thinking,
+                Status = ExecutionTraceStatus.Completed,
+                Summary = UiStrings.RenderDebugDemoThink1Summary,
+                DetailText = UiStrings.RenderDebugDemoThink1Detail,
+                ElapsedMs = 1400,
+            },
+            new()
+            {
+                Id = "demo_ws1",
+                Kind = ExecutionTraceNodeKind.WebSearch,
+                Status = ExecutionTraceStatus.Completed,
+                ToolName = WebSearchAiToolExecutor.WebSearchToolName,
+                EngineName = "Bing RSS",
+                Summary = "Milky Way panorama 360 photo European Southern Observatory",
+                ResultCount = 8,
+                ElapsedMs = 2900,
+                SearchHits =
+                [
+                    new ExecutionTraceSearchHit
+                    {
+                        Title = "ESO Gigapixel Milky Way Panorama (eso0932a)",
+                        Url = "https://www.eso.org/public/images/eso0932a/",
+                        Host = "eso.org",
+                        Snippet = "360-degree panoramic view of the entire southern and northern celestial sphere from Paranal Observatory.",
+                    },
+                    new ExecutionTraceSearchHit
+                    {
+                        Title = "NASA Science — Milky Way Galaxy Image Gallery",
+                        Url = "https://science.nasa.gov/universe/galaxies/milky-way/",
+                        Host = "science.nasa.gov",
+                        Snippet = "High-resolution Hubble, Webb, and Spitzer views of the Milky Way galactic center.",
+                    },
+                ],
+            },
+            new()
+            {
+                Id = "demo_wf1",
+                Kind = ExecutionTraceNodeKind.WebFetch,
+                Status = ExecutionTraceStatus.Timeout,
+                ToolName = WebSearchAiToolExecutor.FetchWebPageToolName,
+                Url = "https://upload.wikimedia.org/wikipedia/commons/eso0932a",
+                Host = "upload.wikimedia.org",
+                TimeoutSeconds = 12,
+                ElapsedMs = 12000,
+                ErrorMessage = UiStrings.RenderDebugDemoTimeout12s,
+            },
+            new()
+            {
+                Id = "demo_wf2",
+                Kind = ExecutionTraceNodeKind.WebFetch,
+                Status = ExecutionTraceStatus.Timeout,
+                ToolName = WebSearchAiToolExecutor.FetchWebPageToolName,
+                Url = "https://en.wikipedia.org/wiki/Milky_Way",
+                Host = "en.wikipedia.org",
+                TimeoutSeconds = 12,
+                ElapsedMs = 12000,
+                ErrorMessage = UiStrings.RenderDebugDemoTimeout12s,
+            },
+            new()
+            {
+                Id = "demo_wf3",
+                Kind = ExecutionTraceNodeKind.WebFetch,
+                Status = ExecutionTraceStatus.Timeout,
+                ToolName = WebSearchAiToolExecutor.FetchWebPageToolName,
+                Url = "https://commons.wikimedia.org/wiki/File:Milky_Way_360.jpg",
+                Host = "commons.wikimedia.org",
+                TimeoutSeconds = 12,
+                ElapsedMs = 12000,
+                ErrorMessage = UiStrings.RenderDebugDemoTimeout12s,
+            },
+            new()
+            {
+                Id = "demo_t2",
+                Kind = ExecutionTraceNodeKind.Thinking,
+                Status = ExecutionTraceStatus.Completed,
+                Summary = UiStrings.RenderDebugDemoThink2Summary,
+                DetailText = UiStrings.RenderDebugDemoThink2Detail,
+                ElapsedMs = 1900,
+            },
+            new()
+            {
+                Id = "demo_wf4",
+                Kind = ExecutionTraceNodeKind.WebFetch,
+                Status = ExecutionTraceStatus.Completed,
+                ToolName = WebSearchAiToolExecutor.FetchWebPageToolName,
+                Url = "https://www.eso.org/public/images/eso0932a/",
+                Host = "eso.org",
+                PageTitle = "The Milky Way panorama | ESO",
+                CharCount = 6420,
+                ElapsedMs = 1800,
+            },
+            new()
+            {
+                Id = "demo_wf5",
+                Kind = ExecutionTraceNodeKind.WebFetch,
+                Status = ExecutionTraceStatus.Running,
+                ToolName = WebSearchAiToolExecutor.FetchWebPageToolName,
+                Url = "https://science.nasa.gov/universe/galaxies/milky-way/",
+                Host = "science.nasa.gov",
+            },
+        };
+
+        target.Add(new ExecutionTracePanelFormContent(
             _services,
             messageId: -10,
-            rawReasoning: sampleReasoning,
-            elapsedSeconds: 12.0,
-            isExpanded: false,
-            bulbIconUrl: _services.GetFluentIconUri("bulb"),
-            chevronDownUrl: _services.GetFluentIconUri("chevron_down"),
-            chevronUpUrl: _services.GetFluentIconUri("chevron_up")));
+            nodes: liveDemoNodes,
+            isRunning: true,
+            messageStatus: MessageStatus.Streaming,
+            totalElapsedMs: 95_500,
+            defaultExpanded: true));
     }
 
     private void AppendDemoCitationFooterIfApplicable(List<IContent> target, IReadOnlyList<CitationSource>? demoCitations)

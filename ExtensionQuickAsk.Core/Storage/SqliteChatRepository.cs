@@ -925,9 +925,9 @@ public sealed partial class SqliteChatRepository : IChatRepository
                 insertCmd.Transaction = tx;
                 insertCmd.CommandText = """
                     INSERT INTO Messages
-                        (SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, CreatedAtUtc, UpdatedAtUtc)
+                        (SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, ExecutionTraceJson, CreatedAtUtc, UpdatedAtUtc)
                     VALUES
-                        ($sid, $turn, $role, $content, $reasoning, $providerId, $model, $status, $error, $elapsed, $inTok, $outTok, $cacheTok, $attJson, $created, $updated);
+                        ($sid, $turn, $role, $content, $reasoning, $providerId, $model, $status, $error, $elapsed, $inTok, $outTok, $cacheTok, $attJson, $traceJson, $created, $updated);
                     SELECT last_insert_rowid();
                     """;
                 insertCmd.Parameters.AddWithValue("$sid", message.SessionId);
@@ -944,6 +944,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
                 insertCmd.Parameters.AddWithValue("$outTok", message.OutputTokens);
                 insertCmd.Parameters.AddWithValue("$cacheTok", message.CachedTokens);
                 insertCmd.Parameters.AddWithValue("$attJson", (object?)message.AttachmentsJson ?? DBNull.Value);
+                insertCmd.Parameters.AddWithValue("$traceJson", (object?)message.ExecutionTraceJson ?? DBNull.Value);
                 insertCmd.Parameters.AddWithValue("$created", message.CreatedAtUtc);
                 insertCmd.Parameters.AddWithValue("$updated", message.UpdatedAtUtc);
                 message.Id = Convert.ToInt64(insertCmd.ExecuteScalar(), CultureInfo.InvariantCulture);
@@ -988,7 +989,8 @@ public sealed partial class SqliteChatRepository : IChatRepository
         int? inputTokens = null,
         int? outputTokens = null,
         int? cachedTokens = null,
-        string? attachmentsJson = null)
+        string? attachmentsJson = null,
+        string? executionTraceJson = null)
     {
         EnsureInitialized();
         lock (_writeLock)
@@ -1009,6 +1011,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
                         OutputTokens = COALESCE($outTok, OutputTokens),
                         CachedTokens = COALESCE($cacheTok, CachedTokens),
                         AttachmentsJson = CASE WHEN $updateAtt = 1 THEN $attJson ELSE AttachmentsJson END,
+                        ExecutionTraceJson = CASE WHEN $updateTrace = 1 THEN $traceJson ELSE ExecutionTraceJson END,
                         UpdatedAtUtc = $updated
                     WHERE Id = $id;
                     """;
@@ -1023,6 +1026,8 @@ public sealed partial class SqliteChatRepository : IChatRepository
                 cmd.Parameters.AddWithValue("$cacheTok", cachedTokens.HasValue ? cachedTokens.Value : DBNull.Value);
                 cmd.Parameters.AddWithValue("$updateAtt", attachmentsJson is not null ? 1 : 0);
                 cmd.Parameters.AddWithValue("$attJson", (object?)attachmentsJson ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("$updateTrace", executionTraceJson is not null ? 1 : 0);
+                cmd.Parameters.AddWithValue("$traceJson", (object?)executionTraceJson ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("$updated", updatedAtUtc);
                 cmd.ExecuteNonQuery();
             }
@@ -1090,7 +1095,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
         if (string.IsNullOrWhiteSpace(role))
         {
             cmd.CommandText = """
-                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
+                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, ExecutionTraceJson
                 FROM Messages
                 WHERE SessionId = $sid
                 ORDER BY Id DESC
@@ -1100,7 +1105,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
         else
         {
             cmd.CommandText = """
-                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
+                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, ExecutionTraceJson
                 FROM Messages
                 WHERE SessionId = $sid AND Role = $role
                 ORDER BY Id DESC
@@ -1134,7 +1139,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
                 WHERE SessionId = $sid
                   AND TurnIndex IN (SELECT TurnIndex FROM RecentTurns)
             )
-            SELECT m.Id, m.SessionId, m.TurnIndex, m.Role, m.Content, m.ReasoningContent, m.ProviderId, m.Model, m.Status, m.ErrorMessage, m.ElapsedMs, m.CreatedAtUtc, m.UpdatedAtUtc, m.InputTokens, m.OutputTokens, m.CachedTokens, m.AttachmentsJson
+            SELECT m.Id, m.SessionId, m.TurnIndex, m.Role, m.Content, m.ReasoningContent, m.ProviderId, m.Model, m.Status, m.ErrorMessage, m.ElapsedMs, m.CreatedAtUtc, m.UpdatedAtUtc, m.InputTokens, m.OutputTokens, m.CachedTokens, m.AttachmentsJson, m.ExecutionTraceJson
             FROM Messages m, MinAnchor a
             WHERE m.SessionId = $sid
               AND (a.FirstId = 0 OR m.Id >= a.FirstId)
@@ -1169,7 +1174,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
                 ORDER BY TurnIndex DESC
                 LIMIT $maxTurns
             )
-            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
+            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, ExecutionTraceJson
             FROM Messages
             WHERE SessionId = $sid
               AND Id > $afterId
@@ -1199,7 +1204,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
+            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, ExecutionTraceJson
             FROM Messages
             WHERE SessionId = $sid
             ORDER BY Id ASC;
@@ -1316,7 +1321,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
             }
 
             msgCmd.CommandText = $"""
-                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
+                SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, ExecutionTraceJson
                 FROM Messages
                 WHERE SessionId = $sid
                   AND Role IN ('user', 'assistant')
@@ -1362,7 +1367,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
         using var conn = OpenConnection();
         using var cmd = conn.CreateCommand();
         cmd.CommandText = """
-            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson
+            SELECT Id, SessionId, TurnIndex, Role, Content, ReasoningContent, ProviderId, Model, Status, ErrorMessage, ElapsedMs, CreatedAtUtc, UpdatedAtUtc, InputTokens, OutputTokens, CachedTokens, AttachmentsJson, ExecutionTraceJson
             FROM Messages
             WHERE SessionId = $sid AND TurnIndex = $turn AND Role IN ('user', 'assistant')
             ORDER BY Id ASC;
@@ -1610,6 +1615,7 @@ public sealed partial class SqliteChatRepository : IChatRepository
         OutputTokens = r.FieldCount > 14 && !r.IsDBNull(14) ? r.GetInt32(14) : 0,
         CachedTokens = r.FieldCount > 15 && !r.IsDBNull(15) ? r.GetInt32(15) : 0,
         AttachmentsJson = r.FieldCount > 16 && !r.IsDBNull(16) ? r.GetString(16) : null,
+        ExecutionTraceJson = r.FieldCount > 17 && !r.IsDBNull(17) ? r.GetString(17) : null,
     };
 
     private static string BuildPreview(string? text)

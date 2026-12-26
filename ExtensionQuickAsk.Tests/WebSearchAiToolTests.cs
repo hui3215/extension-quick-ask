@@ -163,9 +163,12 @@ public sealed class WebSearchAiToolTests : IDisposable
         Assert.Contains(provider.Requests[2].Messages, m => m.Role == ChatMessageRole.Tool && m.ToolName == WebSearchAiToolExecutor.FetchWebPageToolName);
 
         var assistantMsg = _repo.GetLastMessage(session.Id, ChatMessageRole.Assistant)!;
-        Assert.Contains("联网搜索", assistantMsg.Content, StringComparison.Ordinal);
-        Assert.Contains("网页读取", assistantMsg.Content, StringComparison.Ordinal);
+        var trace = ExecutionTraceCodec.Deserialize(assistantMsg.ExecutionTraceJson);
+        Assert.Contains(trace, n => n.Kind == ExecutionTraceNodeKind.WebSearch && n.Status == ExecutionTraceStatus.Completed && n.ResultCount == 1);
+        Assert.Contains(trace, n => n.Kind == ExecutionTraceNodeKind.WebFetch && n.Status == ExecutionTraceStatus.Completed && n.Host == "learn.microsoft.com");
         Assert.Contains("NativeAOT", assistantMsg.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("> **联网搜索**", assistantMsg.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("> **网页读取**", assistantMsg.Content, StringComparison.Ordinal);
 
         var report = _repo.QueryTokenUsageReport(TokenUsageTimeRange.AllTime);
         Assert.Equal(3, report.Overview.TotalRequests);

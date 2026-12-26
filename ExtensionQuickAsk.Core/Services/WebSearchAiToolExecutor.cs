@@ -12,7 +12,21 @@ public sealed record WebSearchToolExecutionResult(
     string CallId,
     string ToolName,
     string ResultJson,
-    string DisplayNote);
+    string DisplayNote,
+    bool Success = true,
+    string? EngineId = null,
+    string? EngineName = null,
+    string? Query = null,
+    string? Url = null,
+    string? Host = null,
+    string? PageTitle = null,
+    int ResultCount = 0,
+    int CharCount = 0,
+    long ElapsedMs = 0,
+    bool IsTimeout = false,
+    int TimeoutSeconds = 0,
+    string? ErrorMessage = null,
+    IReadOnlyList<ExecutionTraceSearchHit>? SearchHits = null);
 
 public static class WebSearchAiToolExecutor
 {
@@ -81,6 +95,50 @@ public static class WebSearchAiToolExecutor
         return CoreStrings.ToolRunningGeneric(call.Name);
     }
 
+    public static ExecutionTraceNode CreateRunningTraceNode(AiToolCall call, string? configuredEngineId = null)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        var args = ParseArgs(call.ArgumentsJson);
+        var name = call.Name?.Trim().ToLowerInvariant() ?? string.Empty;
+
+        if (string.Equals(name, WebSearchToolName, StringComparison.Ordinal))
+        {
+            var query = GetStringArg(args, "query")?.Trim();
+            var brandId = ExecutionTraceHelper.ResolveSearchEngineBrandId(configuredEngineId, null);
+            return new ExecutionTraceNode
+            {
+                Kind = ExecutionTraceNodeKind.WebSearch,
+                Status = ExecutionTraceStatus.Running,
+                ToolName = WebSearchToolName,
+                EngineId = brandId,
+                Summary = !string.IsNullOrWhiteSpace(query) ? query : CoreStrings.WebSearchRunningGeneric,
+            };
+        }
+
+        if (string.Equals(name, FetchWebPageToolName, StringComparison.Ordinal))
+        {
+            var rawUrl = GetStringArg(args, "url")?.Trim();
+            var host = ExecutionTraceHelper.NormalizeHost(rawUrl);
+            return new ExecutionTraceNode
+            {
+                Kind = ExecutionTraceNodeKind.WebFetch,
+                Status = ExecutionTraceStatus.Running,
+                ToolName = FetchWebPageToolName,
+                Url = rawUrl,
+                Host = host,
+                Summary = !string.IsNullOrWhiteSpace(host) ? host : (rawUrl ?? CoreStrings.WebFetchRunningGeneric),
+            };
+        }
+
+        return new ExecutionTraceNode
+        {
+            Kind = ExecutionTraceNodeKind.OtherTool,
+            Status = ExecutionTraceStatus.Running,
+            ToolName = call.Name,
+            Summary = call.Name,
+        };
+    }
+
     public static async Task<WebSearchToolExecutionResult> ExecuteAsync(
         AiToolCall call,
         WebSearchService searchService,
@@ -143,7 +201,9 @@ public static class WebSearchAiToolExecutor
                 callId,
                 WebSearchToolName,
                 BuildErrorJson(CoreStrings.WebSearchMissingQueryJson),
-                CoreStrings.WebSearchMissingQueryNote);
+                CoreStrings.WebSearchMissingQueryNote,
+                Success: false,
+                ErrorMessage: CoreStrings.WebSearchMissingQueryJson);
         }
 
         var requestedCount = GetIntArg(args, "max_results") ?? settings.WebSearchMaxResults;
@@ -176,10 +236,21 @@ public static class WebSearchAiToolExecutor
                 ["error"] = response.ErrorMessage ?? CoreStrings.WebSearchGenericFailure,
             };
             var displayErr = CoreStrings.WebSearchFailedNote(response.EngineDisplayName, query, response.ErrorMessage);
-            return new WebSearchToolExecutionResult(callId, WebSearchToolName, errObj.ToJsonString(), displayErr);
+            return new WebSearchToolExecutionResult(
+                callId,
+                WebSearchToolName,
+                errObj.ToJsonString(),
+                displayErr,
+                Success: false,
+                EngineId: response.EngineId,
+                EngineName: response.EngineDisplayName,
+                Query: query,
+                ElapsedMs: response.ElapsedMs,
+                ErrorMessage: response.ErrorMessage ?? CoreStrings.WebSearchGenericFailure);
         }
 
         var resultsArr = new JsonArray();
+        var traceHits = new List<ExecutionTraceSearchHit>(Math.Min(response.Results.Count, 8));
         for (var i = 0; i < response.Results.Count; i++)
         {
             var r = response.Results[i];
@@ -201,6 +272,20 @@ public static class WebSearchAiToolExecutor
             }
 
             resultsArr.Add((JsonNode)itemObj);
+
+            if (traceHits.Count < 8 && !string.IsNullOrWhiteSpace(r.Url))
+            {
+                var compactSnippet = string.IsNullOrWhiteSpace(r.Snippet)
+                    ? null
+                    : ExecutionTraceHelper.TruncateVisualWidth(r.Snippet.Trim(), 120);
+                traceHits.Add(new ExecutionTraceSearchHit
+                {
+                    Title = string.IsNullOrWhiteSpace(r.Title) ? ExecutionTraceHelper.NormalizeHost(r.Url) : r.Title.Trim(),
+                    Url = r.Url.Trim(),
+                    Host = ExecutionTraceHelper.NormalizeHost(r.Url),
+                    Snippet = compactSnippet,
+                });
+            }
         }
 
         var payload = new JsonObject
@@ -220,7 +305,18 @@ public static class WebSearchAiToolExecutor
         var elapsedSuffix = response.ElapsedMs > 0 ? $" · {response.ElapsedMs} ms" : string.Empty;
         var displayNote = CoreStrings.WebSearchSuccessNote(response.EngineDisplayName, query, response.Results.Count, elapsedSuffix);
 
-        return new WebSearchToolExecutionResult(callId, WebSearchToolName, payload.ToJsonString(), displayNote);
+        return new WebSearchToolExecutionResult(
+            callId,
+            WebSearchToolName,
+            payload.ToJsonString(),
+            displayNote,
+            Success: true,
+            EngineId: response.EngineId,
+            EngineName: response.EngineDisplayName,
+            Query: query,
+            ResultCount: response.Results.Count,
+            ElapsedMs: response.ElapsedMs,
+            SearchHits: traceHits);
     }
 
     private static async Task<WebSearchToolExecutionResult> ExecuteFetchWebPageAsync(
@@ -240,7 +336,11 @@ public static class WebSearchAiToolExecutor
                 callId,
                 FetchWebPageToolName,
                 BuildErrorJson(CoreStrings.WebFetchInvalidUrlJson),
-                CoreStrings.WebFetchInvalidUrlNote(rawUrl));
+                CoreStrings.WebFetchInvalidUrlNote(rawUrl),
+                Success: false,
+                Url: rawUrl,
+                Host: ExecutionTraceHelper.NormalizeHost(rawUrl),
+                ErrorMessage: CoreStrings.WebFetchInvalidUrlJson);
         }
 
         var requestedMax = GetIntArg(args, "max_chars") ?? options.DefaultMaxChars;
@@ -254,6 +354,12 @@ public static class WebSearchAiToolExecutor
             timeoutSeconds: options.TimeoutSeconds,
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
+        var normalizedHost = ExecutionTraceHelper.NormalizeHost(fetched.Url);
+        if (string.IsNullOrWhiteSpace(normalizedHost))
+        {
+            normalizedHost = ExecutionTraceHelper.NormalizeHost(uri.Host);
+        }
+
         if (!fetched.Success)
         {
             var errObj = new JsonObject
@@ -266,7 +372,14 @@ public static class WebSearchAiToolExecutor
                 callId,
                 FetchWebPageToolName,
                 errObj.ToJsonString(),
-                CoreStrings.WebFetchFailedNote(uri.Host, fetched.ErrorMessage));
+                CoreStrings.WebFetchFailedNote(uri.Host, fetched.ErrorMessage),
+                Success: false,
+                Url: fetched.Url,
+                Host: normalizedHost,
+                ElapsedMs: fetched.ElapsedMs,
+                IsTimeout: fetched.IsTimeout,
+                TimeoutSeconds: fetched.TimeoutSeconds,
+                ErrorMessage: fetched.ErrorMessage ?? CoreStrings.WebFetchGenericFailure);
         }
 
         var title = string.IsNullOrWhiteSpace(fetched.Title) ? uri.Host : fetched.Title;
@@ -281,7 +394,17 @@ public static class WebSearchAiToolExecutor
 
         var safeTitle = EscapeMarkdownLinkLabel(title.Length <= 48 ? title : title[..48] + "…");
         var display = CoreStrings.WebFetchSuccessNote(safeTitle, fetched.Url, fetched.Content.Length);
-        return new WebSearchToolExecutionResult(callId, FetchWebPageToolName, payload.ToJsonString(), display);
+        return new WebSearchToolExecutionResult(
+            callId,
+            FetchWebPageToolName,
+            payload.ToJsonString(),
+            display,
+            Success: true,
+            Url: fetched.Url,
+            Host: normalizedHost,
+            PageTitle: title,
+            CharCount: fetched.Content.Length,
+            ElapsedMs: fetched.ElapsedMs);
     }
 
     private static string EscapeMarkdownLinkLabel(string label) =>

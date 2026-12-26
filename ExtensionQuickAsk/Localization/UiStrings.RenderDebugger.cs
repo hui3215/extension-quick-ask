@@ -87,4 +87,19 @@ internal static partial class UiStrings
         ? string.Create(CultureInfo.InvariantCulture, $"探针 4 已触发原地刷新 #{count}（来源：{source}）")
         : string.Create(CultureInfo.InvariantCulture, $"Probe 4 triggered in-place refresh #{count} (source: {source})");
     public static string RenderDebugProbeNoopToast => AppLocalization.T("探针按钮点击正常响应", "Probe action responded normally");
+
+    // Sample 10 unified Thinking & Tool Timeline demo strings
+    public static string RenderDebugDemoThink1Summary => AppLocalization.T(
+        "规划检索关键词与高分辨率图源",
+        "Plan search keywords and high-resolution image sources");
+    public static string RenderDebugDemoThink1Detail => AppLocalization.T(
+        "1. 先拆解目标关键词：Milky Way panorama 360 photo European Southern Observatory。\n2. 优先检索权威天文台与公开高分辨率图库（ESO / NASA / Wikimedia）。\n3. 避免低清缩略图与防盗链站点。",
+        "1. Break down search terms: Milky Way panorama 360 photo European Southern Observatory.\n2. Prioritize authoritative observatory archives (ESO / NASA / Wikimedia).\n3. Filter out low-resolution thumbnails and hotlink-blocked mirrors.");
+    public static string RenderDebugDemoThink2Summary => AppLocalization.T(
+        "跳过超时维基节点，切换官方天文台图源",
+        "Skip timed-out wiki hosts and switch to observatory sources");
+    public static string RenderDebugDemoThink2Detail => AppLocalization.T(
+        "Wikimedia / Wikipedia 节点连续 3 次超时（12s），直接切换抓取 ESO 欧洲南方天文台与 NASA Science 官方页面以提取高分辨率图链。",
+        "Wikimedia / Wikipedia nodes timed out 3 times in a row (12s); switching directly to ESO and NASA Science pages for high-res imagery.");
+    public static string RenderDebugDemoTimeout12s => AppLocalization.T("请求超时（12s）", "Request timed out (12s)");
 }

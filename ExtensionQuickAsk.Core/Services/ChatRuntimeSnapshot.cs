@@ -13,7 +13,9 @@ public sealed record ChatRuntimeSnapshot(
     int InputTokens = 0,
     int OutputTokens = 0,
     int CachedTokens = 0,
-    string? ActiveToolStatus = null)
+    string? ActiveToolStatus = null,
+    IReadOnlyList<ExecutionTraceNode>? TraceNodes = null,
+    int TraceRevision = 0)
 {
     public int TotalGeneratedChars => (CurrentContent?.Length ?? 0) + (CurrentReasoning?.Length ?? 0);
 

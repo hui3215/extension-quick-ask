@@ -32,7 +32,8 @@ internal sealed class AnimatedGifEncoder : IDisposable
         int canvasHeight,
         ReadOnlySpan<byte> rgbPalette256,
         byte transparentIndex = 0,
-        ushort loopCount = 0)
+        ushort loopCount = 0,
+        bool enableLoop = true)
     {
         if (canvasWidth <= 0 || canvasWidth > ushort.MaxValue)
         {
@@ -54,7 +55,7 @@ internal sealed class AnimatedGifEncoder : IDisposable
         _transparentIndex = transparentIndex;
         _stream = new MemoryStream(64 * 1024);
 
-        WriteHeader(rgbPalette256, loopCount);
+        WriteHeader(rgbPalette256, loopCount, enableLoop);
     }
 
     public void AddFrame(
@@ -111,7 +112,7 @@ internal sealed class AnimatedGifEncoder : IDisposable
 
     public void Dispose() => _stream.Dispose();
 
-    private void WriteHeader(ReadOnlySpan<byte> rgbPalette256, ushort loopCount)
+    private void WriteHeader(ReadOnlySpan<byte> rgbPalette256, ushort loopCount, bool enableLoop)
     {
         // "GIF89a"
         _stream.Write("GIF89a"u8);
@@ -127,6 +128,13 @@ internal sealed class AnimatedGifEncoder : IDisposable
 
         // Global Color Table (768 bytes)
         _stream.Write(rgbPalette256);
+
+        if (!enableLoop)
+        {
+            // Omitting NETSCAPE2.0 causes GIF89a decoders (including Windows WIC / WinUI 3 BitmapImage)
+            // to play frames 0..N-1 exactly once and hold cleanly on the final frame.
+            return;
+        }
 
         // NETSCAPE2.0 Application Extension (19 bytes) for looping playback
         Span<byte> netscape = stackalloc byte[19];

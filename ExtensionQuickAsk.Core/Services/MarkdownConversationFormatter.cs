@@ -305,10 +305,17 @@ public static partial class MarkdownConversationFormatter
             }
             else
             {
+                var traceSummary = !string.IsNullOrWhiteSpace(msg.ExecutionTraceJson)
+                    ? ExecutionTraceHelper.FormatExportMarkdownSummary(ExecutionTraceCodec.Deserialize(msg.ExecutionTraceJson))
+                    : string.Empty;
+                var exportContent = string.IsNullOrEmpty(traceSummary)
+                    ? msg.Content
+                    : (string.IsNullOrWhiteSpace(msg.Content) ? traceSummary.TrimEnd() : traceSummary + msg.Content);
+
                 AppendAssistantMessage(
                     sb,
                     msg.Model ?? session.Model,
-                    msg.Content,
+                    exportContent,
                     msg.ReasoningContent,
                     msg.Status,
                     msg.ErrorMessage,
@@ -1210,15 +1217,22 @@ public static partial class MarkdownConversationFormatter
         Func<string, string?>? dataUriImageResolver = null,
         Func<RemoteImageRequest, RemoteImageResolution>? remoteImageResolver = null,
         string? activeToolStatus = null,
-        bool hideDuplicateMarkdownSource = true)
+        bool hideDuplicateMarkdownSource = true,
+        bool suppressReasoningAndToolStatus = false)
     {
         var hasContent = !string.IsNullOrWhiteSpace(content);
-        var hasReasoning = !string.IsNullOrWhiteSpace(reasoning);
+        var hasReasoning = !suppressReasoningAndToolStatus && !string.IsNullOrWhiteSpace(reasoning);
+        var effectiveToolStatus = suppressReasoningAndToolStatus ? null : activeToolStatus;
 
         if (!hasContent && !hasReasoning)
         {
-            return !string.IsNullOrWhiteSpace(activeToolStatus)
-                ? $"*⏳ {activeToolStatus.Trim()}*"
+            if (suppressReasoningAndToolStatus)
+            {
+                return string.Empty;
+            }
+
+            return !string.IsNullOrWhiteSpace(effectiveToolStatus)
+                ? $"*⏳ {effectiveToolStatus.Trim()}*"
                 : CoreStrings.MdWaitingFirstToken.TrimEnd();
         }
 
@@ -1242,9 +1256,9 @@ public static partial class MarkdownConversationFormatter
                 sb.Append(lines[i]);
             }
 
-            if (!string.IsNullOrWhiteSpace(activeToolStatus))
+            if (!string.IsNullOrWhiteSpace(effectiveToolStatus))
             {
-                sb.Append("\n\n*⏳ ").Append(activeToolStatus.Trim()).Append('*');
+                sb.Append("\n\n*⏳ ").Append(effectiveToolStatus.Trim()).Append('*');
             }
 
             return sb.ToString().TrimEnd('\n');
@@ -1298,9 +1312,9 @@ public static partial class MarkdownConversationFormatter
 
         sb.Append(prepared);
 
-        if (!string.IsNullOrWhiteSpace(activeToolStatus))
+        if (!string.IsNullOrWhiteSpace(effectiveToolStatus))
         {
-            sb.Append("\n\n*⏳ ").Append(activeToolStatus.Trim()).Append('*');
+            sb.Append("\n\n*⏳ ").Append(effectiveToolStatus.Trim()).Append('*');
         }
 
         return sb.ToString().TrimEnd('\n');

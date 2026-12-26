@@ -86,6 +86,9 @@ internal sealed partial class AppServices : IDisposable
             isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme);
         FollowUpComposerAssets = new FollowUpComposerAssetStore(
             Path.Combine(basePath, "FollowUpComposerAssets"));
+        ExecutionTraceAssets = new ExecutionTraceAssetStore(
+            Path.Combine(basePath, "ExecutionTraceAssets"),
+            AppContext.BaseDirectory);
         MathRenderer = new NativeMathRenderer(
             Path.Combine(basePath, "MathCache"),
             isDarkThemeDetector: SystemThemeDetector.IsSystemDarkTheme);
@@ -208,6 +211,8 @@ internal sealed partial class AppServices : IDisposable
     public BrandIconPngRenderer BrandIconRenderer { get; }
 
     public FollowUpComposerAssetStore FollowUpComposerAssets { get; }
+
+    public ExecutionTraceAssetStore ExecutionTraceAssets { get; }
 
     public NativeMathRenderer MathRenderer { get; }
 

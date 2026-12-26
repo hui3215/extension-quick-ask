@@ -12,7 +12,14 @@ public sealed record TodoToolExecutionResult(
     string ToolName,
     string ResultJson,
     string DisplayNote,
-    bool MutatedTodos);
+    bool MutatedTodos,
+    bool Success = true,
+    string? Summary = null,
+    string? DetailText = null,
+    string? StatusLabel = null,
+    int ResultCount = 0,
+    bool IsAmbiguous = false,
+    string? ErrorMessage = null);
 
 public static class TodoAiToolExecutor
 {
@@ -88,7 +95,24 @@ public static class TodoAiToolExecutor
                 call.Name ?? string.Empty,
                 BuildErrorJson(CoreStrings.TodoToolUnknownJson(call.Name)),
                 CoreStrings.TodoToolUnknownNote(call.Name),
-                MutatedTodos: false),
+                MutatedTodos: false,
+                Success: false,
+                Summary: CoreStrings.TodoToolUnknownJson(call.Name),
+                StatusLabel: CoreStrings.TracePillFailed,
+                ErrorMessage: CoreStrings.TodoToolUnknownJson(call.Name)),
+        };
+    }
+
+    public static ExecutionTraceNode CreateRunningTraceNode(AiToolCall call)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        var name = call.Name?.Trim().ToLowerInvariant() ?? string.Empty;
+        return new ExecutionTraceNode
+        {
+            Kind = ExecutionTraceNodeKind.TodoTool,
+            Status = ExecutionTraceStatus.Running,
+            ToolName = name,
+            Summary = CoreStrings.ToolShortName(name),
         };
     }
 
@@ -108,7 +132,11 @@ public static class TodoAiToolExecutor
                 CreateTodoToolName,
                 BuildErrorJson(CoreStrings.TodoToolMissingTitleJson),
                 CoreStrings.TodoToolMissingTitleNote,
-                MutatedTodos: false);
+                MutatedTodos: false,
+                Success: false,
+                Summary: CoreStrings.ToolShortName(CreateTodoToolName),
+                StatusLabel: CoreStrings.TracePillFailed,
+                ErrorMessage: CoreStrings.TodoToolMissingTitleJson);
         }
 
         // Also respect inline syntax if the model passed !高 #工作 @明天 inside title
@@ -183,8 +211,18 @@ public static class TodoAiToolExecutor
             metaParts.Add(todo.RemindAtUtc.HasValue ? CoreStrings.TodoToolReminderSetBadge(badge) : badge);
         }
 
-        var display = CoreStrings.TodoToolCreatedNote(todo.Title, string.Join(" · ", metaParts));
-        return new TodoToolExecutionResult(callId, CreateTodoToolName, result.ToJsonString(), display, MutatedTodos: true);
+        var metaJoined = string.Join(" · ", metaParts);
+        var display = CoreStrings.TodoToolCreatedNote(todo.Title, metaJoined);
+        return new TodoToolExecutionResult(
+            callId,
+            CreateTodoToolName,
+            result.ToJsonString(),
+            display,
+            MutatedTodos: true,
+            Success: true,
+            Summary: $"{CoreStrings.ToolShortName(CreateTodoToolName)} · {todo.Title}",
+            DetailText: string.IsNullOrWhiteSpace(todo.Notes) ? metaJoined : $"{metaJoined}\n{todo.Notes}",
+            StatusLabel: CoreStrings.TracePillCreated);
     }
 
     private static TodoToolExecutionResult ExecuteCompleteTodo(
@@ -201,12 +239,19 @@ public static class TodoAiToolExecutor
         var resolution = ResolveSingleTodo(args, repository, defaultFilter: searchFilter, nowLocal, options.AllowFuzzyQueryMatch);
         if (resolution.ErrorResult is not null)
         {
+            var isAmbig = resolution.ErrorResult.Contains("\"ambiguous\":true", StringComparison.Ordinal);
             return new TodoToolExecutionResult(
                 callId,
                 CompleteTodoToolName,
                 resolution.ErrorResult,
                 $"> **{CoreStrings.TodoToolTag}** · {resolution.DisplayHint}",
-                MutatedTodos: false);
+                MutatedTodos: false,
+                Success: false,
+                Summary: $"{CoreStrings.ToolShortName(CompleteTodoToolName)} · {resolution.DisplayHint}",
+                DetailText: resolution.DisplayHint,
+                StatusLabel: isAmbig ? CoreStrings.TracePillAmbiguous : CoreStrings.TracePillFailed,
+                IsAmbiguous: isAmbig,
+                ErrorMessage: resolution.DisplayHint);
         }
 
         var target = resolution.Todo!;
@@ -225,7 +270,11 @@ public static class TodoAiToolExecutor
             CompleteTodoToolName,
             result.ToJsonString(),
             CoreStrings.TodoToolCompletedNote(completed, updated.Title),
-            MutatedTodos: true);
+            MutatedTodos: true,
+            Success: true,
+            Summary: $"{CoreStrings.TodoToolStatusVerb(completed)} · {updated.Title}",
+            DetailText: updated.Title,
+            StatusLabel: completed ? CoreStrings.TracePillDone : CoreStrings.TracePillReopened);
     }
 
     private static TodoToolExecutionResult ExecuteSearchTodos(
@@ -270,7 +319,20 @@ public static class TodoAiToolExecutor
 
         var scopeDesc = CoreStrings.TodoToolSearchScope(query, filter);
         var display = CoreStrings.TodoToolSearchedNote(scopeDesc, items.Count, summary.OpenCount, summary.DueTodayCount, summary.OverdueCount);
-        return new TodoToolExecutionResult(callId, SearchTodosToolName, result.ToJsonString(), display, MutatedTodos: false);
+        var detailLines = items.Count > 0
+            ? string.Join('\n', items.Take(8).Select(static it => $"• {it.Title} ({TodoMetadata.GetStatusDisplayName(it.Status)} · {TodoMetadata.GetPriorityDisplayName(it.Priority)})"))
+            : display.TrimStart('>', ' ');
+        return new TodoToolExecutionResult(
+            callId,
+            SearchTodosToolName,
+            result.ToJsonString(),
+            display,
+            MutatedTodos: false,
+            Success: true,
+            Summary: $"{CoreStrings.ToolShortName(SearchTodosToolName)} · {scopeDesc}",
+            DetailText: detailLines,
+            StatusLabel: CoreStrings.TraceTodoSearchSummary(items.Count),
+            ResultCount: items.Count);
     }
 
     private static TodoToolExecutionResult ExecuteUpdateTodo(
@@ -283,12 +345,19 @@ public static class TodoAiToolExecutor
         var resolution = ResolveSingleTodo(args, repository, defaultFilter: "all", nowLocal, options.AllowFuzzyQueryMatch);
         if (resolution.ErrorResult is not null)
         {
+            var isAmbig = resolution.ErrorResult.Contains("\"ambiguous\":true", StringComparison.Ordinal);
             return new TodoToolExecutionResult(
                 callId,
                 UpdateTodoToolName,
                 resolution.ErrorResult,
                 $"> **{CoreStrings.TodoToolTag}** · {resolution.DisplayHint}",
-                MutatedTodos: false);
+                MutatedTodos: false,
+                Success: false,
+                Summary: $"{CoreStrings.ToolShortName(UpdateTodoToolName)} · {resolution.DisplayHint}",
+                DetailText: resolution.DisplayHint,
+                StatusLabel: isAmbig ? CoreStrings.TracePillAmbiguous : CoreStrings.TracePillFailed,
+                IsAmbiguous: isAmbig,
+                ErrorMessage: resolution.DisplayHint);
         }
 
         var todo = resolution.Todo!;
@@ -363,12 +432,18 @@ public static class TodoAiToolExecutor
             ["action"] = "updated",
             ["todo"] = SerializeTodoNode(saved, nowLocal),
         };
+        var statusLabel = TodoMetadata.GetStatusDisplayName(saved.Status);
+        var priorityLabel = TodoMetadata.GetPriorityDisplayName(saved.Priority);
         return new TodoToolExecutionResult(
             callId,
             UpdateTodoToolName,
             result.ToJsonString(),
-            CoreStrings.TodoToolUpdatedNote(saved.Title, TodoMetadata.GetStatusDisplayName(saved.Status), TodoMetadata.GetPriorityDisplayName(saved.Priority)),
-            MutatedTodos: true);
+            CoreStrings.TodoToolUpdatedNote(saved.Title, statusLabel, priorityLabel),
+            MutatedTodos: true,
+            Success: true,
+            Summary: $"{CoreStrings.ToolShortName(UpdateTodoToolName)} · {saved.Title}",
+            DetailText: $"{statusLabel} · {priorityLabel}",
+            StatusLabel: CoreStrings.TracePillUpdated);
     }
 
     private static (TodoItem? Todo, string? ErrorResult, string DisplayHint) ResolveSingleTodo(

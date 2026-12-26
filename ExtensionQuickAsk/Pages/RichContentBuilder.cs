@@ -121,10 +121,88 @@ internal static class RichContentBuilder
         return cardPool.GetOrAdd(key, () => new AssistantHeaderFormContent(header));
     }
 
+    public static IReadOnlyList<ExecutionTraceNode> BuildLiveTraceNodes(ChatRuntimeSnapshot? live)
+    {
+        if (live is null)
+        {
+            return [];
+        }
+
+        if (live.TraceNodes is { Count: > 0 })
+        {
+            return live.TraceNodes;
+        }
+
+        if (!string.IsNullOrWhiteSpace(live.CurrentReasoning))
+        {
+            var trimmed = live.CurrentReasoning.Trim();
+            var isThinking = string.IsNullOrWhiteSpace(live.CurrentContent) &&
+                             live.Status is SessionRunStatus.Pending or SessionRunStatus.Streaming;
+            return
+            [
+                new ExecutionTraceNode
+                {
+                    Id = $"live_t_{live.ActiveMessageId}",
+                    Kind = ExecutionTraceNodeKind.Thinking,
+                    Status = isThinking ? ExecutionTraceStatus.Running : ExecutionTraceStatus.Completed,
+                    Summary = ExecutionTraceHelper.ExtractThinkingHeadline(trimmed, isThinking),
+                    DetailText = trimmed,
+                    ElapsedMs = live.ElapsedMs,
+                },
+            ];
+        }
+
+        return [];
+    }
+
+    public static bool HasTraceOrReasoning(ChatRuntimeSnapshot? live, IReadOnlyList<ChatMessage> messages)
+    {
+        if (live is not null &&
+            (!string.IsNullOrWhiteSpace(live.CurrentReasoning) || live.TraceNodes is { Count: > 0 }))
+        {
+            return true;
+        }
+
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var m = messages[i];
+            if (!string.IsNullOrWhiteSpace(m.ReasoningContent) || !string.IsNullOrWhiteSpace(m.ExecutionTraceJson))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static string BuildTraceUiStateSignature(
+        IReadOnlyDictionary<long, bool>? reasoningExpandedOverrides,
+        IReadOnlyDictionary<long, ExecutionTraceUiState>? traceUiStates)
+    {
+        var parts = new List<string>();
+        if (reasoningExpandedOverrides is { Count: > 0 })
+        {
+            foreach (var kv in reasoningExpandedOverrides.OrderBy(static kv => kv.Key))
+            {
+                parts.Add($"r{kv.Key}:{(kv.Value ? 1 : 0)}");
+            }
+        }
+
+        if (traceUiStates is { Count: > 0 })
+        {
+            foreach (var kv in traceUiStates.OrderBy(static kv => kv.Key))
+            {
+                parts.Add($"t{kv.Key}:{kv.Value.BuildSignature()}");
+            }
+        }
+
+        return parts.Count == 0 ? string.Empty : string.Join('|', parts);
+    }
+
     /// <summary>
-    /// Builds a structured conversation turn list supporting Fluent Reasoning Panels (Spec 12.3),
-    /// ChatGPT-layout Adaptive Prose Cards (Spec 3.1/3.2), Fluent Code Cards (Spec 3.4),
-    /// and Citation Source Pills (Spec 12.4) with object-pool reference reuse.
+    /// Builds a structured conversation turn list supporting unified Thinking &amp; Tool Execution
+    /// Timeline panels, ChatGPT-layout Adaptive Prose Cards, Fluent/VitePress Code Cards,
+    /// and Citation Source Pills with object-pool reference reuse.
     /// </summary>
     public static List<IContent> BuildStructuredMessages(
         AppServices services,
@@ -138,7 +216,9 @@ internal static class RichContentBuilder
         AdaptiveCardObjectPool? cardPool,
         IReadOnlyDictionary<long, bool>? reasoningExpandedOverrides,
         Action<long, bool>? onReasoningToggled,
-        string? prefixBannerMarkdown = null)
+        string? prefixBannerMarkdown = null,
+        IDictionary<long, ExecutionTraceUiState>? traceUiStates = null,
+        Action<long, ExecutionTraceUiState>? onTraceUiStateChanged = null)
     {
         var flags = global.GetRenderFeatureFlags();
         var items = new List<IContent>(messages.Count * 3);
@@ -207,55 +287,82 @@ internal static class RichContentBuilder
             var citations = CitationSourceExtractor.ExtractForTurn(messages, msg.TurnIndex);
             var headerInfo = BuildAssistantHeaderInfo(services, session, msg, isStreaming: false);
 
-            // 1. Optional Fluent Reasoning Panel (Spec 12.3)
-            var hasReasoning = !string.IsNullOrWhiteSpace(msg.ReasoningContent);
+            // 1. Unified Thinking & Tool Execution Timeline Card
+            var traceNodes = ExecutionTraceHelper.ResolveForMessage(msg, out var cleanBodyContent);
             var suppressInlineReasoning = false;
             var emittedStandaloneHeader = false;
-            if (hasReasoning && flags.EnableFluentReasoningPanel)
+            if (traceNodes.Count > 0 && flags.EnableFluentReasoningPanel)
             {
                 items.Add(BuildStandaloneAssistantHeader(headerInfo, cardPool));
                 emittedStandaloneHeader = true;
-
                 suppressInlineReasoning = true;
-                var isExpanded = reasoningExpandedOverrides is not null &&
-                                 reasoningExpandedOverrides.TryGetValue(msg.Id, out var explicitExpanded)
-                    ? explicitExpanded
-                    : !formatOptions.CollapseCompletedReasoning;
-                var elapsedSec = msg.ElapsedMs > 0 ? msg.ElapsedMs / 1000.0 : 0;
-                var bulbIcon = services.GetFluentIconUri("bulb");
-                var chevDown = services.GetFluentIconUri("chevron_down");
-                var chevUp = services.GetFluentIconUri("chevron_up");
 
-                var reasoningKey = StreamingBlockSplitter.ComputeBlockHash(
-                    msg.ReasoningContent!,
-                    $"reasoning|{msg.Id}|{msg.ElapsedMs}|{flags.ComputeCacheSignature()}|{AppLocalization.CurrentLanguageTag}");
+                var defaultExpanded = !formatOptions.CollapseCompletedReasoning;
+                ExecutionTraceUiState? uiState = null;
+                if (traceUiStates is not null)
+                {
+                    if (!traceUiStates.TryGetValue(msg.Id, out uiState))
+                    {
+                        uiState = new ExecutionTraceUiState();
+                        if (reasoningExpandedOverrides is not null &&
+                            reasoningExpandedOverrides.TryGetValue(msg.Id, out var legacyExp))
+                        {
+                            uiState.IsCardExpandedOverride = legacyExp;
+                        }
+
+                        traceUiStates[msg.Id] = uiState;
+                    }
+                }
+                else if (reasoningExpandedOverrides is not null &&
+                         reasoningExpandedOverrides.TryGetValue(msg.Id, out var legacyExp))
+                {
+                    uiState = new ExecutionTraceUiState { IsCardExpandedOverride = legacyExp };
+                }
+
+                var themeTag = SystemThemeDetector.IsSystemDarkTheme() ? "d" : "l";
+                var traceSeed = !string.IsNullOrEmpty(msg.ExecutionTraceJson)
+                    ? msg.ExecutionTraceJson
+                    : (msg.ReasoningContent ?? string.Empty);
+                var traceKey = StreamingBlockSplitter.ComputeBlockHash(
+                    traceSeed,
+                    $"trace|{msg.Id}|{msg.ElapsedMs}|{(int)msg.Status}|{flags.ComputeCacheSignature()}|{AppLocalization.CurrentLanguageTag}|{themeTag}");
+
+                Action<long, ExecutionTraceUiState> stateCallback = (mid, st) =>
+                {
+                    onTraceUiStateChanged?.Invoke(mid, st);
+                    if (st.IsCardExpandedOverride.HasValue)
+                    {
+                        onReasoningToggled?.Invoke(mid, st.IsCardExpandedOverride.Value);
+                    }
+                };
+
                 IContent panelObj = cardPool is not null
                     ? cardPool.GetOrAdd(
-                        reasoningKey,
-                        () => new ReasoningPanelFormContent(
+                        traceKey,
+                        () => new ExecutionTracePanelFormContent(
                             services,
                             msg.Id,
-                            msg.ReasoningContent!,
-                            elapsedSec,
-                            isExpanded,
-                            onReasoningToggled,
-                            bulbIcon,
-                            chevDown,
-                            chevUp))
-                    : new ReasoningPanelFormContent(
+                            traceNodes,
+                            isRunning: false,
+                            messageStatus: msg.Status,
+                            totalElapsedMs: msg.ElapsedMs,
+                            defaultExpanded: defaultExpanded,
+                            uiState: uiState,
+                            onUiStateChanged: stateCallback))
+                    : new ExecutionTracePanelFormContent(
                         services,
                         msg.Id,
-                        msg.ReasoningContent!,
-                        elapsedSec,
-                        isExpanded,
-                        onReasoningToggled,
-                        bulbIcon,
-                        chevDown,
-                        chevUp);
+                        traceNodes,
+                        isRunning: false,
+                        messageStatus: msg.Status,
+                        totalElapsedMs: msg.ElapsedMs,
+                        defaultExpanded: defaultExpanded,
+                        uiState: uiState,
+                        onUiStateChanged: stateCallback);
 
-                if (panelObj is ReasoningPanelFormContent existingPanel)
+                if (panelObj is ExecutionTracePanelFormContent existingTracePanel)
                 {
-                    existingPanel.SetExpanded(isExpanded);
+                    existingTracePanel.SetDefaultExpanded(defaultExpanded);
                 }
 
                 items.Add(panelObj);
@@ -269,7 +376,7 @@ internal static class RichContentBuilder
                     SessionId = msg.SessionId,
                     TurnIndex = msg.TurnIndex,
                     Role = msg.Role,
-                    Content = msg.Content,
+                    Content = cleanBodyContent,
                     ReasoningContent = null,
                     ProviderId = msg.ProviderId,
                     Model = msg.Model,
@@ -280,35 +387,44 @@ internal static class RichContentBuilder
                     OutputTokens = msg.OutputTokens,
                     CachedTokens = msg.CachedTokens,
                     AttachmentsJson = msg.AttachmentsJson,
+                    ExecutionTraceJson = msg.ExecutionTraceJson,
                     CreatedAtUtc = msg.CreatedAtUtc,
                     UpdatedAtUtc = msg.UpdatedAtUtc,
                 }
                 : msg;
 
             var bodyFormatOptions = formatOptions with { IncludeAssistantHeader = false };
-            var bodyMd = MarkdownConversationFormatter.FormatMessagesSegment(
-                session,
-                [msgForBody],
-                liveSnapshot: null,
-                mermaidResolver,
-                bodyFormatOptions,
-                dataUriImageResolver,
-                remoteImageResolver);
+            var hasVisibleBodyOrStatus = !string.IsNullOrWhiteSpace(msgForBody.Content) ||
+                                         !string.IsNullOrWhiteSpace(msgForBody.ReasoningContent) ||
+                                         msgForBody.Status is MessageStatus.Paused or MessageStatus.Error ||
+                                         (!flags.EnableCitationPills && citations.Count > 0);
 
-            if (!flags.EnableCitationPills && citations.Count > 0)
+            if (hasVisibleBodyOrStatus || !emittedStandaloneHeader)
             {
-                bodyMd += CitationSourceExtractor.BuildFallbackMarkdownList(citations);
-            }
+                var bodyMd = MarkdownConversationFormatter.FormatMessagesSegment(
+                    session,
+                    [msgForBody],
+                    liveSnapshot: null,
+                    mermaidResolver,
+                    bodyFormatOptions,
+                    dataUriImageResolver,
+                    remoteImageResolver);
 
-            items.AddRange(BuildMarkdownWithHighlightedCode(
-                services,
-                bodyMd,
-                includeImageActionBars: true,
-                flagsOverride: flags,
-                codeCardOptionsOverride: fluentCodeOpts,
-                cardPool: cardPool,
-                citationSources: flags.EnableCitationPills ? citations : null,
-                leadingHeader: emittedStandaloneHeader ? null : headerInfo));
+                if (!flags.EnableCitationPills && citations.Count > 0)
+                {
+                    bodyMd += CitationSourceExtractor.BuildFallbackMarkdownList(citations);
+                }
+
+                items.AddRange(BuildMarkdownWithHighlightedCode(
+                    services,
+                    bodyMd,
+                    includeImageActionBars: true,
+                    flagsOverride: flags,
+                    codeCardOptionsOverride: fluentCodeOpts,
+                    cardPool: cardPool,
+                    citationSources: flags.EnableCitationPills ? citations : null,
+                    leadingHeader: emittedStandaloneHeader ? null : headerInfo));
+            }
 
             // 3. Footer Citation Source Pills card (Spec 12.4)
             if (flags.EnableCitationPills && citations.Count > 0)

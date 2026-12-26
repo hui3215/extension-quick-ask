@@ -49,6 +49,8 @@ public sealed class ChatMessage
 
     public string? AttachmentsJson { get; set; }
 
+    public string? ExecutionTraceJson { get; set; }
+
     public long CreatedAtUtc { get; set; }
 
     public long UpdatedAtUtc { get; set; }

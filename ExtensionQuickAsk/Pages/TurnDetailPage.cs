@@ -56,7 +56,8 @@ internal sealed partial class TurnDetailPage : ContentPage
     {
         var assistantText = turn.AssistantMessage?.Content ?? string.Empty;
         var userText = turn.UserMessage?.Content ?? string.Empty;
-        var hasReasoning = !string.IsNullOrWhiteSpace(turn.AssistantMessage?.ReasoningContent);
+        var hasReasoning = !string.IsNullOrWhiteSpace(turn.AssistantMessage?.ReasoningContent) ||
+                           !string.IsNullOrWhiteSpace(turn.AssistantMessage?.ExecutionTraceJson);
         var commands = new List<IContextItem>();
 
         if (!string.IsNullOrWhiteSpace(assistantText))

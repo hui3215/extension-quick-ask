@@ -93,6 +93,7 @@ internal static class SqliteSchemaInitializer
         EnsureColumnExists(connection, "Messages", "OutputTokens", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(connection, "Messages", "CachedTokens", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumnExists(connection, "Messages", "AttachmentsJson", "TEXT NULL");
+        EnsureColumnExists(connection, "Messages", "ExecutionTraceJson", "TEXT NULL");
 
         EnsureColumnExists(connection, "Sessions", "UseMemory", "INTEGER NOT NULL DEFAULT 1");
         EnsureColumnExists(connection, "Sessions", "UseWebSearch", "INTEGER NOT NULL DEFAULT 1");

@@ -123,10 +123,13 @@ public sealed class TodoAiToolTests : IDisposable
         Assert.Single(todos);
         Assert.Equal("发布版本", todos[0].Title);
 
-        // Verify conversation displays tool notes + final reply
+        // Verify conversation persists structured Todo tool trace + clean final reply
         var assistantMsg = _repo.GetLastMessage(session.Id, ChatMessageRole.Assistant)!;
-        Assert.Contains("Todo 工具", assistantMsg.Content, StringComparison.Ordinal);
+        var trace = ExecutionTraceCodec.Deserialize(assistantMsg.ExecutionTraceJson);
+        Assert.Contains(trace, n => n.Kind == ExecutionTraceNodeKind.TodoTool && n.ToolName == TodoAiToolExecutor.CreateTodoToolName && n.Status == ExecutionTraceStatus.Completed);
+        Assert.Contains(trace, n => n.Kind == ExecutionTraceNodeKind.TodoTool && n.ToolName == TodoAiToolExecutor.SearchTodosToolName && n.Status == ExecutionTraceStatus.Completed);
         Assert.Contains("已为你创建待办", assistantMsg.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("> **Todo 工具**", assistantMsg.Content, StringComparison.Ordinal);
 
         // Verify both rounds were recorded in TokenUsageRecords
         var report = _repo.QueryTokenUsageReport(TokenUsageTimeRange.AllTime);

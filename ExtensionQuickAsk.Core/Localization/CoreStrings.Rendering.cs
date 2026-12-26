@@ -129,6 +129,330 @@ public static partial class CoreStrings
         ? string.Create(CultureInfo.InvariantCulture, $"…（内容较长，仅展示末尾 {shownChars:N0} / {totalChars:N0} 字，点击下方按钮可复制完整内容）")
         : string.Create(CultureInfo.InvariantCulture, $"… (showing last {shownChars:N0} of {totalChars:N0} chars; use Copy button below for full text)");
 
+    // Unified Thinking & Tool Execution Timeline Card
+    public static string TraceHeaderPrefix(
+        bool isRunning,
+        Models.MessageStatus status,
+        bool hasThinking,
+        bool hasWeb,
+        bool hasTools)
+    {
+        if (isRunning)
+        {
+            if (hasThinking && hasWeb)
+            {
+                return AppLocalization.T("正在思考与检索", "Thinking & searching");
+            }
+
+            if (hasThinking && hasTools)
+            {
+                return AppLocalization.T("正在思考与调用工具", "Thinking & running tools");
+            }
+
+            if (hasWeb)
+            {
+                return AppLocalization.T("正在检索与读取", "Searching & reading");
+            }
+
+            if (hasTools)
+            {
+                return AppLocalization.T("正在执行工具", "Running tools");
+            }
+
+            return AppLocalization.T("正在深度思考", "Deep thinking");
+        }
+
+        if (status == Models.MessageStatus.Paused)
+        {
+            return hasWeb
+                ? AppLocalization.T("已暂停思考与检索", "Paused thinking & search")
+                : AppLocalization.T("已暂停深度思考", "Thinking paused");
+        }
+
+        if (status == Models.MessageStatus.Error)
+        {
+            return hasWeb
+                ? AppLocalization.T("思考与检索未完成", "Thinking & search incomplete")
+                : AppLocalization.T("思考过程未完成", "Thinking incomplete");
+        }
+
+        if (hasThinking && hasWeb)
+        {
+            return AppLocalization.T("已完成思考与检索", "Completed thinking & search");
+        }
+
+        if (hasThinking && hasTools)
+        {
+            return AppLocalization.T("已完成思考与调用", "Completed thinking & tools");
+        }
+
+        if (hasWeb)
+        {
+            return AppLocalization.T("已完成检索", "Completed search");
+        }
+
+        if (hasTools)
+        {
+            return AppLocalization.T("已完成工具调用", "Completed tool calls");
+        }
+
+        return AppLocalization.T("已完成深度思考", "Completed deep thinking");
+    }
+
+    public static string TraceCountThinking(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"{count} 次思考")
+        : (count == 1 ? "1 thought" : string.Create(CultureInfo.InvariantCulture, $"{count} thoughts"));
+
+    public static string TraceCountSearch(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"{count} 次搜索")
+        : (count == 1 ? "1 search" : string.Create(CultureInfo.InvariantCulture, $"{count} searches"));
+
+    public static string TraceCountWebpage(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"{count} 个网页")
+        : (count == 1 ? "1 webpage" : string.Create(CultureInfo.InvariantCulture, $"{count} webpages"));
+
+    public static string TraceCountTodo(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"{count} 次待办")
+        : (count == 1 ? "1 todo" : string.Create(CultureInfo.InvariantCulture, $"{count} todos"));
+
+    public static string TraceCountOtherTool(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"{count} 次工具")
+        : (count == 1 ? "1 tool" : string.Create(CultureInfo.InvariantCulture, $"{count} tools"));
+
+    public static string TraceDeepThinkingLabel => AppLocalization.T("深度思考", "Deep Thinking");
+    public static string TraceThinkingRunningFallback => AppLocalization.T("分析问题与制定思路…", "Analyzing and planning…");
+    public static string TraceThinkingDoneFallback => AppLocalization.T("完成推理分析", "Reasoning complete");
+    public static string TraceSearchHitsCount(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"{count} 条")
+        : (count == 1 ? "1 hit" : string.Create(CultureInfo.InvariantCulture, $"{count} hits"));
+
+    public static string TraceGroupedWebTimeoutTitle(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"{count} 个网页抓取超时")
+        : string.Create(CultureInfo.InvariantCulture, $"{count} webpages timed out");
+
+    public static string TraceGroupedWebFailedTitle(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"{count} 个网页抓取失败")
+        : string.Create(CultureInfo.InvariantCulture, $"{count} webpages failed");
+
+    public static string TracePillTimeout(int timeoutSeconds) => timeoutSeconds > 0
+        ? (AppLocalization.IsZh
+            ? string.Create(CultureInfo.InvariantCulture, $"超时 {timeoutSeconds}s")
+            : string.Create(CultureInfo.InvariantCulture, $"Timeout {timeoutSeconds}s"))
+        : AppLocalization.T("超时", "Timeout");
+
+    public static string TracePillRead => AppLocalization.T("已读取", "Read");
+    public static string TracePillReading => AppLocalization.T("读取中", "Reading");
+    public static string TracePillSearching => AppLocalization.T("搜索中", "Searching");
+    public static string TracePillThinking => AppLocalization.T("思考中", "Thinking");
+    public static string TracePillRunning => AppLocalization.T("执行中", "Running");
+    public static string TracePillDone => AppLocalization.T("已完成", "Done");
+    public static string TracePillFailed => AppLocalization.T("失败", "Failed");
+    public static string TracePillCreated => AppLocalization.T("已创建", "Created");
+    public static string TracePillUpdated => AppLocalization.T("已更新", "Updated");
+    public static string TracePillReopened => AppLocalization.T("已恢复", "Reopened");
+    public static string TracePillAmbiguous => AppLocalization.T("待确认", "Confirm");
+    public static string TracePillBlocked => AppLocalization.T("已拦截", "Blocked");
+    public static string TraceOpenWebpageTooltip(string title, string url, int charCount) => charCount > 0
+        ? (AppLocalization.IsZh
+            ? string.Create(CultureInfo.InvariantCulture, $"{title}\n已提取 {charCount:N0} 字 · 点击打开网页\n{url}")
+            : string.Create(CultureInfo.InvariantCulture, $"{title}\nExtracted {charCount:N0} chars · Click to open\n{url}"))
+        : $"{title}\n{url}";
+    public static string TraceToggleCardTooltip(bool isExpanded) => isExpanded
+        ? AppLocalization.T("收起思考与工具调用详情", "Collapse thinking & tool timeline")
+        : AppLocalization.T("展开思考与工具调用详情", "Expand thinking & tool timeline");
+    public static string TraceToggleRowTooltip(bool isExpanded) => isExpanded
+        ? AppLocalization.T("收起该节点详情", "Collapse step details")
+        : AppLocalization.T("展开该节点详情", "Expand step details");
+    public static string TraceNoSearchHitsDetail => AppLocalization.T("未返回匹配的搜索结果。", "No matching search results returned.");
+    public static string TraceTodoSearchSummary(int matched) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"命中 {matched} 条")
+        : (matched == 1 ? "1 hit" : string.Create(CultureInfo.InvariantCulture, $"{matched} hits"));
+
+    // Bilingual legacy tool-note matching helpers (pre-ExecutionTraceJson compatibility)
+    public static bool TryMatchLegacySearchHeader(string trimmedLine, out string engine, out string rest)
+    {
+        engine = string.Empty;
+        rest = string.Empty;
+        const string zhPrefix = "> **联网搜索**";
+        const string enPrefix = "> **Web Search**";
+        int afterLabel;
+        if (trimmedLine.StartsWith(zhPrefix, StringComparison.Ordinal))
+        {
+            afterLabel = zhPrefix.Length;
+        }
+        else if (trimmedLine.StartsWith(enPrefix, StringComparison.Ordinal))
+        {
+            afterLabel = enPrefix.Length;
+        }
+        else
+        {
+            return false;
+        }
+
+        var tail = trimmedLine[afterLabel..].TrimStart();
+        if (tail.StartsWith('（'))
+        {
+            var close = tail.IndexOf('）');
+            if (close > 1)
+            {
+                engine = tail[1..close].Trim();
+                tail = tail[(close + 1)..].TrimStart();
+            }
+        }
+        else if (tail.StartsWith('('))
+        {
+            var close = tail.IndexOf(')');
+            if (close > 1)
+            {
+                engine = tail[1..close].Trim();
+                tail = tail[(close + 1)..].TrimStart();
+            }
+        }
+
+        if (!tail.StartsWith('·'))
+        {
+            return false;
+        }
+
+        rest = tail[1..].Trim();
+        return rest.Length > 0;
+    }
+
+    public static bool TryMatchLegacyFetchHeader(string trimmedLine, out string rest)
+    {
+        rest = string.Empty;
+        const string zhPrefix = "> **网页读取**";
+        const string enPrefix = "> **Fetch Webpage**";
+        int afterLabel;
+        if (trimmedLine.StartsWith(zhPrefix, StringComparison.Ordinal))
+        {
+            afterLabel = zhPrefix.Length;
+        }
+        else if (trimmedLine.StartsWith(enPrefix, StringComparison.Ordinal))
+        {
+            afterLabel = enPrefix.Length;
+        }
+        else
+        {
+            return false;
+        }
+
+        var tail = trimmedLine[afterLabel..].TrimStart();
+        if (!tail.StartsWith('·'))
+        {
+            return false;
+        }
+
+        rest = tail[1..].Trim();
+        return rest.Length > 0;
+    }
+
+    public static bool TryMatchLegacyTodoHeader(string trimmedLine, out string rest)
+    {
+        rest = string.Empty;
+        const string zhPrefix = "> **Todo 工具**";
+        const string enPrefix = "> **Todo Tool**";
+        int afterLabel;
+        if (trimmedLine.StartsWith(zhPrefix, StringComparison.Ordinal))
+        {
+            afterLabel = zhPrefix.Length;
+        }
+        else if (trimmedLine.StartsWith(enPrefix, StringComparison.Ordinal))
+        {
+            afterLabel = enPrefix.Length;
+        }
+        else
+        {
+            return false;
+        }
+
+        var tail = trimmedLine[afterLabel..].TrimStart();
+        if (!tail.StartsWith('·'))
+        {
+            return false;
+        }
+
+        rest = tail[1..].Trim();
+        return rest.Length > 0;
+    }
+
+    public static bool ContainsLegacyFailureKeyword(string text) =>
+        text.Contains("失败", StringComparison.Ordinal) ||
+        text.Contains("failed", StringComparison.OrdinalIgnoreCase);
+
+    public static bool ContainsLegacyTimeoutKeyword(string text) =>
+        text.Contains("超时", StringComparison.Ordinal) ||
+        text.Contains("timed out", StringComparison.OrdinalIgnoreCase);
+
+    public static int ExtractLegacySearchResultCount(string text)
+    {
+        var zhIdx = text.IndexOf("命中", StringComparison.Ordinal);
+        if (zhIdx >= 0)
+        {
+            var digits = ReadLeadingInt(text.AsSpan(zhIdx + 2));
+            if (digits > 0)
+            {
+                return digits;
+            }
+        }
+
+        var enIdx = text.IndexOf("returned", StringComparison.OrdinalIgnoreCase);
+        if (enIdx >= 0)
+        {
+            var digits = ReadLeadingInt(text.AsSpan(enIdx + 8));
+            if (digits > 0)
+            {
+                return digits;
+            }
+        }
+
+        return 0;
+    }
+
+    public static int ExtractLegacyTimeoutSeconds(string text)
+    {
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (!char.IsAsciiDigit(text[i]))
+            {
+                continue;
+            }
+
+            var j = i;
+            while (j < text.Length && char.IsAsciiDigit(text[j]))
+            {
+                j++;
+            }
+
+            var after = text.AsSpan(j).TrimStart();
+            if (after.Length > 0 && (after[0] is 's' or 'S' or '秒'))
+            {
+                if (int.TryParse(text.AsSpan(i, j - i), NumberStyles.Integer, CultureInfo.InvariantCulture, out var sec))
+                {
+                    return sec;
+                }
+            }
+
+            i = j;
+        }
+
+        return 0;
+    }
+
+    private static int ReadLeadingInt(ReadOnlySpan<char> span)
+    {
+        var trimmed = span.TrimStart();
+        var len = 0;
+        while (len < trimmed.Length && char.IsAsciiDigit(trimmed[len]))
+        {
+            len++;
+        }
+
+        return len > 0 && int.TryParse(trimmed[..len], NumberStyles.Integer, CultureInfo.InvariantCulture, out var val)
+            ? val
+            : 0;
+    }
+
     // M2 Citation Sources (Spec 12.4)
     public static string CitationSourcesHeading(int count) => AppLocalization.IsZh
         ? string.Create(CultureInfo.InvariantCulture, $"来源 · {count}")

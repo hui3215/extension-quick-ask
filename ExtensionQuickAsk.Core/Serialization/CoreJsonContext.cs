@@ -23,6 +23,10 @@ namespace ExtensionQuickAsk.Core.Serialization;
 [JsonSerializable(typeof(List<ExtractedMemoryDto>))]
 [JsonSerializable(typeof(ExtractedTodoDto))]
 [JsonSerializable(typeof(List<ExtractedTodoDto>))]
+[JsonSerializable(typeof(ExecutionTraceSearchHit))]
+[JsonSerializable(typeof(List<ExecutionTraceSearchHit>))]
+[JsonSerializable(typeof(ExecutionTraceNode))]
+[JsonSerializable(typeof(List<ExecutionTraceNode>))]
 internal sealed partial class CoreJsonContext : JsonSerializerContext
 {
 }

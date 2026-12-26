@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Text;
@@ -14,7 +15,10 @@ public sealed record WebPageFetchResult(
     string Url,
     string Title,
     string Content,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    bool IsTimeout = false,
+    int TimeoutSeconds = 0,
+    long ElapsedMs = 0);
 
 public static partial class WebPageContentFetcher
 {
@@ -120,6 +124,7 @@ public static partial class WebPageContentFetcher
         var effectiveTimeoutSeconds = Math.Clamp(timeoutSeconds, 5, 30);
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(TimeSpan.FromSeconds(effectiveTimeoutSeconds));
+        var sw = Stopwatch.StartNew();
 
         var hasExplicitDns = dnsResolver is not null;
         var hasProxy = !string.IsNullOrWhiteSpace(settings.HttpProxy);
@@ -144,7 +149,13 @@ public static partial class WebPageContentFetcher
             var finalUri = resp.RequestMessage?.RequestUri ?? url;
             if (!resp.IsSuccessStatusCode)
             {
-                return new WebPageFetchResult(false, finalUri.AbsoluteUri, string.Empty, string.Empty, CoreStrings.WebFetchHttpStatus((int)resp.StatusCode));
+                return new WebPageFetchResult(
+                    false,
+                    finalUri.AbsoluteUri,
+                    string.Empty,
+                    string.Empty,
+                    CoreStrings.WebFetchHttpStatus((int)resp.StatusCode),
+                    ElapsedMs: sw.ElapsedMilliseconds);
             }
 
             await using var stream = await resp.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
@@ -158,37 +169,45 @@ public static partial class WebPageContentFetcher
                 var imageBlock = FormatExtractedImageBlock(ExtractImageUrlsFromHtml(rawText, finalUri));
                 if (string.IsNullOrWhiteSpace(extracted) && string.IsNullOrWhiteSpace(imageBlock))
                 {
-                    return new WebPageFetchResult(false, finalUri.AbsoluteUri, title, string.Empty, CoreStrings.WebFetchNoReadableText);
+                    return new WebPageFetchResult(false, finalUri.AbsoluteUri, title, string.Empty, CoreStrings.WebFetchNoReadableText, ElapsedMs: sw.ElapsedMilliseconds);
                 }
 
                 if (string.IsNullOrWhiteSpace(imageBlock))
                 {
-                    return new WebPageFetchResult(true, finalUri.AbsoluteUri, title, Truncate(extracted, effectiveMaxChars));
+                    return new WebPageFetchResult(true, finalUri.AbsoluteUri, title, Truncate(extracted, effectiveMaxChars), ElapsedMs: sw.ElapsedMilliseconds);
                 }
 
                 var textBudget = Math.Max(400, effectiveMaxChars - imageBlock.Length - 2);
                 var combined = string.IsNullOrWhiteSpace(extracted)
                     ? imageBlock
                     : $"{Truncate(extracted, textBudget)}\n\n{imageBlock}";
-                return new WebPageFetchResult(true, finalUri.AbsoluteUri, title, combined);
+                return new WebPageFetchResult(true, finalUri.AbsoluteUri, title, combined, ElapsedMs: sw.ElapsedMilliseconds);
             }
 
             var plain = NormalizeWhitespace(rawText);
             return string.IsNullOrWhiteSpace(plain)
-                ? new WebPageFetchResult(false, finalUri.AbsoluteUri, finalUri.Host, string.Empty, CoreStrings.WebFetchEmptyBody)
-                : new WebPageFetchResult(true, finalUri.AbsoluteUri, finalUri.Host, Truncate(plain, effectiveMaxChars));
+                ? new WebPageFetchResult(false, finalUri.AbsoluteUri, finalUri.Host, string.Empty, CoreStrings.WebFetchEmptyBody, ElapsedMs: sw.ElapsedMilliseconds)
+                : new WebPageFetchResult(true, finalUri.AbsoluteUri, finalUri.Host, Truncate(plain, effectiveMaxChars), ElapsedMs: sw.ElapsedMilliseconds);
         }
         catch (NetworkSafetyException ex)
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, ex.Message);
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, ex.Message, ElapsedMs: sw.ElapsedMilliseconds);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, CoreStrings.WebFetchTimeout(effectiveTimeoutSeconds));
+            return new WebPageFetchResult(
+                false,
+                url.AbsoluteUri,
+                string.Empty,
+                string.Empty,
+                CoreStrings.WebFetchTimeout(effectiveTimeoutSeconds),
+                IsTimeout: true,
+                TimeoutSeconds: effectiveTimeoutSeconds,
+                ElapsedMs: sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {
-            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, CoreStrings.WebFetchFailed(SecretRedactor.Redact(ex.Message)));
+            return new WebPageFetchResult(false, url.AbsoluteUri, string.Empty, string.Empty, CoreStrings.WebFetchFailed(SecretRedactor.Redact(ex.Message)), ElapsedMs: sw.ElapsedMilliseconds);
         }
     }
 

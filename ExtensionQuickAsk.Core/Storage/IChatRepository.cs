@@ -188,7 +188,8 @@ public interface IChatRepository : ITokenUsageRepository, IMemoryRepository, ITo
         int? inputTokens = null,
         int? outputTokens = null,
         int? cachedTokens = null,
-        string? attachmentsJson = null);
+        string? attachmentsJson = null,
+        string? executionTraceJson = null);
 
     void DeleteMessage(long messageId, string sessionId);
 

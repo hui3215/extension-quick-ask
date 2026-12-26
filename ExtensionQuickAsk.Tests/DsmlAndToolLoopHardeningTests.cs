@@ -382,11 +382,14 @@ public sealed class DsmlAndToolLoopHardeningTests : IDisposable
         Assert.Equal("web_search", round2Assistant.ToolCalls![0].Name);
         Assert.Contains(provider.Requests[1].Messages, m => m.Role == ChatMessageRole.Tool && m.ToolName == "web_search");
 
-        // Final persisted reply must have search note + clean answer and ZERO DSML markup
+        // Final persisted reply must have clean answer, structured execution trace, and ZERO DSML markup
         var msg = _repo.GetLastMessage(session.Id, ChatMessageRole.Assistant)!;
         Assert.Equal(MessageStatus.Complete, msg.Status);
-        Assert.Contains("联网搜索", msg.Content, StringComparison.Ordinal);
+        var trace = ExecutionTraceCodec.Deserialize(msg.ExecutionTraceJson);
+        Assert.Contains(trace, n => n.Kind == ExecutionTraceNodeKind.Thinking);
+        Assert.Contains(trace, n => n.Kind == ExecutionTraceNodeKind.WebSearch && n.Status == ExecutionTraceStatus.Completed);
         Assert.Contains("Cerebras 与 Groq", msg.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("> **联网搜索**", msg.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("DSML", msg.Content, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("｜｜", msg.Content, StringComparison.Ordinal);
     }
@@ -534,12 +537,14 @@ public sealed class DsmlAndToolLoopHardeningTests : IDisposable
         Assert.Contains("Cerebras and Groq lead output speed", recoveryUserMsg.Content, StringComparison.Ordinal);
         Assert.Contains("console.groq.com", recoveryUserMsg.Content, StringComparison.Ordinal);
 
-        // Persisted assistant message has tool notes + synthesized answer and ZERO leaked DSML!
+        // Persisted assistant message has structured tool trace + clean synthesized answer and ZERO leaked DSML!
         var msg = _repo.GetLastMessage(session.Id, ChatMessageRole.Assistant)!;
         Assert.Equal(MessageStatus.Complete, msg.Status);
-        Assert.Contains("联网搜索", msg.Content, StringComparison.Ordinal);
-        Assert.Contains("console.groq.com", msg.Content, StringComparison.Ordinal);
+        var trace = ExecutionTraceCodec.Deserialize(msg.ExecutionTraceJson);
+        Assert.Contains(trace, n => n.Kind == ExecutionTraceNodeKind.WebSearch);
+        Assert.Contains(trace, n => n.Kind == ExecutionTraceNodeKind.WebFetch && string.Equals(n.Host, "console.groq.com", StringComparison.OrdinalIgnoreCase));
         Assert.Contains("1000–2500 tok/s", msg.Content, StringComparison.Ordinal);
+        Assert.DoesNotContain("> **联网搜索**", msg.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("DSML", msg.Content, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("<｜｜", msg.Content, StringComparison.Ordinal);
         Assert.DoesNotContain("</｜｜", msg.Content, StringComparison.Ordinal);

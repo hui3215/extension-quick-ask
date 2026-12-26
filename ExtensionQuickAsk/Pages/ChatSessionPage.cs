@@ -62,11 +62,18 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
     // Stable historical prefix cache to avoid rescanning Mermaid/code blocks on every streaming tick
     private readonly AdaptiveCardObjectPool _cardPool = new();
     private readonly Dictionary<long, bool> _reasoningExpandedByMessageId = [];
+    private readonly Dictionary<long, ExecutionTraceUiState> _traceUiStatesByMessageId = [];
     private string _cachedPrefixKey = string.Empty;
     private string _cachedPrefixMarkdown = string.Empty;
     private List<IContent> _cachedPrefixItems = [];
     private string _activeTurnHeaderKey = string.Empty;
     private IContent? _activeTurnHeaderCard;
+    private long _activeTraceMessageId;
+    private ExecutionTracePanelFormContent? _activeTracePanel;
+    private int _lastLiveTraceRevision = -1;
+    private bool _lastLiveTraceRunning;
+    private long _lastLiveTraceTickMs;
+    private bool _activeHasContentBody;
     private bool _isStreamingLayoutActive;
     private string _lastStreamingMarkdown = string.Empty;
     private string _lastStaticMarkdown = string.Empty;
@@ -179,6 +186,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _cachedPrefixItems = [];
             _activeTurnHeaderKey = string.Empty;
             _activeTurnHeaderCard = null;
+            ResetActiveTraceStateLocked();
             _cardPool.Clear();
             _isStreamingLayoutActive = false;
             _lastStreamingMarkdown = string.Empty;
@@ -211,6 +219,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _cachedPrefixItems = [];
             _activeTurnHeaderKey = string.Empty;
             _activeTurnHeaderCard = null;
+            ResetActiveTraceStateLocked();
             _cardPool.Clear();
             _isStreamingLayoutActive = false;
             _lastStreamingMarkdown = string.Empty;
@@ -251,6 +260,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         Details? nextDetails = null;
         IContextItem[]? nextCommands = null;
         string? nextMarkdownBody = null;
+        ExecutionTracePanelFormContent? tracePanelToUpdate = null;
+        (string TemplateJson, string DataJson)? nextTracePayload = null;
 
         lock (_refreshLock)
         {
@@ -315,8 +326,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     };
                 }
 
-                var hasReasoning = !string.IsNullOrWhiteSpace(live?.CurrentReasoning) ||
-                                   recentMessages.Any(m => !string.IsNullOrWhiteSpace(m.ReasoningContent));
+                var hasReasoning = RichContentBuilder.HasTraceOrReasoning(live, recentMessages);
 
                 var nextIcon = IconCatalog.GetStatusOrModelIcon(effectiveStatus, session.ProviderId, session.Model, providerCfg);
                 var nextAccent = IconCatalog.GetPageAccentColor(effectiveStatus, session.ProviderId, session.Model);
@@ -336,7 +346,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                     stats,
                     global,
                     formatOptions,
-                    out nextMarkdownBody);
+                    out nextMarkdownBody,
+                    out tracePanelToUpdate,
+                    out nextTracePayload);
 
                 if (structureChanged && !suppressItemsChanged)
                 {
@@ -394,6 +406,11 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         // and tolerate transient RPC disconnects during host reload/navigation.
         try
         {
+            if (tracePanelToUpdate is not null && nextTracePayload is not null)
+            {
+                tracePanelToUpdate.ApplyPreparedPayload(nextTracePayload);
+            }
+
             if (nextMarkdownBody is not null)
             {
                 _markdownContent.Body = nextMarkdownBody;
@@ -480,6 +497,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _cachedPrefixItems = [];
         _activeTurnHeaderKey = string.Empty;
         _activeTurnHeaderCard = null;
+        ResetActiveTraceStateLocked();
         _cardPool.Clear();
         _isStreamingLayoutActive = false;
         _lastStreamingMarkdown = string.Empty;
@@ -508,11 +526,38 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             var current = _collapseReasoningOverride ?? _services.SettingsManager.GetSnapshot().CollapseReasoningWhenDone;
             _collapseReasoningOverride = !current;
             _reasoningExpandedByMessageId.Clear();
+            foreach (var st in _traceUiStatesByMessageId.Values)
+            {
+                st.IsCardExpandedOverride = null;
+            }
+
             _cachedPrefixKey = string.Empty;
             _lastStaticMarkdown = string.Empty;
         }
 
         RefreshView(rebuildCommands: true);
+    }
+
+    private void ResetActiveTraceStateLocked()
+    {
+        _activeTraceMessageId = 0;
+        _activeTracePanel = null;
+        _lastLiveTraceRevision = -1;
+        _lastLiveTraceRunning = false;
+        _lastLiveTraceTickMs = 0;
+        _activeHasContentBody = false;
+    }
+
+    private void OnTraceUiStateChanged(long messageId, ExecutionTraceUiState state)
+    {
+        lock (_refreshLock)
+        {
+            _traceUiStatesByMessageId[messageId] = state;
+            if (state.IsCardExpandedOverride.HasValue)
+            {
+                _reasoningExpandedByMessageId[messageId] = state.IsCardExpandedOverride.Value;
+            }
+        }
     }
 
     private void EnsureSubscribedLocked()
@@ -675,22 +720,28 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         ContextWindowStats stats,
         GlobalChatSettings global,
         ConversationFormatOptions formatOptions,
-        out string? nextMarkdownBody)
+        out string? nextMarkdownBody,
+        out ExecutionTracePanelFormContent? tracePanelToUpdate,
+        out (string TemplateJson, string DataJson)? nextTracePayload)
     {
         nextMarkdownBody = null;
+        tracePanelToUpdate = null;
+        nextTracePayload = null;
         var renderFlags = global.GetRenderFeatureFlags();
         var renderFlagSig = renderFlags.ComputeCacheSignature();
 
         // During active streaming, keep finalized historical turns as syntax-highlighted cards
-        // and mutate ONLY _markdownContent.Body in-place for the active turn (zero flicker/scroll reset).
-        if (live is not null && recentMessages.Count > 0 && recentMessages[^1].Id == live.ActiveMessageId)
+        // and mutate ONLY _activeTracePanel + _markdownContent.Body in-place (zero flicker/scroll reset).
+        // Use TrySplitStreamingMessages so persisted Tool rows with Id > activeMsg.Id never break streaming mode.
+        if (live is not null &&
+            ExecutionTraceHelper.TrySplitStreamingMessages(recentMessages, live.ActiveMessageId, out var activeMsg, out var stableMessages))
         {
-            var stableCount = recentMessages.Count - 1;
+            var stableCount = stableMessages.Count;
             var prefixRebuilt = false;
 
             if (stableCount > 0)
             {
-                var lastStable = recentMessages[stableCount - 1];
+                var lastStable = stableMessages[stableCount - 1];
                 var key = $"{session.Id}|{session.TurnCount}|{global.MaxRenderedTurns}|{stableCount}|{lastStable.Id}|{lastStable.UpdatedAtUtc}|{formatOptions.CollapseCompletedReasoning}|{_mermaidRevision}|{_remoteImageRevision}|{renderFlagSig}";
 
                 if (!string.Equals(_cachedPrefixKey, key, StringComparison.Ordinal))
@@ -701,11 +752,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         prefixBuilder.Append(UiStrings.ChatHistoryTruncatedNotice(global.MaxRenderedTurns, session.TurnCount));
                     }
 
-                    var stableSlice = new ChatMessage[stableCount];
-                    for (var i = 0; i < stableCount; i++)
-                    {
-                        stableSlice[i] = recentMessages[i];
-                    }
+                    var stableSlice = stableMessages;
 
                     var prefixPendingMermaid = false;
                     var prefixPendingRemote = false;
@@ -756,7 +803,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         OnReasoningPanelToggled,
                         prefixBannerMarkdown: session.TurnCount > global.MaxRenderedTurns
                             ? UiStrings.ChatHistoryTruncatedNotice(global.MaxRenderedTurns, session.TurnCount)
-                            : null);
+                            : null,
+                        traceUiStates: _traceUiStatesByMessageId,
+                        onTraceUiStateChanged: OnTraceUiStateChanged);
                     _prefixHasPendingMermaid = prefixPendingMermaid;
                     _prefixHasPendingRemoteImages = prefixPendingRemote;
                     prefixRebuilt = true;
@@ -772,7 +821,6 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 prefixRebuilt = true;
             }
 
-            var activeMsg = recentMessages[^1];
             var activeHeaderInfo = RichContentBuilder.BuildAssistantHeaderInfo(_services, session, activeMsg, isStreaming: true);
             var activeHeaderKey = $"{activeMsg.Id}|{activeHeaderInfo.ModelLabel}|{activeHeaderInfo.BrandIconUri}";
             var activeHeaderChanged = false;
@@ -783,12 +831,82 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 activeHeaderChanged = true;
             }
 
+            // Unified live Thinking & Tool Execution Timeline Card (in-place updates on discrete trace transitions only)
+            var nowTick = Environment.TickCount64;
+            var liveTraceNodes = renderFlags.EnableFluentReasoningPanel
+                ? RichContentBuilder.BuildLiveTraceNodes(live)
+                : [];
+            var isTraceRunning = string.IsNullOrWhiteSpace(live.CurrentContent) ||
+                                 liveTraceNodes.Any(static n => n.Status == ExecutionTraceStatus.Running);
+            var traceSlotChanged = false;
+            if (liveTraceNodes.Count > 0)
+            {
+                if (_activeTracePanel is null || _activeTraceMessageId != activeMsg.Id)
+                {
+                    if (!_traceUiStatesByMessageId.TryGetValue(activeMsg.Id, out var traceUiState))
+                    {
+                        traceUiState = new ExecutionTraceUiState();
+                        _traceUiStatesByMessageId[activeMsg.Id] = traceUiState;
+                    }
+
+                    _activeTraceMessageId = activeMsg.Id;
+                    _activeTracePanel = new ExecutionTracePanelFormContent(
+                        _services,
+                        activeMsg.Id,
+                        liveTraceNodes,
+                        isRunning: isTraceRunning,
+                        messageStatus: MessageStatus.Streaming,
+                        totalElapsedMs: live.ElapsedMs,
+                        defaultExpanded: true,
+                        uiState: traceUiState,
+                        onUiStateChanged: OnTraceUiStateChanged);
+                    _lastLiveTraceRevision = live.TraceRevision;
+                    _lastLiveTraceRunning = isTraceRunning;
+                    _lastLiveTraceTickMs = nowTick;
+                    traceSlotChanged = true;
+                }
+                else if (_lastLiveTraceRevision != live.TraceRevision || _lastLiveTraceRunning != isTraceRunning)
+                {
+                    const long MinTraceUpdateIntervalMs = 280;
+                    var elapsedSinceTraceUpdate = nowTick - _lastLiveTraceTickMs;
+                    var transitioningToCalm = _lastLiveTraceRunning && !isTraceRunning;
+                    if (transitioningToCalm || elapsedSinceTraceUpdate >= MinTraceUpdateIntervalMs)
+                    {
+                        _lastLiveTraceRevision = live.TraceRevision;
+                        _lastLiveTraceRunning = isTraceRunning;
+                        _lastLiveTraceTickMs = nowTick;
+                        nextTracePayload = _activeTracePanel.PrepareUpdate(
+                            liveTraceNodes,
+                            isRunning: isTraceRunning,
+                            MessageStatus.Streaming,
+                            live.ElapsedMs,
+                            defaultExpanded: true);
+                        if (nextTracePayload is not null)
+                        {
+                            tracePanelToUpdate = _activeTracePanel;
+                        }
+                    }
+                    else
+                    {
+                        ScheduleDeferredStreamingFlushLocked((int)(MinTraceUpdateIntervalMs - elapsedSinceTraceUpdate));
+                    }
+                }
+            }
+            else if (_activeTracePanel is not null)
+            {
+                ResetActiveTraceStateLocked();
+                traceSlotChanged = true;
+            }
+
+            var hasLiveTracePanel = _activeTracePanel is not null;
+            var hasContentBodyNow = !hasLiveTracePanel || !string.IsNullOrWhiteSpace(live.CurrentContent);
+            var bodySlotChanged = _isStreamingLayoutActive && hasContentBodyNow != _activeHasContentBody;
+
             // Stream active turn in-place via MarkdownContent (zero mid-stream RaiseItemsChanged) with
             // adaptive cadence throttling + trailing-edge flush so headings, code blocks, closed Mermaid
             // diagrams, and images render live while keeping WinUI 3 layout passes calm.
             var closedFenceCount = StreamingMarkdownCadence.CountClosedFences(live.CurrentContent);
-            var forceNow = !_isStreamingLayoutActive || _forceNextStreamingRender || prefixRebuilt || activeHeaderChanged;
-            var nowTick = Environment.TickCount64;
+            var forceNow = !_isStreamingLayoutActive || _forceNextStreamingRender || prefixRebuilt || activeHeaderChanged || traceSlotChanged || bodySlotChanged;
             var cadence = _streamingCadence.Evaluate(
                 live.CurrentContent?.Length ?? 0,
                 closedFenceCount,
@@ -801,45 +919,55 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 _forceNextStreamingRender = false;
                 CancelDeferredStreamingFlushLocked();
 
-                var activePendingMermaid = false;
-                var activePendingRemote = false;
-                var rawStreamingMd = MarkdownConversationFormatter.FormatStreamingMarkdown(
-                    live.CurrentContent,
-                    live.CurrentReasoning,
-                    live.ElapsedMs,
-                    formatOptions.CollapseCompletedReasoning,
-                    code =>
-                    {
-                        var entry = _services.MermaidRenderer.GetOrQueueRender(code, global);
-                        if (entry.State == MermaidRenderState.Rendering)
-                        {
-                            activePendingMermaid = true;
-                        }
-
-                        return entry;
-                    },
-                    _services.DataUriImageCache.MaterializeDataUri,
-                    req =>
-                    {
-                        var res = _services.RemoteImageCache.ResolveOrQueue(req);
-                        if (res.State == RemoteImageLoadState.Loading)
-                        {
-                            activePendingRemote = true;
-                        }
-
-                        return res;
-                    },
-                    live.ActiveToolStatus);
-
-                var preparedStreamingMd = RichContentBuilder.PrepareProseForMarkdownContent(rawStreamingMd, renderFlags);
-                _activeHasPendingMermaid = activePendingMermaid;
-                _activeHasPendingRemoteImages = activePendingRemote;
-                _streamingCadence.MarkRendered(closedFenceCount, live.ActiveToolStatus, nowTick);
-
-                if (!string.Equals(_lastStreamingMarkdown, preparedStreamingMd, StringComparison.Ordinal))
+                if (hasContentBodyNow)
                 {
-                    _lastStreamingMarkdown = preparedStreamingMd;
-                    nextMarkdownBody = preparedStreamingMd;
+                    var activePendingMermaid = false;
+                    var activePendingRemote = false;
+                    var rawStreamingMd = MarkdownConversationFormatter.FormatStreamingMarkdown(
+                        live.CurrentContent,
+                        live.CurrentReasoning,
+                        live.ElapsedMs,
+                        formatOptions.CollapseCompletedReasoning,
+                        code =>
+                        {
+                            var entry = _services.MermaidRenderer.GetOrQueueRender(code, global);
+                            if (entry.State == MermaidRenderState.Rendering)
+                            {
+                                activePendingMermaid = true;
+                            }
+
+                            return entry;
+                        },
+                        _services.DataUriImageCache.MaterializeDataUri,
+                        req =>
+                        {
+                            var res = _services.RemoteImageCache.ResolveOrQueue(req);
+                            if (res.State == RemoteImageLoadState.Loading)
+                            {
+                                activePendingRemote = true;
+                            }
+
+                            return res;
+                        },
+                        live.ActiveToolStatus,
+                        suppressReasoningAndToolStatus: hasLiveTracePanel);
+
+                    var preparedStreamingMd = RichContentBuilder.PrepareProseForMarkdownContent(rawStreamingMd, renderFlags);
+                    _activeHasPendingMermaid = activePendingMermaid;
+                    _activeHasPendingRemoteImages = activePendingRemote;
+                    _streamingCadence.MarkRendered(closedFenceCount, live.ActiveToolStatus, nowTick);
+
+                    if (!string.Equals(_lastStreamingMarkdown, preparedStreamingMd, StringComparison.Ordinal))
+                    {
+                        _lastStreamingMarkdown = preparedStreamingMd;
+                        nextMarkdownBody = preparedStreamingMd;
+                    }
+                }
+                else
+                {
+                    _activeHasPendingMermaid = false;
+                    _activeHasPendingRemoteImages = false;
+                    _streamingCadence.MarkRendered(closedFenceCount, live.ActiveToolStatus, nowTick);
                 }
             }
             else
@@ -847,8 +975,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                 ScheduleDeferredStreamingFlushLocked(cadence.RetryAfterMs);
             }
 
-            if (!_isStreamingLayoutActive || prefixRebuilt || activeHeaderChanged)
+            if (!_isStreamingLayoutActive || prefixRebuilt || activeHeaderChanged || traceSlotChanged || bodySlotChanged)
             {
+                _activeHasContentBody = hasContentBodyNow;
                 var combinedForImages = string.IsNullOrEmpty(_cachedPrefixMarkdown)
                     ? _lastStreamingMarkdown
                     : $"{_cachedPrefixMarkdown}\n\n{_lastStreamingMarkdown}";
@@ -858,14 +987,23 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         combinedForImages,
                         localPathMetadataLookup: _services.TryLookupRemoteImageMetadata);
 
-                var nextItems = new List<IContent>(_cachedPrefixItems.Count + 3);
+                var nextItems = new List<IContent>(_cachedPrefixItems.Count + 4);
                 nextItems.AddRange(_cachedPrefixItems);
                 if (_activeTurnHeaderCard is not null)
                 {
                     nextItems.Add(_activeTurnHeaderCard);
                 }
 
-                nextItems.Add(_markdownContent);
+                if (_activeTracePanel is not null)
+                {
+                    nextItems.Add(_activeTracePanel);
+                }
+
+                if (hasContentBodyNow)
+                {
+                    nextItems.Add(_markdownContent);
+                }
+
                 nextItems.Add(EnsureFollowUpFormLocked());
                 _contentItems = [.. nextItems];
                 _isStreamingLayoutActive = true;
@@ -884,6 +1022,7 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
         _forceNextStreamingRender = false;
         _activeTurnHeaderKey = string.Empty;
         _activeTurnHeaderCard = null;
+        ResetActiveTraceStateLocked();
         _lastStreamingMarkdown = string.Empty;
         _streamingCadence.Reset();
         CancelDeferredStreamingFlushLocked();
@@ -898,11 +1037,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             _services.DataUriImageCache.MaterializeDataUri,
             _services.RemoteImageCache.ResolveOrQueue);
 
-        var reasoningOverrideSig = _reasoningExpandedByMessageId.Count == 0
-            ? string.Empty
-            : string.Join(',', _reasoningExpandedByMessageId.OrderBy(static kv => kv.Key).Select(static kv => $"{kv.Key}:{(kv.Value ? 1 : 0)}"));
+        var traceOverrideSig = RichContentBuilder.BuildTraceUiStateSignature(_reasoningExpandedByMessageId, _traceUiStatesByMessageId);
         var themeSig = SystemThemeDetector.IsSystemDarkTheme() ? "d" : "l";
-        var staticCacheKey = $"{renderFlagSig}|{themeSig}|{reasoningOverrideSig}\n{fullMarkdown}";
+        var staticCacheKey = $"{renderFlagSig}|{themeSig}|{traceOverrideSig}\n{fullMarkdown}";
         if (!_isStreamingLayoutActive && string.Equals(_lastStaticMarkdown, staticCacheKey, StringComparison.Ordinal))
         {
             return false;
@@ -927,7 +1064,9 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
             OnReasoningPanelToggled,
             prefixBannerMarkdown: session.TurnCount > global.MaxRenderedTurns
                 ? UiStrings.ChatHistoryTruncatedNotice(global.MaxRenderedTurns, session.TurnCount)
-                : null);
+                : null,
+            traceUiStates: _traceUiStatesByMessageId,
+            onTraceUiStateChanged: OnTraceUiStateChanged);
         if (structuredItems.Count == 0)
         {
             nextMarkdownBody = RichContentBuilder.PrepareProseForMarkdownContent(fullMarkdown, renderFlags);

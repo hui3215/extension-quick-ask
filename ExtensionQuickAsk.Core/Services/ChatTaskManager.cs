@@ -223,7 +223,8 @@ public sealed class ChatTaskManager : IDisposable
             lastAssistant!.Id,
             initialContent: lastAssistant.Content,
             initialReasoning: lastAssistant.ReasoningContent,
-            initialElapsedMs: lastAssistant.ElapsedMs);
+            initialElapsedMs: lastAssistant.ElapsedMs,
+            initialTraceJson: lastAssistant.ExecutionTraceJson);
 
         if (!_activeTasks.TryAdd(session.Id, entry))
         {
@@ -279,7 +280,8 @@ public sealed class ChatTaskManager : IDisposable
 
         return assistantMessage.Status == MessageStatus.Error &&
                (!string.IsNullOrWhiteSpace(assistantMessage.Content) ||
-                !string.IsNullOrWhiteSpace(assistantMessage.ReasoningContent));
+                !string.IsNullOrWhiteSpace(assistantMessage.ReasoningContent) ||
+                !string.IsNullOrWhiteSpace(assistantMessage.ExecutionTraceJson));
     }
 
     public bool RegenerateLastTurn(string sessionId)
@@ -1162,7 +1164,8 @@ public sealed class ChatTaskManager : IDisposable
             assistantMsg.Id,
             initialContent: isContinuation ? assistantMsg.Content : string.Empty,
             initialReasoning: isContinuation ? assistantMsg.ReasoningContent : null,
-            initialElapsedMs: isContinuation ? assistantMsg.ElapsedMs : 0);
+            initialElapsedMs: isContinuation ? assistantMsg.ElapsedMs : 0,
+            initialTraceJson: isContinuation ? assistantMsg.ExecutionTraceJson : null);
 
         if (preclaimedEntry is null)
         {
@@ -1412,9 +1415,9 @@ public sealed class ChatTaskManager : IDisposable
                         chunkToAppend = chunk;
                     }
 
-                    var elapsed = entry.AppendChunk(chunkToAppend, sw.ElapsedMilliseconds);
+                    var (elapsed, traceTransitioned) = entry.AppendChunk(chunkToAppend, sw.ElapsedMilliseconds);
 
-                    if (elapsed - lastUiEmitMs >= throttleMs)
+                    if (traceTransitioned || elapsed - lastUiEmitMs >= throttleMs)
                     {
                         lastUiEmitMs = elapsed;
                         NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
@@ -1438,6 +1441,11 @@ public sealed class ChatTaskManager : IDisposable
                 {
                     roundContentBuilder.Append(flushedTail);
                     entry.AppendChunk(new AiStreamChunk(AiChunkKind.Content, flushedTail), sw.ElapsedMilliseconds);
+                    NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
+                }
+
+                if (entry.CompleteActiveThinkingNode(sw.ElapsedMilliseconds))
+                {
                     NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
                 }
 
@@ -1510,13 +1518,6 @@ public sealed class ChatTaskManager : IDisposable
                     ToolCalls: roundToolCalls,
                     ReasoningContent: roundReasoningBuilder.Length > 0 ? roundReasoningBuilder.ToString() : null));
 
-                var notesSb = new StringBuilder();
-                var existingContent = entry.CreateSnapshot().CurrentContent;
-                if (existingContent.Length > 0 && !existingContent.EndsWith("\n\n", StringComparison.Ordinal))
-                {
-                    notesSb.Append(existingContent.EndsWith('\n') ? "\n" : "\n\n");
-                }
-
                 var anyMutated = false;
                 foreach (var tc in roundToolCalls)
                 {
@@ -1530,12 +1531,25 @@ public sealed class ChatTaskManager : IDisposable
                             ["ok"] = false,
                             ["error"] = CoreStrings.BlockedToolErrorJson(normalizedToolName),
                         }.ToJsonString();
-                        notesSb.Append(CoreStrings.BlockedToolDisplayNote(normalizedToolName)).Append("\n\n");
+                        var blockedNodeId = entry.BeginToolNode(
+                            new ExecutionTraceNode
+                            {
+                                Kind = ExecutionTraceNodeKind.OtherTool,
+                                Status = ExecutionTraceStatus.Failed,
+                                ToolName = normalizedToolName,
+                                Summary = normalizedToolName,
+                                StatusLabel = CoreStrings.TracePillBlocked,
+                                ErrorMessage = CoreStrings.BlockedToolErrorJson(normalizedToolName),
+                                DetailText = CoreStrings.BlockedToolErrorJson(normalizedToolName),
+                            },
+                            sw.ElapsedMilliseconds);
+                        entry.CompleteToolNode(blockedNodeId, static _ => { }, sw.ElapsedMilliseconds);
                         workingMessages.Add(new AiChatMessage(
                             ChatMessageRole.Tool,
                             errJson,
                             ToolCallId: tc.CallId,
                             ToolName: tc.Name));
+                        NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
                         continue;
                     }
 
@@ -1543,9 +1557,13 @@ public sealed class ChatTaskManager : IDisposable
 
                     if (WebSearchAiToolExecutor.IsWebSearchTool(normalizedToolName))
                     {
+                        var toolNodeId = entry.BeginToolNode(
+                            WebSearchAiToolExecutor.CreateRunningTraceNode(tc, settings.WebSearchEngine),
+                            sw.ElapsedMilliseconds);
                         entry.SetToolStatus(WebSearchAiToolExecutor.FormatRunningStatusText(tc), sw.ElapsedMilliseconds);
                         NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
 
+                        var toolSw = Stopwatch.StartNew();
                         WebSearchToolExecutionResult webResult;
                         try
                         {
@@ -1561,10 +1579,48 @@ public sealed class ChatTaskManager : IDisposable
                         }
                         finally
                         {
+                            toolSw.Stop();
                             entry.SetToolStatus(null, sw.ElapsedMilliseconds);
                         }
 
-                        notesSb.Append(webResult.DisplayNote).Append("\n\n");
+                        var measuredToolMs = webResult.ElapsedMs > 0 ? webResult.ElapsedMs : toolSw.ElapsedMilliseconds;
+                        entry.CompleteToolNode(
+                            toolNodeId,
+                            node =>
+                            {
+                                node.ElapsedMs = Math.Max(1, measuredToolMs);
+                                node.Status = webResult.Success
+                                    ? ExecutionTraceStatus.Completed
+                                    : (webResult.IsTimeout ? ExecutionTraceStatus.Timeout : ExecutionTraceStatus.Failed);
+                                node.EngineId = webResult.EngineId ?? node.EngineId;
+                                node.EngineName = webResult.EngineName ?? node.EngineName;
+                                node.Url = webResult.Url ?? node.Url;
+                                node.Host = webResult.Host ?? node.Host;
+                                node.PageTitle = webResult.PageTitle ?? node.PageTitle;
+                                node.ResultCount = webResult.ResultCount;
+                                node.CharCount = webResult.CharCount;
+                                node.TimeoutSeconds = webResult.TimeoutSeconds;
+                                node.ErrorMessage = webResult.ErrorMessage;
+                                if (!string.IsNullOrWhiteSpace(webResult.Query))
+                                {
+                                    node.Summary = webResult.Query;
+                                }
+                                else if (!string.IsNullOrWhiteSpace(webResult.Host))
+                                {
+                                    node.Summary = webResult.Host;
+                                }
+
+                                if (webResult.SearchHits is { Count: > 0 })
+                                {
+                                    node.SearchHits = [.. webResult.SearchHits];
+                                }
+
+                                node.DetailText = webResult.Success
+                                    ? webResult.PageTitle
+                                    : webResult.ErrorMessage;
+                            },
+                            sw.ElapsedMilliseconds);
+
                         workingMessages.Add(new AiChatMessage(
                             ChatMessageRole.Tool,
                             webResult.ResultJson,
@@ -1590,21 +1646,57 @@ public sealed class ChatTaskManager : IDisposable
                             // Best-effort persistence: never fail tool execution if tool trace write fails
                         }
 
+                        NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
                         continue;
                     }
 
-                    var execResult = TodoAiToolExecutor.Execute(tc, _repository, freshSession.Id, nowLocal: null, toolConfig: toolCfg);
+                    var todoNodeId = entry.BeginToolNode(
+                        TodoAiToolExecutor.CreateRunningTraceNode(tc),
+                        sw.ElapsedMilliseconds);
+                    entry.SetToolStatus(CoreStrings.ToolRunningGeneric(CoreStrings.ToolShortName(normalizedToolName)), sw.ElapsedMilliseconds);
+                    NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
+
+                    var todoSw = Stopwatch.StartNew();
+                    TodoToolExecutionResult execResult;
+                    try
+                    {
+                        execResult = TodoAiToolExecutor.Execute(tc, _repository, freshSession.Id, nowLocal: null, toolConfig: toolCfg);
+                    }
+                    finally
+                    {
+                        todoSw.Stop();
+                        entry.SetToolStatus(null, sw.ElapsedMilliseconds);
+                    }
+
                     if (execResult.MutatedTodos)
                     {
                         anyMutated = true;
                     }
 
-                    notesSb.Append(execResult.DisplayNote).Append("\n\n");
+                    entry.CompleteToolNode(
+                        todoNodeId,
+                        node =>
+                        {
+                            node.ElapsedMs = Math.Max(1, todoSw.ElapsedMilliseconds);
+                            node.Status = execResult.Success
+                                ? ExecutionTraceStatus.Completed
+                                : ExecutionTraceStatus.Failed;
+                            node.Summary = !string.IsNullOrWhiteSpace(execResult.Summary)
+                                ? execResult.Summary
+                                : node.Summary;
+                            node.DetailText = execResult.DetailText ?? execResult.ErrorMessage;
+                            node.StatusLabel = execResult.StatusLabel;
+                            node.ResultCount = execResult.ResultCount;
+                            node.ErrorMessage = execResult.ErrorMessage;
+                        },
+                        sw.ElapsedMilliseconds);
+
                     workingMessages.Add(new AiChatMessage(
                         ChatMessageRole.Tool,
                         execResult.ResultJson,
                         ToolCallId: tc.CallId,
                         ToolName: tc.Name));
+                    NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
                 }
 
                 if (round == MaxToolRounds - 1 &&
@@ -1622,7 +1714,6 @@ public sealed class ChatTaskManager : IDisposable
                     TodosChanged?.Invoke();
                 }
 
-                entry.AppendChunk(new AiStreamChunk(AiChunkKind.Content, notesSb.ToString()), sw.ElapsedMilliseconds);
                 PersistProgress(entry, MessageStatus.Streaming, null);
                 NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
             }
@@ -1713,9 +1804,9 @@ public sealed class ChatTaskManager : IDisposable
                         chunkToAppend = chunk;
                     }
 
-                    var elapsed = entry.AppendChunk(chunkToAppend, sw.ElapsedMilliseconds);
+                    var (elapsed, traceTransitioned) = entry.AppendChunk(chunkToAppend, sw.ElapsedMilliseconds);
 
-                    if (elapsed - lastUiEmitMs >= throttleMs)
+                    if (traceTransitioned || elapsed - lastUiEmitMs >= throttleMs)
                     {
                         lastUiEmitMs = elapsed;
                         NotifySessionUpdated(sessionId, SessionRunStatus.Streaming, isContentDelta: true, requiresListRefresh: false);
@@ -1764,10 +1855,12 @@ public sealed class ChatTaskManager : IDisposable
             }
 
             sw.Stop();
+            entry.FinalizeAllRunningNodes(asError: false, sw.ElapsedMilliseconds);
             entry.UpdateElapsed(sw.ElapsedMilliseconds);
             var finishedSnapshot = entry.CreateSnapshot();
             if (string.IsNullOrEmpty(finishedSnapshot.CurrentContent) &&
-                string.IsNullOrEmpty(finishedSnapshot.CurrentReasoning))
+                string.IsNullOrEmpty(finishedSnapshot.CurrentReasoning) &&
+                (finishedSnapshot.TraceNodes is null || finishedSnapshot.TraceNodes.Count == 0))
             {
                 throw new AiProviderException(
                     CoreStrings.EmptyModelResponseError(providerConfig.BaseUrl, freshSession.Model));
@@ -1798,6 +1891,7 @@ public sealed class ChatTaskManager : IDisposable
         catch (OperationCanceledException) when (entry.IsUserStopRequested || _disposed)
         {
             sw.Stop();
+            entry.FinalizeAllRunningNodes(asError: false, sw.ElapsedMilliseconds);
             entry.UpdateElapsed(sw.ElapsedMilliseconds);
             entry.SetStatus(SessionRunStatus.Paused);
 
@@ -1829,6 +1923,7 @@ public sealed class ChatTaskManager : IDisposable
         catch (Exception ex)
         {
             sw.Stop();
+            entry.FinalizeAllRunningNodes(asError: true, sw.ElapsedMilliseconds);
             entry.UpdateElapsed(sw.ElapsedMilliseconds);
             var friendlyError = ex is AiProviderException
                 ? ex.Message
@@ -1870,6 +1965,7 @@ public sealed class ChatTaskManager : IDisposable
     private void PersistProgress(ActiveTaskEntry entry, MessageStatus msgStatus, string? error)
     {
         var snap = entry.CreateSnapshot();
+        var traceJson = entry.SerializeTraceJson();
         var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         try
         {
@@ -1883,7 +1979,8 @@ public sealed class ChatTaskManager : IDisposable
                 now,
                 inputTokens: snap.InputTokens > 0 ? snap.InputTokens : null,
                 outputTokens: snap.OutputTokens > 0 ? snap.OutputTokens : null,
-                cachedTokens: snap.CachedTokens > 0 ? snap.CachedTokens : null);
+                cachedTokens: snap.CachedTokens > 0 ? snap.CachedTokens : null,
+                executionTraceJson: traceJson);
         }
         catch
         {
@@ -2226,11 +2323,18 @@ public sealed class ChatTaskManager : IDisposable
         private readonly Lock _lock = new();
         private readonly StringBuilder _content;
         private readonly StringBuilder _reasoning;
+        private readonly List<ExecutionTraceNode> _traceNodes;
         private readonly long _baseElapsedMs;
         private readonly CancellationTokenSource _cts = new();
         private SessionRunStatus _status = SessionRunStatus.Pending;
         private string? _error;
         private string? _activeToolStatus;
+        private ExecutionTraceNode? _activeThinkingNode;
+        private StringBuilder? _activeThinkingBuffer;
+        private long _activeThinkingStartDeltaMs;
+        private bool _activeThinkingHeadlineLocked;
+        private int _nextNodeSeq;
+        private int _traceRevision;
         private long _currentElapsedMs;
         private int _inputTokens;
         private int _outputTokens;
@@ -2243,12 +2347,15 @@ public sealed class ChatTaskManager : IDisposable
             long messageId,
             string initialContent,
             string? initialReasoning,
-            long initialElapsedMs)
+            long initialElapsedMs,
+            string? initialTraceJson = null)
         {
             SessionId = sessionId;
             MessageId = messageId;
             _content = new StringBuilder(initialContent ?? string.Empty);
             _reasoning = new StringBuilder(initialReasoning ?? string.Empty);
+            _traceNodes = ExecutionTraceCodec.Deserialize(initialTraceJson);
+            _nextNodeSeq = _traceNodes.Count;
             _baseElapsedMs = initialElapsedMs;
             _currentElapsedMs = initialElapsedMs;
         }
@@ -2321,22 +2428,151 @@ public sealed class ChatTaskManager : IDisposable
             }
         }
 
-        public long AppendChunk(AiStreamChunk chunk, long deltaMs)
+        public (long ElapsedMs, bool TraceTransitioned) AppendChunk(AiStreamChunk chunk, long deltaMs)
         {
             lock (_lock)
             {
+                var transitioned = false;
                 if (chunk.Kind == AiChunkKind.Reasoning)
                 {
                     _reasoning.Append(chunk.Text);
+                    if (_activeThinkingNode is null)
+                    {
+                        _activeThinkingStartDeltaMs = deltaMs;
+                        _activeThinkingBuffer = new StringBuilder(Math.Max(64, chunk.Text.Length * 2));
+                        _activeThinkingBuffer.Append(chunk.Text);
+                        var initialText = _activeThinkingBuffer.ToString();
+                        var headlineReady = ExecutionTraceHelper.IsThinkingHeadlineReady(initialText);
+                        _activeThinkingHeadlineLocked = headlineReady;
+                        _activeThinkingNode = new ExecutionTraceNode
+                        {
+                            Id = $"t{++_nextNodeSeq}",
+                            Kind = ExecutionTraceNodeKind.Thinking,
+                            Status = ExecutionTraceStatus.Running,
+                            DetailText = initialText,
+                            Summary = headlineReady
+                                ? ExecutionTraceHelper.ExtractThinkingHeadline(initialText, isRunning: true)
+                                : CoreStrings.TraceThinkingRunningFallback,
+                            ElapsedMs = 0,
+                        };
+                        _traceNodes.Add(_activeThinkingNode);
+                        _traceRevision++;
+                        transitioned = true;
+                    }
+                    else
+                    {
+                        _activeThinkingBuffer!.Append(chunk.Text);
+                        var full = _activeThinkingBuffer.ToString();
+                        _activeThinkingNode.DetailText = full;
+                        if (!_activeThinkingHeadlineLocked && ExecutionTraceHelper.IsThinkingHeadlineReady(full))
+                        {
+                            _activeThinkingHeadlineLocked = true;
+                            var nextHeadline = ExecutionTraceHelper.ExtractThinkingHeadline(full, isRunning: true);
+                            if (!string.Equals(_activeThinkingNode.Summary, nextHeadline, StringComparison.Ordinal))
+                            {
+                                _activeThinkingNode.Summary = nextHeadline;
+                                _traceRevision++;
+                            }
+                        }
+
+                        _activeThinkingNode.ElapsedMs = Math.Max(0, deltaMs - _activeThinkingStartDeltaMs);
+                    }
                 }
                 else
                 {
+                    if (_activeThinkingNode is not null)
+                    {
+                        CompleteActiveThinkingNodeLocked(deltaMs);
+                        transitioned = true;
+                    }
+
                     _content.Append(chunk.Text);
                 }
 
                 _deltaOutputChars += chunk.Text.Length;
                 _currentElapsedMs = _baseElapsedMs + deltaMs;
-                return _currentElapsedMs;
+                return (_currentElapsedMs, transitioned);
+            }
+        }
+
+        public bool CompleteActiveThinkingNode(long deltaMs)
+        {
+            lock (_lock)
+            {
+                _currentElapsedMs = _baseElapsedMs + deltaMs;
+                return CompleteActiveThinkingNodeLocked(deltaMs);
+            }
+        }
+
+        public string BeginToolNode(ExecutionTraceNode node, long deltaMs)
+        {
+            lock (_lock)
+            {
+                CompleteActiveThinkingNodeLocked(deltaMs);
+                var prefix = node.Kind switch
+                {
+                    ExecutionTraceNodeKind.WebSearch => "ws",
+                    ExecutionTraceNodeKind.WebFetch => "wf",
+                    ExecutionTraceNodeKind.TodoTool => "td",
+                    _ => "tl",
+                };
+                node.Id = $"{prefix}{++_nextNodeSeq}";
+                _traceNodes.Add(node);
+                _traceRevision++;
+                _currentElapsedMs = _baseElapsedMs + deltaMs;
+                return node.Id;
+            }
+        }
+
+        public void CompleteToolNode(string nodeId, Action<ExecutionTraceNode> updater, long deltaMs)
+        {
+            lock (_lock)
+            {
+                for (var i = _traceNodes.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(_traceNodes[i].Id, nodeId, StringComparison.Ordinal))
+                    {
+                        updater(_traceNodes[i]);
+                        break;
+                    }
+                }
+
+                _traceRevision++;
+                _currentElapsedMs = _baseElapsedMs + deltaMs;
+            }
+        }
+
+        public void FinalizeAllRunningNodes(bool asError, long deltaMs)
+        {
+            lock (_lock)
+            {
+                CompleteActiveThinkingNodeLocked(deltaMs);
+                var changed = false;
+                for (var i = 0; i < _traceNodes.Count; i++)
+                {
+                    if (_traceNodes[i].Status == ExecutionTraceStatus.Running)
+                    {
+                        _traceNodes[i].Status = asError
+                            ? ExecutionTraceStatus.Failed
+                            : ExecutionTraceStatus.Completed;
+                        changed = true;
+                    }
+                }
+
+                if (changed)
+                {
+                    _traceRevision++;
+                }
+
+                _currentElapsedMs = _baseElapsedMs + deltaMs;
+            }
+        }
+
+        public string? SerializeTraceJson()
+        {
+            lock (_lock)
+            {
+                return ExecutionTraceCodec.Serialize(_traceNodes);
             }
         }
 
@@ -2365,6 +2601,9 @@ public sealed class ChatTaskManager : IDisposable
         {
             lock (_lock)
             {
+                IReadOnlyList<ExecutionTraceNode>? clonedTrace = _traceNodes.Count > 0
+                    ? _traceNodes.Select(static n => n.Clone()).ToList()
+                    : null;
                 return new ChatRuntimeSnapshot(
                     SessionId,
                     MessageId,
@@ -2376,8 +2615,29 @@ public sealed class ChatTaskManager : IDisposable
                     _inputTokens,
                     _outputTokens,
                     _cachedTokens,
-                    _activeToolStatus);
+                    _activeToolStatus,
+                    clonedTrace,
+                    _traceRevision);
             }
+        }
+
+        private bool CompleteActiveThinkingNodeLocked(long deltaMs)
+        {
+            if (_activeThinkingNode is null)
+            {
+                return false;
+            }
+
+            var full = _activeThinkingBuffer?.ToString().Trim() ?? _activeThinkingNode.DetailText ?? string.Empty;
+            _activeThinkingNode.DetailText = full;
+            _activeThinkingNode.Summary = ExecutionTraceHelper.ExtractThinkingHeadline(full, isRunning: false);
+            _activeThinkingNode.ElapsedMs = Math.Max(100, deltaMs - _activeThinkingStartDeltaMs);
+            _activeThinkingNode.Status = ExecutionTraceStatus.Completed;
+            _activeThinkingNode = null;
+            _activeThinkingBuffer = null;
+            _activeThinkingHeadlineLocked = false;
+            _traceRevision++;
+            return true;
         }
 
         public void Dispose()

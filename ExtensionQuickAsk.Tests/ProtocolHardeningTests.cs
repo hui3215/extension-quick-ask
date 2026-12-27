@@ -17,71 +17,77 @@ public sealed class ProtocolHardeningTests
     [Fact]
     public async Task StreamingSplitTimeout_ActiveSlowStream_OutlivesConnectAndIdleTimeoutAcrossAllProviders()
     {
-        // 6 chunks x 75ms = ~375ms total (> 200ms connect timeout & > 180ms idle timeout).
+        // 9 chunks x 100ms = ~800ms total (> 450ms connect timeout & > 550ms idle timeout),
+        // leaving 450ms headroom per chunk so busy CI runners never trigger false idle timeouts.
         // Because each chunk refreshes the idle timer, all providers must complete cleanly.
-        var openAiChunks = Enumerable.Range(1, 6)
+        var openAiChunks = Enumerable.Range(1, 9)
             .Select(i => $"data: {{\"choices\":[{{\"delta\":{{\"content\":\"O{i}\"}}}}]}}\n\n")
             .Append("data: [DONE]\n\n")
             .ToArray();
 
-        using var openAiClient = CreateClient((_, _) => CreateStreamResponse(new PacedChunkStream(openAiChunks, delayMs: 75)));
-        var openAi = new OpenAiCompatibleProvider(_ => openAiClient)
-        {
-            ConnectTimeoutOverride = TimeSpan.FromMilliseconds(200),
-            StreamIdleTimeoutOverride = TimeSpan.FromMilliseconds(220),
-        };
-
-        var oText = await CollectContentAsync(openAi, AiProviderMetadata.CreateDefaultConfig(AiProviderType.OpenAI), "gpt-4.1-mini", "sk-test");
-        Assert.Equal("O1O2O3O4O5O6", oText);
-
-        var anthropicChunks = Enumerable.Range(1, 6)
+        var anthropicChunks = Enumerable.Range(1, 9)
             .Select(i => $"event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"A{i}\"}}}}\n\n")
             .Append("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
             .ToArray();
 
-        using var antClient = CreateClient((_, _) => CreateStreamResponse(new PacedChunkStream(anthropicChunks, delayMs: 75)));
-        var anthropic = new AnthropicProvider(_ => antClient)
-        {
-            ConnectTimeoutOverride = TimeSpan.FromMilliseconds(200),
-            StreamIdleTimeoutOverride = TimeSpan.FromMilliseconds(220),
-        };
-
-        var aText = await CollectContentAsync(anthropic, AiProviderMetadata.CreateDefaultConfig(AiProviderType.Anthropic), "claude-sonnet-4-6", "sk-ant-test");
-        Assert.Equal("A1A2A3A4A5A6", aText);
-
-        var geminiChunks = Enumerable.Range(1, 6)
+        var geminiChunks = Enumerable.Range(1, 9)
             .Select(i => $"data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"G{i}\"}}]}}}}]}}\n\n")
             .ToArray();
 
-        using var gemClient = CreateClient((_, _) => CreateStreamResponse(new PacedChunkStream(geminiChunks, delayMs: 75)));
-        var gemini = new GeminiProvider(_ => gemClient)
+        using var openAiClient = CreateClient((_, _) => CreateStreamResponse(new PacedChunkStream(openAiChunks, delayMs: 100)));
+        var openAi = new OpenAiCompatibleProvider(_ => openAiClient)
         {
-            ConnectTimeoutOverride = TimeSpan.FromMilliseconds(200),
-            StreamIdleTimeoutOverride = TimeSpan.FromMilliseconds(220),
+            ConnectTimeoutOverride = TimeSpan.FromMilliseconds(450),
+            StreamIdleTimeoutOverride = TimeSpan.FromMilliseconds(550),
         };
 
-        var gText = await CollectContentAsync(gemini, AiProviderMetadata.CreateDefaultConfig(AiProviderType.Gemini), "gemini-2.5-flash", "AIza-test");
-        Assert.Equal("G1G2G3G4G5G6", gText);
+        using var antClient = CreateClient((_, _) => CreateStreamResponse(new PacedChunkStream(anthropicChunks, delayMs: 100)));
+        var anthropic = new AnthropicProvider(_ => antClient)
+        {
+            ConnectTimeoutOverride = TimeSpan.FromMilliseconds(450),
+            StreamIdleTimeoutOverride = TimeSpan.FromMilliseconds(550),
+        };
+
+        using var gemClient = CreateClient((_, _) => CreateStreamResponse(new PacedChunkStream(geminiChunks, delayMs: 100)));
+        var gemini = new GeminiProvider(_ => gemClient)
+        {
+            ConnectTimeoutOverride = TimeSpan.FromMilliseconds(450),
+            StreamIdleTimeoutOverride = TimeSpan.FromMilliseconds(550),
+        };
+
+        var oTask = CollectContentAsync(openAi, AiProviderMetadata.CreateDefaultConfig(AiProviderType.OpenAI), "gpt-4.1-mini", "sk-test");
+        var aTask = CollectContentAsync(anthropic, AiProviderMetadata.CreateDefaultConfig(AiProviderType.Anthropic), "claude-sonnet-4-6", "sk-ant-test");
+        var gTask = CollectContentAsync(gemini, AiProviderMetadata.CreateDefaultConfig(AiProviderType.Gemini), "gemini-2.5-flash", "AIza-test");
+
+        var results = await Task.WhenAll(oTask, aTask, gTask);
+        Assert.Equal("O1O2O3O4O5O6O7O8O9", results[0]);
+        Assert.Equal("A1A2A3A4A5A6A7A8A9", results[1]);
+        Assert.Equal("G1G2G3G4G5G6G7G8G9", results[2]);
     }
 
     [Fact]
     public async Task StreamingSplitTimeout_SseHeartbeatComments_ResetIdleTimer()
     {
+        // 8 delayed intervals x 95ms = ~760ms total (> 450ms connect & > 500ms idle timeout),
+        // giving >400ms headroom per interval against CI scheduler jitter.
         var chunksWithHeartbeats = new[]
         {
             ": keep-alive 1\n\n",
             ": keep-alive 2\n\n",
             ": keep-alive 3\n\n",
             ": keep-alive 4\n\n",
+            ": keep-alive 5\n\n",
+            ": keep-alive 6\n\n",
+            ": keep-alive 7\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"心跳保活成功\"}}]}\n\n",
             "data: [DONE]\n\n",
         };
 
-        using var client = CreateClient((_, _) => CreateStreamResponse(new PacedChunkStream(chunksWithHeartbeats, delayMs: 70)));
+        using var client = CreateClient((_, _) => CreateStreamResponse(new PacedChunkStream(chunksWithHeartbeats, delayMs: 95)));
         var provider = new DeepSeekProvider(_ => client)
         {
-            ConnectTimeoutOverride = TimeSpan.FromMilliseconds(220),
-            StreamIdleTimeoutOverride = TimeSpan.FromMilliseconds(220),
+            ConnectTimeoutOverride = TimeSpan.FromMilliseconds(450),
+            StreamIdleTimeoutOverride = TimeSpan.FromMilliseconds(500),
         };
 
         var text = await CollectContentAsync(provider, AiProviderMetadata.CreateDefaultConfig(AiProviderType.DeepSeek), "deepseek-reasoner", "sk-ds-test");

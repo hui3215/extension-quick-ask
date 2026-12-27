@@ -107,6 +107,9 @@
          feel free to disable this if needed -->
     <PublishTrimmed>true</PublishTrimmed>
 
+    <!-- Avoid Mono.Cecil NativePdbWriter (ISymUnmanagedWriter2.Close) 0xC0000005 crashes in ILLink on Windows -->
+    <TrimmerRemoveSymbols>true</TrimmerRemoveSymbols>
+
     <!-- In release, also ignore the aforementioned ILLink warning -->
     <ILLinkTreatWarningsAsErrors>false</ILLinkTreatWarningsAsErrors>
   </PropertyGroup>

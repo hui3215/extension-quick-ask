@@ -234,6 +234,18 @@ public static partial class CoreStrings
         ? string.Create(CultureInfo.InvariantCulture, $"{count} 个网页抓取失败")
         : string.Create(CultureInfo.InvariantCulture, $"{count} webpages failed");
 
+    public static string TraceSkippedTimeoutWebpages(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"已跳过 {count} 个超时网页")
+        : (count == 1 ? "Skipped 1 timed-out webpage" : string.Create(CultureInfo.InvariantCulture, $"Skipped {count} timed-out webpages"));
+
+    public static string TraceSkippedFailedWebpages(int count) => AppLocalization.IsZh
+        ? string.Create(CultureInfo.InvariantCulture, $"已跳过 {count} 个失败网页")
+        : (count == 1 ? "Skipped 1 failed webpage" : string.Create(CultureInfo.InvariantCulture, $"Skipped {count} failed webpages"));
+
+    public static string TraceDetailsMetaLabel => AppLocalization.T("详情", "Details");
+    public static string TraceQuoteQuery(string query) => AppLocalization.IsZh ? $"「{query}」" : $"\"{query}\"";
+    public static string TraceDefaultSearchTag => AppLocalization.T("联网搜索", "Web Search");
+
     public static string TracePillTimeout(int timeoutSeconds) => timeoutSeconds > 0
         ? (AppLocalization.IsZh
             ? string.Create(CultureInfo.InvariantCulture, $"超时 {timeoutSeconds}s")

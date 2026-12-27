@@ -791,18 +791,19 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                         totalElapsedMs: live.ElapsedMs,
                         defaultExpanded: true,
                         uiState: traceUiState,
-                        onUiStateChanged: OnTraceUiStateChanged);
+                        onUiStateChanged: OnTraceUiStateChanged,
+                        leadingHeader: activeHeaderInfo);
                     _lastLiveTraceRevision = live.TraceRevision;
                     _lastLiveTraceRunning = isTraceRunning;
                     _lastLiveTraceTickMs = nowTick;
                     traceSlotChanged = true;
                 }
-                else if (_lastLiveTraceRevision != live.TraceRevision || _lastLiveTraceRunning != isTraceRunning)
+                else if (_lastLiveTraceRevision != live.TraceRevision || _lastLiveTraceRunning != isTraceRunning || headerChanged)
                 {
                     const long MinTraceUpdateIntervalMs = 280;
                     var elapsedSinceTraceUpdate = nowTick - _lastLiveTraceTickMs;
                     var transitioningToCalm = _lastLiveTraceRunning && !isTraceRunning;
-                    if (transitioningToCalm || elapsedSinceTraceUpdate >= MinTraceUpdateIntervalMs)
+                    if (transitioningToCalm || headerChanged || elapsedSinceTraceUpdate >= MinTraceUpdateIntervalMs)
                     {
                         _lastLiveTraceRevision = live.TraceRevision;
                         _lastLiveTraceRunning = isTraceRunning;
@@ -812,7 +813,8 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                             isRunning: isTraceRunning,
                             MessageStatus.Streaming,
                             live.ElapsedMs,
-                            defaultExpanded: true);
+                            defaultExpanded: true,
+                            leadingHeader: activeHeaderInfo);
                         if (nextTracePayload is not null)
                         {
                             tracePanelToUpdate = _activeTracePanel;
@@ -947,14 +949,13 @@ internal sealed partial class NewSessionPage : ContentPage, IDisposable
                 _lastStaticMarkdown = string.Empty;
                 var nextItems = new List<IContent>(prefixItems.Count + 4);
                 nextItems.AddRange(prefixItems);
-                if (_activeTurnHeaderCard is not null)
-                {
-                    nextItems.Add(_activeTurnHeaderCard);
-                }
-
                 if (_activeTracePanel is not null)
                 {
                     nextItems.Add(_activeTracePanel);
+                }
+                else if (_activeTurnHeaderCard is not null)
+                {
+                    nextItems.Add(_activeTurnHeaderCard);
                 }
 
                 if (hasContentBodyNow)

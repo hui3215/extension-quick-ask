@@ -98,21 +98,21 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
             AssertValidPng(ReadFileUriBytes(palette.HeaderChevronUpUri), 48, 48);
             AssertValidPng(ReadFileUriBytes(palette.RowChevronDownUri), 48, 48);
 
-            // Timeline rail + dot sprites (16x34 DIP: static 3x = 48x102 transparent PNG, active glow 2x = 32x68 GIF)
+            // Timeline rail + dot sprites (16x28 DIP: static 3x = 48x84 transparent PNG, active glow 2x = 32x56 GIF)
             var purpleDotBytes = ReadFileUriBytes(store.GetTimelineDotUri(TraceDotColor.Purple, hasTopRail: false, hasBottomRail: true, isActivePulse: false, isDark));
-            AssertValidPng(purpleDotBytes, 48, 102);
+            AssertValidPng(purpleDotBytes, 48, 84);
             Assert.Equal(0, SamplePngPixel(purpleDotBytes, 0, 0).A);
             if (isDark)
             {
                 // Verify exact center pixel RGB matches #9B84E8 (155, 132, 232), guarding ARGB channel order
-                var (r, g, b, a) = SamplePngPixel(purpleDotBytes, 24, 51);
+                var (r, g, b, a) = SamplePngPixel(purpleDotBytes, 24, 42);
                 Assert.Equal(255, a);
                 Assert.InRange(r, 152, 158);
                 Assert.InRange(g, 129, 135);
                 Assert.InRange(b, 229, 235);
 
                 var emeraldDotBytes = ReadFileUriBytes(store.GetTimelineDotUri(TraceDotColor.Emerald, hasTopRail: true, hasBottomRail: true, isActivePulse: false, isDark: true));
-                var (er, eg, eb, ea) = SamplePngPixel(emeraldDotBytes, 24, 51);
+                var (er, eg, eb, ea) = SamplePngPixel(emeraldDotBytes, 24, 42);
                 Assert.Equal(255, ea);
                 Assert.InRange(er, 49, 55);
                 Assert.InRange(eg, 196, 202);
@@ -122,27 +122,51 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
             AssertValidAnimatedGif(
                 ReadFileUriBytes(store.GetTimelineDotUri(TraceDotColor.Blue, hasTopRail: true, hasBottomRail: false, isActivePulse: true, isDark)),
                 32,
-                68,
+                56,
                 minFrames: 20);
 
-            // Transparent height struts guaranteeing full-height rounded WinUI 3 hover backgrounds (34px header, 32px row)
+            // Unified 16x28 spine icon sprites (48x84 static 3x PNG, 32x56 animated/play-once 2x GIF)
+            var globeSpineBytes = ReadFileUriBytes(store.GetSpineIconUri(TraceSpineIconKind.WebFetchDone, hasTopRail: true, hasBottomRail: true, isDark));
+            AssertValidPng(globeSpineBytes, 48, 84);
+            Assert.Equal(0, SamplePngPixel(globeSpineBytes, 0, 0).A);
+            AssertValidPlayOnceGif(
+                ReadFileUriBytes(store.GetSpineIconUri(TraceSpineIconKind.WebFetchDone, hasTopRail: true, hasBottomRail: true, isDark, animateCompletion: true)),
+                32,
+                56,
+                minFrames: 12);
+            AssertValidAnimatedGif(
+                ReadFileUriBytes(store.GetSpineIconUri(TraceSpineIconKind.Thinking, hasTopRail: false, hasBottomRail: true, isDark, isActivePulse: true)),
+                32,
+                56,
+                minFrames: 20);
+            AssertValidAnimatedGif(
+                ReadFileUriBytes(store.GetSpineIconUri(TraceSpineIconKind.WebFetchRunning, hasTopRail: true, hasBottomRail: false, isDark, isActivePulse: true)),
+                32,
+                56,
+                minFrames: 20);
+
+            // Transparent height struts guaranteeing full-height rounded WinUI 3 hover backgrounds (24px expanded header, 26px row)
             var headerStrutBytes = ReadFileUriBytes(palette.HeaderHeightStrutUri);
-            AssertValidPng(headerStrutBytes, 1, 34);
-            Assert.Equal(0, SamplePngPixel(headerStrutBytes, 0, 17).A);
+            AssertValidPng(headerStrutBytes, 1, 24);
+            Assert.Equal(0, SamplePngPixel(headerStrutBytes, 0, 12).A);
             var rowStrutBytes = ReadFileUriBytes(palette.RowHeightStrutUri);
-            AssertValidPng(rowStrutBytes, 1, 32);
-            Assert.Equal(0, SamplePngPixel(rowStrutBytes, 0, 16).A);
+            AssertValidPng(rowStrutBytes, 1, 26);
+            Assert.Equal(0, SamplePngPixel(rowStrutBytes, 0, 13).A);
+
+            // Compact turn index badge (#2)
+            var turnBadge = store.GetTurnIndexBadge(2, isDark);
+            AssertValidPng(ReadFileUriBytes(turnBadge.Uri), turnBadge.WidthDip * 3, turnBadge.HeightDip * 3);
 
             // Play-once entrance & completion animations (NO NETSCAPE2.0 loop block -> plays once and holds final frame!)
             AssertValidPlayOnceGif(
                 ReadFileUriBytes(store.GetTimelineDotUri(TraceDotColor.Emerald, hasTopRail: true, hasBottomRail: true, isActivePulse: false, isDark, animateEntrance: true)),
                 32,
-                68,
+                56,
                 minFrames: 12);
             AssertValidPlayOnceGif(
                 ReadFileUriBytes(store.GetTimelineDotUri(TraceDotColor.Emerald, hasTopRail: true, hasBottomRail: true, isActivePulse: false, isDark, animateCompletion: true)),
                 32,
-                68,
+                56,
                 minFrames: 12);
             AssertValidPlayOnceGif(
                 ReadFileUriBytes(palette.HeaderDoneCheckEnterGifUri),
@@ -194,7 +218,9 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
             Host = "evil.invalid",
         });
 
-        // 1. Collapsed card omits timeline rows & horizontal divider
+        // 1. Collapsed card uses a 0-padding outer roundedCorners clip shell around the 36px bordered clickable
+        // Header Container (spacing="large" -> Button Margin={-12,-12,-12,-12}) so BOTH hover AND WinUI 3
+        // PointerDownThemeAnimation press stay 100% clipped to smooth 8px rounded corners with zero overflow!
         var collapsed = ExecutionTraceCardBuilder.Build(
             nodes,
             new ExecutionTraceCardOptions(
@@ -210,9 +236,23 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
         {
             Assert.Equal("AdaptiveCard", tDoc.RootElement.GetProperty("type").GetString());
             Assert.Equal("1.5", tDoc.RootElement.GetProperty("version").GetString());
+            var outerCard = tDoc.RootElement.GetProperty("body")[0];
+            Assert.Equal("Container", outerCard.GetProperty("type").GetString());
+            Assert.Equal("default", outerCard.GetProperty("style").GetString());
+            Assert.True(outerCard.GetProperty("roundedCorners").GetBoolean());
+            Assert.False(outerCard.TryGetProperty("showBorder", out _), "Collapsed outer clip Container must stay 0-padding (showBorder=false) so inner 12px button overhang stays rounded during PointerDownThemeAnimation.");
+            Assert.False(outerCard.TryGetProperty("selectAction", out _), "Outer clip Container must NOT carry selectAction (WinUI 3 WrapInTouchTarget would overflow past border).");
+            var headerItem = outerCard.GetProperty("items")[0];
+            Assert.Equal("Container", headerItem.GetProperty("type").GetString());
+            Assert.True(headerItem.GetProperty("roundedCorners").GetBoolean());
+            Assert.True(headerItem.GetProperty("showBorder").GetBoolean());
+            Assert.Equal("large", headerItem.GetProperty("spacing").GetString());
+            Assert.True(headerItem.TryGetProperty("selectAction", out _));
+            AssertNoRichTextBlockInsideSelectActionContainer(tDoc.RootElement, insideSelectAction: false);
         }
 
         Assert.DoesNotContain("toggle_trace_row", collapsed.TemplateJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("strut_1x24.png", collapsed.TemplateJson, StringComparison.Ordinal);
         Assert.Contains("正在思考与检索 · 2 次思考 · 1 次搜索 · 5 个网页", collapsed.DataJson, StringComparison.Ordinal);
 
         // 2. Expanded card with multiple row drawers open (Thinking, WebSearch, Grouped Timeout)
@@ -241,14 +281,40 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
             Assert.Equal("AdaptiveCard", tDoc.RootElement.GetProperty("type").GetString());
         }
 
-        // Strict Adaptive Card invariants: native emphasis rounded border shell, full-height hover pills, zero backgroundImage tiles
-        Assert.Contains("\"style\":\"emphasis\"", expanded.TemplateJson, StringComparison.Ordinal);
+        // Strict Adaptive Card invariants: native compact default rounded border shell, identical 36px header height
+        // in collapsed & expanded, 0-padding rounded row clip shell + fullWidth Container(spacing="large") so both
+        // hover AND PointerDownThemeAnimation press stay 100% rounded, zero backgroundImage tiles
+        using (var expDoc = JsonDocument.Parse(expanded.TemplateJson))
+        {
+            var outerExpanded = expDoc.RootElement.GetProperty("body")[0];
+            Assert.True(outerExpanded.GetProperty("showBorder").GetBoolean());
+            Assert.False(outerExpanded.TryGetProperty("selectAction", out _));
+            var expHeader = outerExpanded.GetProperty("items")[0];
+            Assert.Equal("Container", expHeader.GetProperty("type").GetString());
+            Assert.Equal("medium", expHeader.GetProperty("spacing").GetString());
+            Assert.True(expHeader.TryGetProperty("selectAction", out _));
+            var expBody = outerExpanded.GetProperty("items")[1];
+            Assert.True(expBody.GetProperty("separator").GetBoolean());
+            Assert.Equal("medium", expBody.GetProperty("spacing").GetString());
+
+            // Verify first interactive timeline row uses 0-padding rounded Container -> Container(spacing="large", selectAction)
+            var firstRow = expBody.GetProperty("items")[0];
+            var rowPillClip = firstRow.GetProperty("columns")[3].GetProperty("items")[0];
+            Assert.Equal("Container", rowPillClip.GetProperty("type").GetString());
+            Assert.True(rowPillClip.GetProperty("roundedCorners").GetBoolean());
+            Assert.False(rowPillClip.TryGetProperty("showBorder", out _));
+            var rowClickable = rowPillClip.GetProperty("items")[0];
+            Assert.Equal("Container", rowClickable.GetProperty("type").GetString());
+            Assert.Equal("large", rowClickable.GetProperty("spacing").GetString());
+            Assert.Equal("26px", rowClickable.GetProperty("minHeight").GetString());
+            Assert.True(rowClickable.TryGetProperty("selectAction", out _));
+        }
+
+        Assert.Contains("\"style\":\"default\"", expanded.TemplateJson, StringComparison.Ordinal);
         Assert.Contains("\"roundedCorners\":true", expanded.TemplateJson, StringComparison.Ordinal);
         Assert.Contains("\"showBorder\":true", expanded.TemplateJson, StringComparison.Ordinal);
-        Assert.Contains("\"minHeight\":\"34px\"", expanded.TemplateJson, StringComparison.Ordinal);
-        Assert.Contains("\"minHeight\":\"32px\"", expanded.TemplateJson, StringComparison.Ordinal);
-        Assert.Contains("strut_1x34.png", expanded.TemplateJson, StringComparison.Ordinal);
-        Assert.Contains("strut_1x32.png", expanded.TemplateJson, StringComparison.Ordinal);
+        Assert.Contains("\"minHeight\":\"26px\"", expanded.TemplateJson, StringComparison.Ordinal);
+        Assert.Contains("strut_1x26.png", expanded.TemplateJson, StringComparison.Ordinal);
         Assert.DoesNotContain("\"backgroundImage\"", expanded.TemplateJson, StringComparison.Ordinal);
         Assert.DoesNotContain("\"type\":\"TextBlock\"", expanded.TemplateJson, StringComparison.Ordinal);
         Assert.DoesNotContain("\"highlight\":true", expanded.TemplateJson, StringComparison.Ordinal);
@@ -265,18 +331,49 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
                 IsRunning: true,
                 MessageStatus: MessageStatus.Streaming,
                 TotalElapsedMs: 95_500,
-                AssetStore: store));
+                AssetStore: store,
+                LeadingHeader: new AssistantHeaderInfo("deepseek-flash", "file:///C:/cache/ds.png", "4.2s · 286 tok · 112 tok/s")));
         using (var closedDoc = JsonDocument.Parse(rowsClosed.TemplateJson))
         {
             AssertNoTextRunHasSelectAction(closedDoc.RootElement);
             AssertNoRichTextBlockInsideSelectActionContainer(closedDoc.RootElement, insideSelectAction: false);
         }
 
-        // Verify DirectWrite click-through label PNGs are valid 3x transparent PNGs & cleanly ellipsize long strings
+        Assert.Contains("file:///C:/cache/ds.png", rowsClosed.TemplateJson, StringComparison.Ordinal);
+        Assert.Contains("deepseek-flash", rowsClosed.DataJson, StringComparison.Ordinal);
+        Assert.Contains("4.2s · 286 tok · 112 tok/s", rowsClosed.DataJson, StringComparison.Ordinal);
+
+        // Verify TrailingProse merges directly below the timeline card with spacing="medium" (≈18px) and disjoint DataJson bindings
+        var compiledProse = AdaptiveMarkdownCompiler.Compile("第一段回复包含 ${safe_expr}。\n\n1. 要点一\n2. 要点二");
+        var mergedCard = ExecutionTraceCardBuilder.Build(
+            nodes,
+            new ExecutionTraceCardOptions(
+                IsDark: true,
+                IsCardExpanded: false,
+                IsRunning: false,
+                MessageStatus: MessageStatus.Complete,
+                TotalElapsedMs: 8700,
+                AssetStore: store,
+                LeadingHeader: new AssistantHeaderInfo("deepseek-flash", "file:///C:/cache/ds.png", "8.7s · 448 tok · 52 tok/s"),
+                TrailingProse: compiledProse.Segments[0]));
+        using (var mergedDoc = JsonDocument.Parse(mergedCard.TemplateJson))
+        using (var mergedData = JsonDocument.Parse(mergedCard.DataJson))
+        {
+            var body = mergedDoc.RootElement.GetProperty("body");
+            Assert.True(body.GetArrayLength() >= 3, "Merged card should contain header, timeline bar, and spliced prose blocks.");
+            Assert.Equal("medium", body[2].GetProperty("spacing").GetString());
+            AssertNoRichTextBlockInsideSelectActionContainer(mergedDoc.RootElement, insideSelectAction: false);
+            Assert.Equal("第一段回复包含 ${safe_expr}。", mergedData.RootElement.GetProperty("t0").GetString());
+        }
+
+        Assert.DoesNotContain("${safe_expr}", mergedCard.TemplateJson, StringComparison.Ordinal);
+
+        // Verify DirectWrite click-through label PNGs with inline badge are valid 3x transparent PNGs & cleanly ellipsize long strings
         var longLabel = store.GetTextLineAsset(
             [new TraceTextRun(new string('W', 160), ExtensionQuickAsk.Core.Charts.ChartColor.FromHex("#F0F0F4"), Bold: true)],
             isDark: true,
-            maxWidthDip: 320);
+            maxWidthDip: 320,
+            leadingBadge: new TraceInlineBadge("Bing RSS", TraceInlineBadgeVariant.Cyan));
         Assert.InRange(longLabel.WidthDip, 16, 320);
         Assert.Equal(ExecutionTraceAssetStore.LabelHeightDip, longLabel.HeightDip);
         var longLabelBytes = ReadFileUriBytes(longLabel.Uri);
@@ -287,13 +384,13 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
         Assert.Contains("https://www.eso.org/public/images/eso0932a/", expanded.TemplateJson, StringComparison.Ordinal);
         Assert.DoesNotContain("javascript:alert(1)", expanded.TemplateJson, StringComparison.Ordinal);
 
-        // Expanded drawers include copy thinking action, grouped failed URLs, and running pill GIF
+        // Expanded drawers include copy thinking action, grouped failed URLs, unified spine icons, and running pill GIF
         Assert.Contains(ExecutionTraceCardBuilder.ActionCopyThinking, expanded.TemplateJson, StringComparison.Ordinal);
         Assert.Contains("pill_anim_blue_d_", expanded.TemplateJson, StringComparison.Ordinal);
-        Assert.Contains("dot_anim_blue_", expanded.TemplateJson, StringComparison.Ordinal);
+        Assert.Contains("spn_web_run_", expanded.TemplateJson, StringComparison.Ordinal);
         Assert.Contains("hdr_spin_d.gif", expanded.TemplateJson, StringComparison.Ordinal);
-        Assert.Contains("3 个网页抓取超时", expanded.DataJson, StringComparison.Ordinal);
-        Assert.Contains("(wikimedia / wikipedia)", expanded.DataJson, StringComparison.Ordinal);
+        Assert.Contains("已跳过 3 个超时网页", expanded.DataJson, StringComparison.Ordinal);
+        Assert.Contains("wikimedia / wikipedia", expanded.DataJson, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -568,16 +665,42 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
                 JustCompletedRowIds: new HashSet<string>(StringComparer.Ordinal) { rows[4].RowId },
                 AnimateHeaderCompletion: true));
 
-        // Entering search row uses Bing entrance GIF + dot entrance GIF
-        Assert.Contains("ico_eng_bing_enter_d.gif", payload.TemplateJson, StringComparison.Ordinal);
-        Assert.Contains("dot_enter_cyan_11_d.gif", payload.TemplateJson, StringComparison.Ordinal);
-        // Just-completed WebFetch row uses completion dot ripple + pill entrance sheen GIF
-        Assert.Contains("dot_done_emerald_11_d.gif", payload.TemplateJson, StringComparison.Ordinal);
-        Assert.Contains("pill_enter_emerald_d_", payload.TemplateJson, StringComparison.Ordinal);
+        // Entering search row uses Bing spine entrance GIF (official logo animated on unified spine!)
+        Assert.Contains("spn_eng_bing_enter_11_d.gif", payload.TemplateJson, StringComparison.Ordinal);
+        // Just-completed WebFetch row uses emerald globe completion ripple GIF on unified spine!
+        Assert.Contains("spn_web_done_11_d.gif", payload.TemplateJson, StringComparison.Ordinal);
         // Header completion checkmark animates
         Assert.Contains("hdr_ok_enter_d.gif", payload.TemplateJson, StringComparison.Ordinal);
-        // Already-settled Row 0 (Thinking) stays on static PNG!
-        Assert.Contains("dot_purple_01_d.png", payload.TemplateJson, StringComparison.Ordinal);
+        // Already-settled Row 0 (Thinking) stays on static spine PNG!
+        Assert.Contains("spn_think_01_d.png", payload.TemplateJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CompactTurnCardBuilder_BuildsSafeUserPromptBar()
+    {
+        using var zhScope = AppLocalization.BeginScope(AppLanguage.ZhCn);
+        var store = new ExecutionTraceAssetStore(CreateTempDir());
+
+        // Compact User Prompt Bar isolates ${expr} in DataJson and uses rounded bordered container
+        var promptCard = CompactTurnCardBuilder.BuildUserPromptCard(
+            turnIndex: 2,
+            promptText: "帮我解释 Java 21 ${virtual_threads}",
+            isDark: true,
+            assetStore: store);
+
+        using (var tDoc = JsonDocument.Parse(promptCard.TemplateJson))
+        using (var dDoc = JsonDocument.Parse(promptCard.DataJson))
+        {
+            Assert.Equal("AdaptiveCard", tDoc.RootElement.GetProperty("type").GetString());
+            Assert.Equal("#2", dDoc.RootElement.GetProperty("turnTag").GetString());
+            Assert.Equal("帮我解释 Java 21 ${virtual_threads}", dDoc.RootElement.GetProperty("prompt").GetString());
+        }
+
+        Assert.Contains("\"roundedCorners\":true", promptCard.TemplateJson, StringComparison.Ordinal);
+        Assert.Contains("\"showBorder\":true", promptCard.TemplateJson, StringComparison.Ordinal);
+        Assert.Contains("turnidx_2_d.png", promptCard.TemplateJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("${virtual_threads}", promptCard.TemplateJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"type\":\"TextBlock\"", promptCard.TemplateJson, StringComparison.Ordinal);
     }
 
     private static void AssertNoTextRunHasSelectAction(JsonElement element)

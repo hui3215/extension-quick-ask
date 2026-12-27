@@ -473,27 +473,41 @@ public static class AdaptiveMarkdownCompiler
             tw.WriteStartArray("items");
             tw.WriteStartObject();
             tw.WriteString("type", "RichTextBlock");
+            tw.WriteString("spacing", "none");
             tw.WriteStartArray("inlines");
+            WriteSimpleTextRun(tw, header.ModelLabel, new InlineStyleState(Bold: true, FontSize: "default"));
+            tw.WriteEndArray();
+            tw.WriteEndObject();
+            tw.WriteEndArray();
+            tw.WriteEndObject();
 
-            WriteSimpleTextRun(tw, header.ModelLabel, new InlineStyleState(Bold: true, FontSize: "medium"));
             if (!string.IsNullOrWhiteSpace(header.MetricsText))
             {
-                WriteSimpleTextRun(tw, "  ", new InlineStyleState(FontSize: "medium"));
+                tw.WriteStartObject();
+                tw.WriteString("type", "Column");
+                tw.WriteString("width", "auto");
+                tw.WriteString("spacing", "small");
+                tw.WriteString("verticalContentAlignment", "center");
+                tw.WriteStartArray("items");
+                tw.WriteStartObject();
+                tw.WriteString("type", "RichTextBlock");
+                tw.WriteString("horizontalAlignment", "right");
+                tw.WriteString("spacing", "none");
+                tw.WriteStartArray("inlines");
                 WriteSimpleTextRun(
                     tw,
                     header.MetricsText!,
-                    new InlineStyleState(Bold: true, Monospace: true, Color: "good"));
+                    new InlineStyleState(Monospace: true, Subtle: true, FontSize: "small"));
+                tw.WriteEndArray();
+                tw.WriteEndObject();
+                tw.WriteEndArray();
+                tw.WriteEndObject();
             }
 
             tw.WriteEndArray();
             tw.WriteEndObject();
-            tw.WriteEndArray();
-            tw.WriteEndObject();
 
-            tw.WriteEndArray();
-            tw.WriteEndObject();
-
-            _elementCount += string.IsNullOrWhiteSpace(header.BrandIconUri) ? 2 : 3;
+            _elementCount += 2 + (string.IsNullOrWhiteSpace(header.BrandIconUri) ? 0 : 1) + (string.IsNullOrWhiteSpace(header.MetricsText) ? 0 : 1);
             _hasContent = true;
         }
 
@@ -635,7 +649,7 @@ public static class AdaptiveMarkdownCompiler
                 3 => "medium",
                 _ => "default",
             };
-            var spacing = isFirst ? "none" : (heading.Level <= 2 ? "large" : "medium");
+            var spacing = isFirst ? "none" : (heading.Level <= 2 ? "medium" : "small");
 
             tw.WriteStartObject();
             tw.WriteString("type", "RichTextBlock");
@@ -656,7 +670,7 @@ public static class AdaptiveMarkdownCompiler
 
             tw.WriteStartObject();
             tw.WriteString("type", "RichTextBlock");
-            tw.WriteString("spacing", isFirst ? "none" : "medium");
+            tw.WriteString("spacing", isFirst ? "none" : "small");
             tw.WriteStartArray("inlines");
             WriteInlines(tw, paragraph.Inline, InlineStyleState.Default);
             tw.WriteEndArray();
@@ -670,7 +684,7 @@ public static class AdaptiveMarkdownCompiler
             tw.WriteStartObject();
             tw.WriteString("type", "RichTextBlock");
             tw.WriteBoolean("separator", true);
-            tw.WriteString("spacing", "large");
+            tw.WriteString("spacing", "medium");
             tw.WriteStartArray("inlines");
             tw.WriteStartObject();
             tw.WriteString("type", "TextRun");

@@ -28,6 +28,33 @@ public enum TracePillVariant
     Red = 4,
 }
 
+public enum TraceSpineIconKind
+{
+    Thinking = 0,
+    WebSearch = 1,
+    WarningTimeout = 2,
+    Error = 3,
+    WebFetchDone = 4,
+    WebFetchRunning = 5,
+    TodoCheck = 6,
+    TodoList = 7,
+    TodoEdit = 8,
+    GenericTool = 9,
+}
+
+public enum TraceInlineBadgeVariant
+{
+    Purple = 0,
+    Cyan = 1,
+    Emerald = 2,
+    Amber = 3,
+    Slate = 4,
+}
+
+public sealed record TraceInlineBadge(
+    string Text,
+    TraceInlineBadgeVariant Variant);
+
 public sealed record TracePillAsset(
     string Uri,
     int WidthDip,
@@ -38,7 +65,7 @@ public sealed record TraceTextRun(
     ChartColor Color,
     bool Bold = false,
     bool Monospace = false,
-    float FontSize = 12.2f);
+    float FontSize = 12.0f);
 
 public sealed record ExecutionTracePalette(
     bool IsDark,
@@ -72,21 +99,23 @@ public sealed record ExecutionTracePalette(
     string ToolGenericIconEnterGifUri);
 
 /// <summary>
-/// Generates and disk-caches crisp transparent HiDPI micro-PNGs, official rasterized web search
-/// engine brand logos, looping active indicators, and smooth play-once entrance/completion GIF89a
-/// animations calibrated for Command Palette's native Adaptive Card 1.5 <c>emphasis</c> surface.
+/// Generates and disk-caches crisp transparent HiDPI micro-PNGs, unified timeline spine icon
+/// sprites, official rasterized web search engine brand logos, inline semantic pill badges,
+/// compact turn badges/footer action chips, looping active indicators, and smooth play-once
+/// entrance/completion GIF89a animations calibrated for Command Palette's Adaptive Card 1.5 surface.
 /// </summary>
 public sealed class ExecutionTraceAssetStore
 {
     public const int RailColumnWidthDip = 16;
-    public const int RailRowHeightDip = 34;
-    public const int HeaderHitHeightDip = 34;
-    public const int RowHitHeightDip = 32;
-    public const int StaticPillHeightDip = 22;
-    public const int RunningPillHeightDip = 22;
+    public const int RailRowHeightDip = 28;
+    public const int HeaderHitHeightDip = 24;
+    public const int HeaderLabelHeightDip = 18;
+    public const int RowHitHeightDip = 26;
+    public const int StaticPillHeightDip = 20;
+    public const int RunningPillHeightDip = 20;
     public const int LabelHeightDip = 20;
 
-    private const string AssetVersion = "trace_v3";
+    private const string AssetVersion = "trace_v5";
     private const int MaxCachedLabelFiles = 550;
     private const int LabelPruneTargetFiles = 400;
 
@@ -128,8 +157,8 @@ public sealed class ExecutionTraceAssetStore
 
         return new ExecutionTracePalette(
             IsDark: isDark,
-            HeaderHeightStrutUri: GetOrCreatePng("strut_1x34", () => RenderTransparentPng(1, HeaderHitHeightDip)),
-            RowHeightStrutUri: GetOrCreatePng("strut_1x32", () => RenderTransparentPng(1, RowHitHeightDip)),
+            HeaderHeightStrutUri: GetOrCreatePng("strut_1x24", () => RenderTransparentPng(1, HeaderHitHeightDip)),
+            RowHeightStrutUri: GetOrCreatePng("strut_1x26", () => RenderTransparentPng(1, RowHitHeightDip)),
             HeaderSpinnerGifUri: GetOrCreateGif($"hdr_spin_{t}", () => RenderHeaderSpinnerGif(isDark)),
             HeaderDoneCheckUri: GetOrCreatePng($"hdr_ok_{t}", () => RenderHeaderStatusIcon(isDark, HeaderIconKind.DoneCheck)),
             HeaderDoneCheckEnterGifUri: GetOrCreateGif($"hdr_ok_enter_{t}", () => RenderIconEntranceGif(RenderHeaderStatusIcon(isDark, HeaderIconKind.DoneCheck), isDark)),
@@ -324,23 +353,200 @@ public sealed class ExecutionTraceAssetStore
     }
 
     /// <summary>
-    /// Renders a single-line multi-run transparent 3x HiDPI DirectWrite label PNG so clickable
-    /// header &amp; timeline rows pass 100% of pointer hover and click events straight through to the
-    /// parent <c>Container.selectAction</c> without WinUI 3 <c>RichTextBlock</c> click-swallowing
-    /// or forced <c>Hyperlink</c> underlines.
+    /// Renders a unified 16x28 DIP left-spine icon sprite (vertical 1px top/bottom rail with crisp
+    /// cutout around a centered 14x14 DIP semantic icon or official web search engine brand logo),
+    /// supporting looping active states and play-once 50fps entrance/completion animations.
+    /// </summary>
+    public string GetSpineIconUri(
+        TraceSpineIconKind kind,
+        bool hasTopRail,
+        bool hasBottomRail,
+        bool isDark,
+        string? searchEngineId = null,
+        string? searchEngineName = null,
+        bool isActivePulse = false,
+        bool animateEntrance = false,
+        bool animateCompletion = false)
+    {
+        var t = isDark ? "d" : "l";
+        var railTag = $"{(hasTopRail ? '1' : '0')}{(hasBottomRail ? '1' : '0')}";
+
+        if (kind == TraceSpineIconKind.Thinking && isActivePulse)
+        {
+            return GetOrCreateGif(
+                $"spn_think_anim_{railTag}_{t}",
+                () => RenderSpineSparkleActiveGif(hasTopRail, hasBottomRail, isDark));
+        }
+
+        if (kind == TraceSpineIconKind.WebFetchRunning || (kind == TraceSpineIconKind.WebFetchDone && isActivePulse))
+        {
+            return GetOrCreateGif(
+                $"spn_web_run_{railTag}_{t}",
+                () => RenderAnimatedTimelineDotGif(TraceDotColor.Blue, hasTopRail, hasBottomRail, isDark));
+        }
+
+        if (kind == TraceSpineIconKind.WebSearch)
+        {
+            var brandId = ExecutionTraceHelper.ResolveSearchEngineBrandId(searchEngineId, searchEngineName);
+            if (!string.IsNullOrEmpty(brandId))
+            {
+                var relSvg = GetSearchEngineRelativeSvgPath(brandId, isDark);
+                if (!string.IsNullOrEmpty(relSvg))
+                {
+                    var fullSvgPath = Path.Combine(_assetsBaseDirectory, relSvg);
+                    if (File.Exists(fullSvgPath))
+                    {
+                        var staticSpine = TryGetOrCreatePng($"spn_eng_{brandId}_{railTag}_{t}", () =>
+                        {
+                            try
+                            {
+                                var svgBytes = File.ReadAllBytes(fullSvgPath);
+                                var iconPng = BrandIconPngRenderer.RasterizeSvgBytesToPng(svgBytes, pixelSize: 42);
+                                return iconPng is { Length: > 40 }
+                                    ? CompositeIconOnSpinePng(iconPng, hasTopRail, hasBottomRail, isDark)
+                                    : null;
+                            }
+                            catch
+                            {
+                                return null;
+                            }
+                        });
+
+                        if (staticSpine is not null)
+                        {
+                            if (!animateEntrance && !animateCompletion)
+                            {
+                                return staticSpine;
+                            }
+
+                            var animTag = animateEntrance ? "enter" : "done";
+                            return GetOrCreateGif(
+                                $"spn_eng_{brandId}_{animTag}_{railTag}_{t}",
+                                () =>
+                                {
+                                    var svgBytes = File.ReadAllBytes(fullSvgPath);
+                                    var iconPng = BrandIconPngRenderer.RasterizeSvgBytesToPng(svgBytes, pixelSize: 42)
+                                        ?? RenderSearchIcon(isDark);
+                                    return RenderSpineIconAnimatedGif(
+                                        iconPng,
+                                        hasTopRail,
+                                        hasBottomRail,
+                                        GetDotRgb(TraceDotColor.Cyan, isDark),
+                                        isDark,
+                                        isCompletionRipple: !animateEntrance);
+                                });
+                        }
+                    }
+                }
+            }
+        }
+
+        var (keyPrefix, dotColor) = kind switch
+        {
+            TraceSpineIconKind.Thinking => ("spn_think", TraceDotColor.Purple),
+            TraceSpineIconKind.WebSearch => ("spn_srch", TraceDotColor.Cyan),
+            TraceSpineIconKind.WarningTimeout => ("spn_warn", TraceDotColor.Amber),
+            TraceSpineIconKind.Error => ("spn_err", TraceDotColor.Red),
+            TraceSpineIconKind.WebFetchDone => ("spn_web", TraceDotColor.Emerald),
+            TraceSpineIconKind.TodoCheck => ("spn_tdok", TraceDotColor.Emerald),
+            TraceSpineIconKind.TodoList => ("spn_tdls", TraceDotColor.Blue),
+            TraceSpineIconKind.TodoEdit => ("spn_tded", TraceDotColor.Purple),
+            _ => ("spn_tool", TraceDotColor.Emerald),
+        };
+
+        byte[] RenderRawIcon() => kind switch
+        {
+            TraceSpineIconKind.Thinking => RenderSparkleIcon(isDark),
+            TraceSpineIconKind.WebSearch => RenderSearchIcon(isDark),
+            TraceSpineIconKind.WarningTimeout => RenderWarningCircleIcon(isDark),
+            TraceSpineIconKind.Error => RenderErrorIcon(isDark),
+            TraceSpineIconKind.WebFetchDone => RenderGlobeIcon(isDark),
+            TraceSpineIconKind.TodoCheck => RenderTodoIcon(isDark, TodoIconKind.Check),
+            TraceSpineIconKind.TodoList => RenderTodoIcon(isDark, TodoIconKind.List),
+            TraceSpineIconKind.TodoEdit => RenderTodoIcon(isDark, TodoIconKind.Edit),
+            _ => RenderTodoIcon(isDark, TodoIconKind.Wrench),
+        };
+
+        if (animateEntrance)
+        {
+            return GetOrCreateGif(
+                $"{keyPrefix}_enter_{railTag}_{t}",
+                () => RenderSpineIconAnimatedGif(
+                    RenderRawIcon(),
+                    hasTopRail,
+                    hasBottomRail,
+                    GetDotRgb(dotColor, isDark),
+                    isDark,
+                    isCompletionRipple: false));
+        }
+
+        if (animateCompletion)
+        {
+            return GetOrCreateGif(
+                $"{keyPrefix}_done_{railTag}_{t}",
+                () => RenderSpineIconAnimatedGif(
+                    RenderRawIcon(),
+                    hasTopRail,
+                    hasBottomRail,
+                    GetDotRgb(dotColor, isDark),
+                    isDark,
+                    isCompletionRipple: true));
+        }
+
+        return GetOrCreatePng(
+            $"{keyPrefix}_{railTag}_{t}",
+            () => CompositeIconOnSpinePng(RenderRawIcon(), hasTopRail, hasBottomRail, isDark));
+    }
+
+    /// <summary>
+    /// Renders a compact rounded turn-index pill badge (<c>#1</c>, <c>#2</c>, ...) at 3x HiDPI
+    /// for the compact User Prompt Bar.
+    /// </summary>
+    public TracePillAsset GetTurnIndexBadge(int turnIndex, bool isDark)
+    {
+        var label = $"#{Math.Max(1, turnIndex)}";
+        var t = isDark ? "d" : "l";
+        var cacheKey = $"turnidx_{t}_{label}";
+        if (_pillCache.TryGetValue(cacheKey, out var cached) && File.Exists(new Uri(cached.Uri).LocalPath))
+        {
+            return cached;
+        }
+
+        const int heightDip = 20;
+        var widthDip = MeasureTurnIndexBadgeWidthDip(label);
+        var uri = GetOrCreatePng(
+            $"turnidx_{Math.Max(1, turnIndex)}_{t}",
+            () => RenderTurnIndexBadgePng(label, isDark, widthDip, heightDip));
+        var asset = new TracePillAsset(uri, widthDip, heightDip);
+        _pillCache[cacheKey] = asset;
+        return asset;
+    }
+
+    /// <summary>
+    /// Renders a single-line multi-run transparent 3x HiDPI DirectWrite label PNG (with an optional
+    /// crisp rounded inline semantic pill badge on the left) so clickable header &amp; timeline rows
+    /// pass 100% of pointer hover and click events straight through to the parent
+    /// <c>Container.selectAction</c> without WinUI 3 <c>RichTextBlock</c> click-swallowing or
+    /// forced <c>Hyperlink</c> underlines.
     /// </summary>
     public TracePillAsset GetTextLineAsset(
         IReadOnlyList<TraceTextRun> runs,
         bool isDark,
         int maxWidthDip = 480,
-        int heightDip = LabelHeightDip)
+        int heightDip = LabelHeightDip,
+        TraceInlineBadge? leadingBadge = null)
     {
         ArgumentNullException.ThrowIfNull(runs);
         var safeMaxW = Math.Clamp(maxWidthDip, 32, 720);
         var safeH = Math.Clamp(heightDip, 16, 36);
 
-        var keySb = new StringBuilder(128);
+        var keySb = new StringBuilder(144);
         keySb.Append(isDark ? 'd' : 'l').Append('|').Append(safeMaxW).Append('|').Append(safeH);
+        if (leadingBadge is not null && !string.IsNullOrWhiteSpace(leadingBadge.Text))
+        {
+            keySb.Append("|B:").Append((int)leadingBadge.Variant).Append(':').Append(leadingBadge.Text);
+        }
+
         for (var i = 0; i < runs.Count; i++)
         {
             var r = runs[i];
@@ -359,10 +565,21 @@ public sealed class ExecutionTraceAssetStore
             return cached;
         }
 
-        var (fittedRuns, widthDip) = FitTextLineRuns(runs, safeMaxW);
+        var badgeWidthDip = 0f;
+        const float badgeGapDip = 7.0f;
+        var hasBadge = leadingBadge is not null && !string.IsNullOrWhiteSpace(leadingBadge.Text);
+        if (hasBadge)
+        {
+            badgeWidthDip = MeasureInlineBadgeWidthDip(leadingBadge!.Text);
+        }
+
+        var reservedPrefix = hasBadge ? badgeWidthDip + badgeGapDip : 0f;
+        var textMaxWidth = Math.Max(20, safeMaxW - (int)MathF.Ceiling(reservedPrefix));
+        var (fittedRuns, textWidthDip) = FitTextLineRuns(runs, textMaxWidth);
+        var totalWidthDip = Math.Clamp((int)MathF.Ceiling(reservedPrefix) + textWidthDip, 16, safeMaxW);
         var hash = ShortHash(cacheKey);
         var t = isDark ? "d" : "l";
-        var filePath = Path.Combine(_labelsDirectory, $"lbl_{t}_{widthDip}x{safeH}_{hash}.png");
+        var filePath = Path.Combine(_labelsDirectory, $"lbl_{t}_{totalWidthDip}x{safeH}_{hash}.png");
 
         if (!File.Exists(filePath) || new FileInfo(filePath).Length < 40)
         {
@@ -371,7 +588,14 @@ public sealed class ExecutionTraceAssetStore
                 if (!File.Exists(filePath) || new FileInfo(filePath).Length < 40)
                 {
                     Directory.CreateDirectory(_labelsDirectory);
-                    var bytes = RenderTextLinePng(fittedRuns, widthDip, safeH);
+                    var bytes = RenderTextLinePng(
+                        fittedRuns,
+                        totalWidthDip,
+                        safeH,
+                        isDark,
+                        hasBadge ? leadingBadge : null,
+                        badgeWidthDip,
+                        badgeGapDip);
                     var tmp = $"{filePath}.{Guid.NewGuid():N}.tmp";
                     File.WriteAllBytes(tmp, bytes);
                     File.Move(tmp, filePath, overwrite: true);
@@ -385,7 +609,7 @@ public sealed class ExecutionTraceAssetStore
             }
         }
 
-        var asset = new TracePillAsset(new Uri(filePath, UriKind.Absolute).AbsoluteUri, widthDip, safeH);
+        var asset = new TracePillAsset(new Uri(filePath, UriKind.Absolute).AbsoluteUri, totalWidthDip, safeH);
         _pillCache[cacheKey] = asset;
         return asset;
     }
@@ -500,13 +724,41 @@ public sealed class ExecutionTraceAssetStore
     private static byte[] RenderTextLinePng(
         List<(TraceTextRun Run, ChartFont Font, float Width)> fittedRuns,
         int widthDip,
-        int heightDip)
+        int heightDip,
+        bool isDark,
+        TraceInlineBadge? leadingBadge,
+        float badgeWidthDip,
+        float badgeGapDip)
     {
         using var canvas = DiagramCanvasFactory.CreateDiagramCanvas(widthDip, heightDip, dpiScale: 3.0f);
         canvas.Clear(ChartColor.Transparent);
 
         var curX = 0.5f;
         var midY = heightDip * 0.5f;
+
+        if (leadingBadge is not null && badgeWidthDip > 0f)
+        {
+            var (fill, border, text) = GetInlineBadgeColors(leadingBadge.Variant, isDark);
+            const float badgeH = 17.4f;
+            var badgeY = (heightDip - badgeH) * 0.5f;
+            var badgeRect = new ChartRect(curX, badgeY, badgeWidthDip, badgeH);
+            var radius = ChartCornerRadius.Uniform(4.0f);
+            canvas.FillRoundedRect(badgeRect, radius, fill);
+            canvas.StrokeRoundedRect(badgeRect, radius, new ChartStrokeStyle(border, 0.95f));
+
+            var badgeFont = new ChartFont(NativeDirect2DCanvas.ResolvedUiFontFamily, Size: 10.6f, Bold: false);
+            canvas.DrawText(
+                leadingBadge.Text.Trim(),
+                curX + (badgeWidthDip * 0.5f),
+                midY + 0.1f,
+                badgeFont,
+                text,
+                ChartTextAlign.Center,
+                ChartVerticalAlign.Middle);
+
+            curX += badgeWidthDip + badgeGapDip;
+        }
+
         for (var i = 0; i < fittedRuns.Count; i++)
         {
             var (run, font, width) = fittedRuns[i];
@@ -520,6 +772,109 @@ public sealed class ExecutionTraceAssetStore
                 ChartVerticalAlign.Middle);
             curX += width;
         }
+
+        return canvas.EncodePng();
+    }
+
+    private static float MeasureInlineBadgeWidthDip(string text)
+    {
+        var clean = text.Trim();
+        try
+        {
+            using var canvas = DiagramCanvasFactory.CreateDiagramCanvas(180, 24, dpiScale: 1.0f);
+            var font = new ChartFont(NativeDirect2DCanvas.ResolvedUiFontFamily, Size: 10.6f, Bold: false);
+            var w = canvas.MeasureText(clean, font).Width;
+            return Math.Clamp(MathF.Ceiling(w + 11.5f), 32f, 128f);
+        }
+        catch
+        {
+            return Math.Clamp((clean.Length * 9f) + 12f, 32f, 128f);
+        }
+    }
+
+    private static (ChartColor Fill, ChartColor Border, ChartColor Text) GetInlineBadgeColors(
+        TraceInlineBadgeVariant variant,
+        bool isDark) => (variant, isDark) switch
+    {
+        (TraceInlineBadgeVariant.Purple, true) => (
+            ChartColor.FromHex("#2B2340"),
+            ChartColor.FromHex("#4E3E7A"),
+            ChartColor.FromHex("#C4B5FD")),
+        (TraceInlineBadgeVariant.Purple, false) => (
+            ChartColor.FromHex("#F3EEFF"),
+            ChartColor.FromHex("#D6C6FA"),
+            ChartColor.FromHex("#6D28D9")),
+        (TraceInlineBadgeVariant.Cyan, true) => (
+            ChartColor.FromHex("#192D3E"),
+            ChartColor.FromHex("#285675"),
+            ChartColor.FromHex("#67C8F5")),
+        (TraceInlineBadgeVariant.Cyan, false) => (
+            ChartColor.FromHex("#ECFAFF"),
+            ChartColor.FromHex("#9DDDF8"),
+            ChartColor.FromHex("#0369A1")),
+        (TraceInlineBadgeVariant.Emerald, true) => (
+            ChartColor.FromHex("#1A332D"),
+            ChartColor.FromHex("#24604F"),
+            ChartColor.FromHex("#34D399")),
+        (TraceInlineBadgeVariant.Emerald, false) => (
+            ChartColor.FromHex("#ECFDF5"),
+            ChartColor.FromHex("#A7F3D0"),
+            ChartColor.FromHex("#059669")),
+        (TraceInlineBadgeVariant.Amber, true) => (
+            ChartColor.FromHex("#382C1B"),
+            ChartColor.FromHex("#6E501E"),
+            ChartColor.FromHex("#F0B93A")),
+        (TraceInlineBadgeVariant.Amber, false) => (
+            ChartColor.FromHex("#FEF7E6"),
+            ChartColor.FromHex("#E8C56E"),
+            ChartColor.FromHex("#9A6700")),
+        (_, true) => (
+            ChartColor.FromHex("#282A33"),
+            ChartColor.FromHex("#434756"),
+            ChartColor.FromHex("#CBD5E1")),
+        _ => (
+            ChartColor.FromHex("#F1F5F9"),
+            ChartColor.FromHex("#CBD5E1"),
+            ChartColor.FromHex("#475569")),
+    };
+
+    private static int MeasureTurnIndexBadgeWidthDip(string label)
+    {
+        try
+        {
+            using var canvas = DiagramCanvasFactory.CreateDiagramCanvas(96, 24, dpiScale: 1.0f);
+            var font = new ChartFont("Consolas", Size: 11.0f, Bold: true);
+            return Math.Clamp((int)MathF.Ceiling(canvas.MeasureText(label, font).Width + 12f), 26, 48);
+        }
+        catch
+        {
+            return Math.Clamp((label.Length * 7) + 12, 26, 48);
+        }
+    }
+
+    private static byte[] RenderTurnIndexBadgePng(string label, bool isDark, int widthDip, int heightDip)
+    {
+        using var canvas = DiagramCanvasFactory.CreateDiagramCanvas(widthDip, heightDip, dpiScale: 3.0f);
+        canvas.Clear(ChartColor.Transparent);
+
+        var fill = ChartColor.FromHex(isDark ? "#2A2A32" : "#ECECF1");
+        var border = ChartColor.FromHex(isDark ? "#3F3F49" : "#D4D4DC");
+        var text = ChartColor.FromHex(isDark ? "#9E9EAA" : "#52525B");
+
+        var rect = new ChartRect(0.6f, 0.8f, widthDip - 1.2f, heightDip - 1.6f);
+        var radius = ChartCornerRadius.Uniform(4.5f);
+        canvas.FillRoundedRect(rect, radius, fill);
+        canvas.StrokeRoundedRect(rect, radius, new ChartStrokeStyle(border, 1.0f));
+
+        var font = new ChartFont("Consolas", Size: 10.8f, Bold: true);
+        canvas.DrawText(
+            label,
+            x: widthDip * 0.5f,
+            y: (heightDip * 0.5f) + 0.2f,
+            font,
+            text,
+            ChartTextAlign.Center,
+            ChartVerticalAlign.Middle);
 
         return canvas.EncodePng();
     }
@@ -622,12 +977,12 @@ public sealed class ExecutionTraceAssetStore
     }
 
     /// <summary>
-    /// Anti-aliasing edge matte matching Command Palette's native Adaptive Card <c>emphasis</c>
-    /// container fill (<c>#2B2B2C</c> dark, <c>#F4F4F5</c> light). Exterior pixels of all GIFs
-    /// remain 100% transparent (<c>index 0</c>) so no solid box ever appears on any surface.
+    /// Anti-aliasing edge matte matching Command Palette's native Adaptive Card <c>default</c>
+    /// bordered container surface (<c>#1F1F20</c> dark, <c>#FAFAFC</c> light). Exterior pixels of
+    /// all GIFs remain 100% transparent (<c>index 0</c>) so no solid box ever appears on any surface.
     /// </summary>
     private static (float R, float G, float B) GetEmphasisMatteRgb(bool isDark) =>
-        isDark ? (43f, 43f, 44f) : (244f, 244f, 245f);
+        isDark ? (31f, 31f, 32f) : (250f, 250f, 252f);
 
     private static (float R, float G, float B) GetRailRgb(bool isDark) =>
         isDark ? (68f, 68f, 74f) : (210f, 210f, 218f);
@@ -884,10 +1239,9 @@ public sealed class ExecutionTraceAssetStore
         {
             case HeaderIconKind.DoneCheck:
             {
+                // Sleek minimalist emerald checkmark aligned dead-center over the vertical spine
                 var strokeCol = ChartColor.FromHex(isDark ? "#34D399" : "#059669");
-                var fillCol = ChartColor.FromHex(isDark ? "#1C342E" : "#ECFDF5");
-                canvas.DrawCircle(new ChartPoint(8f, 8f), 6.5f, fillCol, new ChartStrokeStyle(strokeCol, 1.3f));
-                canvas.DrawCheckmark(new ChartRect(4.4f, 4.6f, 7.2f, 6.8f), strokeCol, 1.55f);
+                canvas.DrawCheckmark(new ChartRect(3.4f, 4.0f, 9.2f, 8.2f), strokeCol, 1.85f);
                 break;
             }
 
@@ -1599,6 +1953,390 @@ public sealed class ExecutionTraceAssetStore
         var handle = new DiagramPath().MoveTo(10.4f, 10.4f).LineTo(13.8f, 13.8f);
         canvas.StrokePath(handle, new DiagramStrokeStyle(col, 1.55f, StartCap: DiagramLineCap.Round, EndCap: DiagramLineCap.Round));
         return canvas.EncodePng();
+    }
+
+    private static byte[] RenderWarningCircleIcon(bool isDark)
+    {
+        using var canvas = DiagramCanvasFactory.CreateDiagramCanvas(16, 16, dpiScale: 3.0f);
+        canvas.Clear(ChartColor.Transparent);
+
+        var col = ChartColor.FromHex(isDark ? "#E6B33D" : "#B45309");
+        canvas.DrawCircle(new ChartPoint(8.0f, 8.0f), 5.8f, fill: null, new ChartStrokeStyle(col, 1.35f));
+        var line = new DiagramPath().MoveTo(8.0f, 4.8f).LineTo(8.0f, 8.6f);
+        canvas.StrokePath(line, new DiagramStrokeStyle(col, 1.45f, StartCap: DiagramLineCap.Round, EndCap: DiagramLineCap.Round));
+        canvas.DrawCircle(new ChartPoint(8.0f, 11.1f), 0.85f, col);
+        return canvas.EncodePng();
+    }
+
+    private static byte[] RenderGlobeIcon(bool isDark)
+    {
+        using var canvas = DiagramCanvasFactory.CreateDiagramCanvas(16, 16, dpiScale: 3.0f);
+        canvas.Clear(ChartColor.Transparent);
+
+        var col = ChartColor.FromHex(isDark ? "#34D399" : "#059669");
+        const float cx = 8.0f;
+        const float cy = 8.0f;
+        const float r = 5.8f;
+
+        canvas.DrawCircle(new ChartPoint(cx, cy), r, fill: null, new ChartStrokeStyle(col, 1.25f));
+
+        // Vertical meridian ellipse + subtle equator & latitude arcs
+        var thinStroke = new DiagramStrokeStyle(col, 1.05f, StartCap: DiagramLineCap.Round, EndCap: DiagramLineCap.Round);
+        var leftMeridian = new DiagramPath()
+            .MoveTo(cx, cy - r)
+            .QuadTo(cx - 3.6f, cy, cx, cy + r);
+        var rightMeridian = new DiagramPath()
+            .MoveTo(cx, cy - r)
+            .QuadTo(cx + 3.6f, cy, cx, cy + r);
+        canvas.StrokePath(leftMeridian, thinStroke);
+        canvas.StrokePath(rightMeridian, thinStroke);
+        canvas.DrawLine(new ChartPoint(cx - r + 0.4f, cy), new ChartPoint(cx + r - 0.4f, cy), new ChartStrokeStyle(col, 1.05f));
+
+        var upperLat = new DiagramPath()
+            .MoveTo(cx - 4.7f, cy - 2.7f)
+            .QuadTo(cx, cy - 1.7f, cx + 4.7f, cy - 2.7f);
+        var lowerLat = new DiagramPath()
+            .MoveTo(cx - 4.7f, cy + 2.7f)
+            .QuadTo(cx, cy + 1.7f, cx + 4.7f, cy + 2.7f);
+        canvas.StrokePath(upperLat, thinStroke);
+        canvas.StrokePath(lowerLat, thinStroke);
+
+        return canvas.EncodePng();
+    }
+
+    /// <summary>
+    /// Composites any 16x16 / 42x42 icon PNG centered inside a 16x28 DIP @ 3x (48x84 px) unified
+    /// timeline spine sprite with crisp 1px top/bottom vertical rails and a clean 1.5px cutout gap.
+    /// </summary>
+    private static byte[] CompositeIconOnSpinePng(
+        byte[] iconPngBytes,
+        bool hasTopRail,
+        bool hasBottomRail,
+        bool isDark)
+    {
+        const int w = RailColumnWidthDip * 3; // 48px
+        const int h = RailRowHeightDip * 3;   // 84px
+        const int iconBox = 42;               // 14 DIP @ 3x -> leaves 1.5px cutout above/below icon
+        const int iconX0 = (w - iconBox) / 2; // 3px
+        const int iconY0 = (h - iconBox) / 2; // 21px
+        const int topRailEndY = 17;           // y = 0..5.7 DIP
+        const int botRailStartY = 67;         // y = 22.3..28.0 DIP
+
+        var rgba = new byte[w * h * 4];
+        var (rr, rg, rb) = GetRailRgb(isDark);
+        var railR = (byte)rr;
+        var railG = (byte)rg;
+        var railB = (byte)rb;
+
+        // Draw crisp 1px (3 physical px @ 3x) vertical spine segments
+        for (var py = 0; py < h; py++)
+        {
+            var drawRail = (hasTopRail && py < topRailEndY) || (hasBottomRail && py >= botRailStartY);
+            if (!drawRail)
+            {
+                continue;
+            }
+
+            for (var px = 23; px <= 24; px++)
+            {
+                var off = ((py * w) + px) * 4;
+                rgba[off] = railR;
+                rgba[off + 1] = railG;
+                rgba[off + 2] = railB;
+                rgba[off + 3] = 255;
+            }
+        }
+
+        // Bilinearly composite the icon cleanly centered at (iconX0, iconY0)
+        var (srcW, srcH, srcRgba) = DecodeRgbaPng(iconPngBytes);
+        var scaleX = srcW / (float)iconBox;
+        var scaleY = srcH / (float)iconBox;
+        for (var iy = 0; iy < iconBox; iy++)
+        {
+            var py = iconY0 + iy;
+            var sy = ((iy + 0.5f) * scaleY) - 0.5f;
+            for (var ix = 0; ix < iconBox; ix++)
+            {
+                var px = iconX0 + ix;
+                var sx = ((ix + 0.5f) * scaleX) - 0.5f;
+                SampleBilinearRgba(srcRgba, srcW, srcH, sx, sy, out var r, out var g, out var b, out var a);
+                if (a <= 0.004f)
+                {
+                    continue;
+                }
+
+                var off = ((py * w) + px) * 4;
+                rgba[off] = (byte)Math.Clamp((int)MathF.Round(r), 0, 255);
+                rgba[off + 1] = (byte)Math.Clamp((int)MathF.Round(g), 0, 255);
+                rgba[off + 2] = (byte)Math.Clamp((int)MathF.Round(b), 0, 255);
+                rgba[off + 3] = (byte)Math.Clamp((int)MathF.Round(a * 255f), 0, 255);
+            }
+        }
+
+        return EncodeRgbaPng(rgba, w, h);
+    }
+
+    /// <summary>
+    /// Renders a smooth looping twinkling purple sparkles icon directly on the 16x28 DIP @ 2x
+    /// (32x56 px) unified timeline spine while an AI thinking block is actively running.
+    /// </summary>
+    private static byte[] RenderSpineSparkleActiveGif(bool hasTopRail, bool hasBottomRail, bool isDark)
+    {
+        const int w = RailColumnWidthDip * 2; // 32px
+        const int h = RailRowHeightDip * 2;   // 56px
+        const int frames = 24;
+        const ushort delayCs = 5;
+        const float cx = w * 0.5f;
+        const float cy = h * 0.5f;
+
+        var (bgR, bgG, bgB) = GetEmphasisMatteRgb(isDark);
+        var (railR, railG, railB) = GetRailRgb(isDark);
+        var (p0R, p0G, p0B) = isDark ? (155f, 132f, 232f) : (124f, 58f, 237f);
+        var (p1R, p1G, p1B) = isDark ? (221f, 214f, 254f) : (167f, 139f, 250f);
+
+        var palette = new byte[256 * 3];
+        SetPalette(palette, 0, bgR, bgG, bgB);
+        SetPalette(palette, 1, railR, railG, railB);
+
+        const int rampLen = 120;
+        const int primaryStart = 2;
+        const int brightStart = primaryStart + rampLen;
+        for (var i = 0; i < rampLen; i++)
+        {
+            var a = (i + 1) / (float)rampLen;
+            SetPalette(palette, primaryStart + i, Lerp(bgR, p0R, a), Lerp(bgG, p0G, a), Lerp(bgB, p0B, a));
+            SetPalette(palette, brightStart + i, Lerp(bgR, p1R, a), Lerp(bgG, p1G, a), Lerp(bgB, p1B, a));
+        }
+
+        using var encoder = new AnimatedGifEncoder(w, h, palette, transparentIndex: 0, loopCount: 0, enableLoop: true);
+        var pixels = new byte[w * h];
+
+        for (var f = 0; f < frames; f++)
+        {
+            var phase = (f / (float)frames) * 2f * MathF.PI;
+            var s1 = 0.86f + (0.14f * MathF.Sin(phase));
+            var s2 = 0.80f + (0.20f * MathF.Sin(phase + MathF.PI));
+
+            Array.Clear(pixels);
+            for (var py = 0; py < h; py++)
+            {
+                var y = py + 0.5f;
+                var row = py * w;
+                var onRailY = (hasTopRail && py < 11) || (hasBottomRail && py >= 45);
+                for (var px = 0; px < w; px++)
+                {
+                    if (onRailY && (px == 15 || px == 16))
+                    {
+                        pixels[row + px] = 1;
+                    }
+
+                    var x = px + 0.5f;
+                    var c1 = FourPointStarCoverage(x, y, cx: cx - 2.2f, cy: cy + 1.2f, radius: 9.2f * s1, pinch: 0.25f);
+                    var c2 = FourPointStarCoverage(x, y, cx: cx + 7.5f, cy: cy - 6.8f, radius: 4.8f * s2, pinch: 0.26f);
+                    var c3 = FourPointStarCoverage(x, y, cx: cx + 7.2f, cy: cy + 7.0f, radius: 3.2f * s1, pinch: 0.28f);
+
+                    var cov = MathF.Max(c1, MathF.Max(c2, c3));
+                    if (cov < 0.06f)
+                    {
+                        continue;
+                    }
+
+                    var useBright = (c2 >= c1 && s2 > 0.9f) || (c1 > 0.55f && s1 > 0.92f);
+                    var idx = Math.Clamp((int)MathF.Round((cov * rampLen) - 1f), 0, rampLen - 1);
+                    pixels[row + px] = (byte)((useBright ? brightStart : primaryStart) + idx);
+                }
+            }
+
+            encoder.AddFrame(0, 0, w, h, pixels, delayCs);
+        }
+
+        return encoder.Finish();
+    }
+
+    /// <summary>
+    /// Universal play-once (no <c>NETSCAPE2.0</c> loop) 16x28 DIP @ 2x (32x56 px, 14 frames @ 20ms = 280ms)
+    /// unified spine entrance or completion-ripple animation for ANY icon (official search SVG logos,
+    /// globe, warning circle, sparkles, todo icons).
+    /// </summary>
+    private static byte[] RenderSpineIconAnimatedGif(
+        byte[] iconPngBytes,
+        bool hasTopRail,
+        bool hasBottomRail,
+        (float R, float G, float B) rippleRgb,
+        bool isDark,
+        bool isCompletionRipple)
+    {
+        const int w = RailColumnWidthDip * 2; // 32px
+        const int h = RailRowHeightDip * 2;   // 56px
+        const int iconBox = 28;               // 14 DIP @ 2x
+        const int frames = 14;
+        const ushort delayCs = 2; // 20ms -> 50fps, 280ms
+        const float cx = w * 0.5f; // 16px
+        const float cy = h * 0.5f; // 28px
+        const int topRailEndY = 11;
+        const int botRailStartY = 45;
+
+        var (srcW, srcH, srcRgba) = DecodeRgbaPng(iconPngBytes);
+        var (matteR, matteG, matteB) = GetEmphasisMatteRgb(isDark);
+        var (railR, railG, railB) = GetRailRgb(isDark);
+
+        var frameRgbas = new byte[frames][];
+        var colorCounts = new Dictionary<int, int>(512);
+        var srcCenterX = srcW * 0.5f;
+        var srcCenterY = srcH * 0.5f;
+        var baseScaleX = srcW / (float)iconBox;
+        var baseScaleY = srcH / (float)iconBox;
+
+        for (var f = 0; f < frames; f++)
+        {
+            var u = f / (float)(frames - 1);
+            var isFinal = f == frames - 1;
+            var eased = isFinal ? 1f : EaseOutCubic(u);
+
+            var topLimitY = hasTopRail ? (isCompletionRipple || isFinal ? topRailEndY : topRailEndY * EaseOutCubic(Math.Clamp(u / 0.45f, 0f, 1f))) : -1f;
+            var botLimitY = hasBottomRail ? (isCompletionRipple || isFinal ? h : botRailStartY + ((h - botRailStartY) * EaseOutCubic(Math.Clamp((u - 0.30f) / 0.55f, 0f, 1f)))) : -1f;
+
+            var iconScale = isFinal
+                ? 1f
+                : (isCompletionRipple
+                    ? 1f + (0.10f * MathF.Sin(Math.Clamp(u / 0.65f, 0f, 1f) * MathF.PI))
+                    : Lerp(0.62f, 1.0f, EaseOutBack(u, overshoot: 1.35f)));
+            var yOffset = isFinal || isCompletionRipple ? 0f : (1f - eased) * 4.5f;
+            var opacity = isFinal || isCompletionRipple ? 1f : Math.Clamp(u / 0.60f, 0f, 1f);
+
+            var rippleU = isCompletionRipple ? u : Math.Clamp((u - 0.25f) / 0.75f, 0f, 1f);
+            var rippleR = 9.0f + (6.8f * EaseOutCubic(rippleU));
+            var rippleStrength = isFinal || rippleU <= 0f ? 0f : (isCompletionRipple ? 0.55f : 0.35f) * (1f - rippleU) * (1f - rippleU);
+
+            var buf = new byte[w * h * 4];
+            for (var py = 0; py < h; py++)
+            {
+                var y = py + 0.5f;
+                var dy = y - cy;
+                var onRailY = (hasTopRail && py < topRailEndY && y <= topLimitY) ||
+                              (hasBottomRail && py >= botRailStartY && y <= botLimitY);
+
+                for (var px = 0; px < w; px++)
+                {
+                    var x = px + 0.5f;
+                    var dx = x - cx;
+                    var off = ((py * w) + px) * 4;
+
+                    // Base layer: optional vertical rail pixel
+                    var hasBase = onRailY && (px == 15 || px == 16);
+                    var br = hasBase ? railR : matteR;
+                    var bg = hasBase ? railG : matteG;
+                    var bb = hasBase ? railB : matteB;
+                    var hasInk = hasBase;
+
+                    // Expanding subtle arrival/completion ripple ring behind icon
+                    if (rippleStrength > 0.02f)
+                    {
+                        var dist = MathF.Sqrt((dx * dx) + (dy * dy));
+                        var ringDist = MathF.Abs(dist - rippleR);
+                        if (ringDist < 2.2f)
+                        {
+                            var ringCov = rippleStrength * Math.Clamp(1f - (ringDist / 2.2f), 0f, 1f);
+                            if (ringCov > 0.05f)
+                            {
+                                br = Lerp(br, rippleRgb.R, ringCov);
+                                bg = Lerp(bg, rippleRgb.G, ringCov);
+                                bb = Lerp(bb, rippleRgb.B, ringCov);
+                                hasInk = true;
+                            }
+                        }
+                    }
+
+                    // Centered animated 14x14 DIP icon sample
+                    var sx = ((x - cx) / iconScale * baseScaleX) + srcCenterX - 0.5f;
+                    var sy = ((y - cy - yOffset) / iconScale * baseScaleY) + srcCenterY - 0.5f;
+                    SampleBilinearRgba(srcRgba, srcW, srcH, sx, sy, out var ir, out var ig, out var ib, out var ia);
+                    var effA = ia * opacity;
+
+                    if (effA >= 0.09f)
+                    {
+                        br = Lerp(br, ir, effA);
+                        bg = Lerp(bg, ig, effA);
+                        bb = Lerp(bb, ib, effA);
+                        hasInk = true;
+                    }
+
+                    if (!hasInk)
+                    {
+                        buf[off + 3] = 0;
+                        continue;
+                    }
+
+                    var cr = Math.Clamp((int)MathF.Round(br), 0, 255);
+                    var cg = Math.Clamp((int)MathF.Round(bg), 0, 255);
+                    var cb = Math.Clamp((int)MathF.Round(bb), 0, 255);
+                    buf[off] = (byte)cr;
+                    buf[off + 1] = (byte)cg;
+                    buf[off + 2] = (byte)cb;
+                    buf[off + 3] = 255;
+
+                    var qKey = isFinal
+                        ? ((cr << 16) | (cg << 8) | cb)
+                        : (((cr & 0xFC) << 16) | ((cg & 0xFC) << 8) | (cb & 0xFC));
+                    colorCounts.TryGetValue(qKey, out var cnt);
+                    colorCounts[qKey] = cnt + (isFinal ? 8 : 1);
+                }
+            }
+
+            frameRgbas[f] = buf;
+        }
+
+        var palette = new byte[256 * 3];
+        SetPalette(palette, 0, matteR, matteG, matteB);
+
+        var topColors = colorCounts
+            .OrderByDescending(static kv => kv.Value)
+            .Take(255)
+            .Select(static kv => kv.Key)
+            .ToArray();
+
+        var exactMap = new Dictionary<int, byte>(topColors.Length * 2);
+        var usedSlots = Math.Min(topColors.Length, 255);
+        for (var i = 0; i < usedSlots; i++)
+        {
+            var rgb = topColors[i];
+            var idx = (byte)(i + 1);
+            SetPalette(palette, idx, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+            exactMap[rgb] = idx;
+        }
+
+        using var encoder = new AnimatedGifEncoder(w, h, palette, transparentIndex: 0, loopCount: 0, enableLoop: false);
+        var indexed = new byte[w * h];
+
+        for (var f = 0; f < frames; f++)
+        {
+            var buf = frameRgbas[f];
+            for (var p = 0; p < indexed.Length; p++)
+            {
+                var off = p * 4;
+                if (buf[off + 3] == 0)
+                {
+                    indexed[p] = 0;
+                    continue;
+                }
+
+                var r = buf[off];
+                var g = buf[off + 1];
+                var b = buf[off + 2];
+                var key = (r << 16) | (g << 8) | b;
+                if (!exactMap.TryGetValue(key, out var idx))
+                {
+                    idx = usedSlots > 0 ? FindNearestPaletteIndex(palette, 1, usedSlots, r, g, b) : (byte)0;
+                    exactMap[key] = idx;
+                }
+
+                indexed[p] = idx;
+            }
+
+            encoder.AddFrame(0, 0, w, h, indexed, delayCs);
+        }
+
+        return encoder.Finish();
     }
 
     private static byte[] RenderClockIcon(bool isDark)

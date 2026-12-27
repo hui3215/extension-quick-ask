@@ -20,7 +20,9 @@ public sealed record ExecutionTraceCardOptions(
     ExecutionTraceAssetStore? AssetStore = null,
     IReadOnlySet<string>? EnteringRowIds = null,
     IReadOnlySet<string>? JustCompletedRowIds = null,
-    bool AnimateHeaderCompletion = false);
+    bool AnimateHeaderCompletion = false,
+    AssistantHeaderInfo? LeadingHeader = null,
+    CompiledMarkdownSegment? TrailingProse = null);
 
 public sealed record ExecutionTraceCardPayload(
     string TemplateJson,
@@ -30,14 +32,13 @@ public sealed record ExecutionTraceCardPayload(
     bool IsCardExpanded);
 
 /// <summary>
-/// Builds a lightweight, native-chrome Adaptive Card 1.5 unified Thinking &amp; Tool Execution
-/// Timeline card:
+/// Builds a compact document-stream Adaptive Card 1.5 unified Thinking &amp; Tool Execution
+/// Timeline card (with optional directly merged Model Header row above to eliminate host spacing gaps):
 /// - Native <c>emphasis</c> rounded bordered card surface &amp; native <c>separator</c> divider (zero async <c>backgroundImage</c> tiles)
-/// - Full-height rounded interactive hover bars (34px header, 32px timeline rows) with balanced 4-side padding
-/// - Official rasterized platform logos for all supported search engines (Bing, DuckDuckGo, Tavily, Brave, Google/Serper, Bocha, SearXNG) with magnifier fallback
-/// - Play-once smooth entrance &amp; completion animations (rail draw, dot pop/ripple, icon slide-up + scale-in, pill sheen sweep)
-/// - Zero text underlines on header/row titles (<c>selectAction</c> attached only to enclosing containers)
-/// - All dynamic text isolated in <c>DataJson</c> (<c>RichTextBlock</c>/<c>TextRun</c> only) with strict <see cref="SafeLinkPolicy"/>.
+/// - Unified 16x28px left vertical spine passing cleanly through centered 14x14px semantic icons &amp; official search engine logos
+/// - Inline semantic pill tags (<c>[深度思考]</c>, <c>[Bing RSS]</c>, etc.) &amp; 100% click-through 3x DirectWrite labels inside full-height rounded hover bars (30px header, 26px rows)
+/// - Play-once 50fps entrance &amp; completion animations
+/// - All dynamic text isolated in <c>DataJson</c> with strict <see cref="SafeLinkPolicy"/>.
 /// </summary>
 public static class ExecutionTraceCardBuilder
 {
@@ -48,13 +49,28 @@ public static class ExecutionTraceCardBuilder
     private sealed class DataBag
     {
         public List<(string Key, string Value)> Entries { get; } = [];
+        private readonly HashSet<string> _keys = new(StringComparer.Ordinal);
         private int _counter;
 
         public string Add(string value)
         {
-            var key = string.Create(CultureInfo.InvariantCulture, $"v{_counter++}");
+            string key;
+            do
+            {
+                key = string.Create(CultureInfo.InvariantCulture, $"v{_counter++}");
+            }
+            while (!_keys.Add(key));
+
             Entries.Add((key, value ?? string.Empty));
             return string.Create(CultureInfo.InvariantCulture, $"${{{key}}}");
+        }
+
+        public void MergeExternal(string key, string value)
+        {
+            if (_keys.Add(key))
+            {
+                Entries.Add((key, value ?? string.Empty));
+            }
         }
     }
 
@@ -79,23 +95,64 @@ public static class ExecutionTraceCardBuilder
         using (var tw = new Utf8JsonWriter(templateBuffer, FluentCardBuilder.RelaxedWriterOptions))
         {
             FluentCardBuilder.WriteCardStart(tw);
-            FluentCardBuilder.WriteFluentContainerStart(
-                tw,
-                style: "emphasis",
-                roundedCorners: true,
-                showBorder: true,
-                bleed: false);
 
-            // 1. Full-height (34px) rounded clickable Header bar
-            WriteHeaderRow(tw, data, store, palette, header, opts.IsCardExpanded, opts.AnimateHeaderCompletion);
-
-            // 2. Expanded timeline body (native 1px separator + vertical connected rows)
-            if (opts.IsCardExpanded && displayRows.Count > 0)
+            var hasLeadingHeader = opts.LeadingHeader is not null;
+            if (hasLeadingHeader)
             {
-                WriteTimelineBody(tw, data, store, palette, displayRows, opts);
+                WriteEmbeddedAssistantHeader(tw, data, opts.LeadingHeader!);
             }
 
-            FluentCardBuilder.WriteFluentContainerEnd(tw);
+            var isExpandedWithBody = opts.IsCardExpanded && displayRows.Count > 0;
+
+            if (isExpandedWithBody)
+            {
+                // Expanded card shell:
+                // - Outer Container(showBorder=true, roundedCorners=true) provides the single shared 1px rounded
+                //   card border around both Header and Timeline Body (Padding=8, CornerRadius=8).
+                // - Child 0 Header uses spacing="medium" (0px top gap on child 0; Button Margin={-12,-8,-12,-8})
+                //   so its hover wash fills edge-to-edge across the 36px (1+8+18+8+1) header and stops flush
+                //   at the 1px separator divider above Row 1.
+                FluentCardBuilder.WriteFluentContainerStart(
+                    tw,
+                    style: "default",
+                    roundedCorners: true,
+                    showBorder: true,
+                    bleed: false,
+                    spacing: hasLeadingHeader ? "small" : null);
+
+                WriteUnifiedHeaderRow(tw, data, store, palette, header, isExpanded: true, opts.AnimateHeaderCompletion, carryBorderOnHeader: false);
+                WriteTimelineBody(tw, data, store, palette, displayRows, opts);
+
+                FluentCardBuilder.WriteFluentContainerEnd(tw);
+            }
+            else
+            {
+                // Collapsed card shell (exact same 36px height & 13px icon alignment as Expanded!):
+                // - Outer 0-padding Container(style="default", roundedCorners=true, showBorder=false) creates a
+                //   <Border CornerRadius="8" Padding="0" Background="#00000000"> clip mask matching [0..W, 0..36].
+                // - Child 0 Header carries roundedCorners=true + showBorder=true + spacing="large" + selectAction,
+                //   so AdaptiveContainerRenderer wraps the 36px bordered container inside Button(Margin={-12,-12,-12,-12},
+                //   Padding={12,12,12,12}). The full 12px overhang on all 4 sides exceeds WinUI 3's ~10px
+                //   PointerDownThemeAnimation press shrink, keeping ALL 4 corners smoothly rounded on BOTH hover AND press!
+                FluentCardBuilder.WriteFluentContainerStart(
+                    tw,
+                    style: "default",
+                    roundedCorners: true,
+                    showBorder: false,
+                    bleed: false,
+                    spacing: hasLeadingHeader ? "small" : null);
+
+                WriteUnifiedHeaderRow(tw, data, store, palette, header, isExpanded: false, opts.AnimateHeaderCompletion, carryBorderOnHeader: true);
+
+                FluentCardBuilder.WriteFluentContainerEnd(tw);
+            }
+
+            // 3. Directly merged leading Adaptive Prose block (spacing="medium" ≈ 18px below timeline, eliminating host inter-card gap!)
+            if (opts.TrailingProse is { Kind: CompiledSegmentKind.AdaptiveProseCard, TemplateJson: { Length: > 0 }, DataJson: { Length: > 0 } })
+            {
+                AppendTrailingProse(tw, data, opts.TrailingProse);
+            }
+
             FluentCardBuilder.WriteCardEnd(tw);
         }
 
@@ -107,7 +164,133 @@ public static class ExecutionTraceCardBuilder
             IsCardExpanded: opts.IsCardExpanded);
     }
 
-    private static void WriteHeaderRow(
+    private static void WriteEmbeddedAssistantHeader(
+        Utf8JsonWriter tw,
+        DataBag data,
+        AssistantHeaderInfo header)
+    {
+        var modelExpr = data.Add(header.ModelLabel);
+        var metricsExpr = !string.IsNullOrWhiteSpace(header.MetricsText) ? data.Add(header.MetricsText!) : null;
+
+        tw.WriteStartObject();
+        tw.WriteString("type", "ColumnSet");
+        tw.WriteString("spacing", "none");
+        tw.WriteStartArray("columns");
+
+        if (!string.IsNullOrWhiteSpace(header.BrandIconUri))
+        {
+            tw.WriteStartObject();
+            tw.WriteString("type", "Column");
+            tw.WriteString("width", "auto");
+            tw.WriteString("spacing", "none");
+            tw.WriteString("verticalContentAlignment", "center");
+            tw.WriteStartArray("items");
+            tw.WriteStartObject();
+            tw.WriteString("type", "Image");
+            tw.WriteString("url", header.BrandIconUri);
+            tw.WriteString("width", "20px");
+            tw.WriteString("height", "20px");
+            tw.WriteString("spacing", "none");
+            tw.WriteString("altText", string.Empty);
+            tw.WriteEndObject();
+            tw.WriteEndArray();
+            tw.WriteEndObject();
+        }
+
+        tw.WriteStartObject();
+        tw.WriteString("type", "Column");
+        tw.WriteString("width", "stretch");
+        if (!string.IsNullOrWhiteSpace(header.BrandIconUri))
+        {
+            tw.WriteString("spacing", "small");
+        }
+
+        tw.WriteString("verticalContentAlignment", "center");
+        tw.WriteStartArray("items");
+        tw.WriteStartObject();
+        tw.WriteString("type", "RichTextBlock");
+        tw.WriteString("spacing", "none");
+        tw.WriteStartArray("inlines");
+        tw.WriteStartObject();
+        tw.WriteString("type", "TextRun");
+        tw.WriteString("text", modelExpr);
+        tw.WriteString("size", "default");
+        tw.WriteString("weight", "bolder");
+        tw.WriteEndObject();
+        tw.WriteEndArray();
+        tw.WriteEndObject();
+        tw.WriteEndArray();
+        tw.WriteEndObject();
+
+        if (!string.IsNullOrEmpty(metricsExpr))
+        {
+            tw.WriteStartObject();
+            tw.WriteString("type", "Column");
+            tw.WriteString("width", "auto");
+            tw.WriteString("spacing", "small");
+            tw.WriteString("verticalContentAlignment", "center");
+            tw.WriteStartArray("items");
+            tw.WriteStartObject();
+            tw.WriteString("type", "RichTextBlock");
+            tw.WriteString("horizontalAlignment", "right");
+            tw.WriteString("spacing", "none");
+            tw.WriteStartArray("inlines");
+            tw.WriteStartObject();
+            tw.WriteString("type", "TextRun");
+            tw.WriteString("text", metricsExpr);
+            tw.WriteString("fontType", "monospace");
+            tw.WriteString("size", "small");
+            tw.WriteBoolean("isSubtle", true);
+            tw.WriteEndObject();
+            tw.WriteEndArray();
+            tw.WriteEndObject();
+            tw.WriteEndArray();
+            tw.WriteEndObject();
+        }
+
+        tw.WriteEndArray();
+        tw.WriteEndObject();
+    }
+
+    private static void WriteUnifiedHeaderRow(
+        Utf8JsonWriter tw,
+        DataBag data,
+        ExecutionTraceAssetStore store,
+        ExecutionTracePalette palette,
+        ExecutionTraceHeaderSummary header,
+        bool isExpanded,
+        bool animateCompletion,
+        bool carryBorderOnHeader)
+    {
+        var toggleTitle = CoreStrings.TraceToggleCardTooltip(isExpanded);
+
+        // Child 0 Header Container (exact 36px total height = 1+8+18+8+1 in both Collapsed and Expanded states!):
+        // - Collapsed (carryBorderOnHeader=true): lives inside a 0-padding outer roundedCorners clip Container and
+        //   carries showBorder=true + roundedCorners=true + spacing="large" -> Button Margin={-12,-12,-12,-12} gives
+        //   12px overhang on all 4 sides, staying 100% rounded even under WinUI 3 PointerDownThemeAnimation press shrink!
+        // - Expanded (carryBorderOnHeader=false): lives inside the shared outer showBorder Container (Padding=8) with
+        //   spacing="medium" -> Button Margin={-12,-8,-12,-8} fills the 36px header flush down to the 1px divider.
+        tw.WriteStartObject();
+        tw.WriteString("type", "Container");
+        tw.WriteString("style", "default");
+        if (carryBorderOnHeader)
+        {
+            tw.WriteBoolean("roundedCorners", true);
+            tw.WriteBoolean("showBorder", true);
+        }
+
+        tw.WriteString("verticalContentAlignment", "center");
+        tw.WriteString("spacing", carryBorderOnHeader ? "large" : "medium");
+        WriteSelectSubmitAction(tw, toggleTitle, ActionToggleCard);
+        tw.WriteStartArray("items");
+
+        WriteHeaderColumns(tw, data, store, palette, header, isExpanded, animateCompletion);
+
+        tw.WriteEndArray();
+        tw.WriteEndObject();
+    }
+
+    private static void WriteHeaderColumns(
         Utf8JsonWriter tw,
         DataBag data,
         ExecutionTraceAssetStore store,
@@ -119,17 +302,19 @@ public static class ExecutionTraceCardBuilder
         var titleExpr = data.Add(header.TitleText);
         var elapsedExpr = !string.IsNullOrEmpty(header.ElapsedText) ? data.Add(header.ElapsedText) : null;
         var toggleTitle = CoreStrings.TraceToggleCardTooltip(isExpanded);
-        var titleColor = ChartColor.FromHex(palette.IsDark ? "#F0F0F4" : "#18181B");
+        var titleColor = ChartColor.FromHex(palette.IsDark ? "#EDEDf2" : "#18181B");
         var subtleColor = ChartColor.FromHex(palette.IsDark ? "#8E8E98" : "#6B7280");
         var titleAsset = store.GetTextLineAsset(
-            [new TraceTextRun(header.TitleText, titleColor, Bold: true, Monospace: false, FontSize: 12.4f)],
+            [new TraceTextRun(header.TitleText, titleColor, Bold: true, Monospace: false, FontSize: 12.0f)],
             palette.IsDark,
-            maxWidthDip: 560);
+            maxWidthDip: 560,
+            heightDip: ExecutionTraceAssetStore.HeaderLabelHeightDip);
         var elapsedAsset = !string.IsNullOrEmpty(header.ElapsedText)
             ? store.GetTextLineAsset(
-                [new TraceTextRun(header.ElapsedText, subtleColor, Bold: false, Monospace: true, FontSize: 11.4f)],
+                [new TraceTextRun(header.ElapsedText, subtleColor, Bold: false, Monospace: true, FontSize: 11.2f)],
                 palette.IsDark,
-                maxWidthDip: 96)
+                maxWidthDip: 96,
+                heightDip: ExecutionTraceAssetStore.HeaderLabelHeightDip)
             : null;
 
         string statusIconUri;
@@ -152,25 +337,15 @@ public static class ExecutionTraceCardBuilder
 
         var chevronUri = isExpanded ? palette.HeaderChevronUpUri : palette.HeaderChevronDownUri;
 
-        // Full-height 34px rounded hover target (spacing="none" required whenever selectAction is present)
-        tw.WriteStartObject();
-        tw.WriteString("type", "Container");
-        tw.WriteString("minHeight", string.Create(CultureInfo.InvariantCulture, $"{ExecutionTraceAssetStore.HeaderHitHeightDip}px"));
-        tw.WriteString("verticalContentAlignment", "center");
-        tw.WriteBoolean("roundedCorners", true);
-        tw.WriteString("spacing", "none");
-        WriteSelectSubmitAction(tw, toggleTitle, ActionToggleCard);
-        tw.WriteStartArray("items");
-
-        // [8px left pad + 1x34 transparent height strut | 16px icon (x=8..24, center=16px!) | 8px spacer | stretch title (x=32px!) | 8px | auto elapsed | 10px | 12px chevron | 8px right pad]
+        // [4px left pad | 16px icon (center=12px!) | 10px spacer | stretch 18px title (x=30px!) | 8px | auto elapsed | 10px | 12px chevron | 4px right pad]
         tw.WriteStartObject();
         tw.WriteString("type", "ColumnSet");
         tw.WriteString("spacing", "none");
         tw.WriteStartArray("columns");
 
-        WriteHeightStrutColumn(tw, "8px", palette.HeaderHeightStrutUri, ExecutionTraceAssetStore.HeaderHitHeightDip);
+        WriteSpacerColumn(tw, "4px");
 
-        // 16x16 animated spinner / status icon (center x = 8 + 8 = 16px -> dead-center over timeline rail!)
+        // 16x16 animated spinner / status icon (center x = 4 + 8 = 12px -> dead-center over unified spine!)
         tw.WriteStartObject();
         tw.WriteString("type", "Column");
         tw.WriteString("width", "16px");
@@ -182,14 +357,15 @@ public static class ExecutionTraceCardBuilder
         tw.WriteString("url", statusIconUri);
         tw.WriteString("width", "16px");
         tw.WriteString("height", "16px");
+        tw.WriteString("spacing", "none");
         tw.WriteString("altText", string.Empty);
         tw.WriteEndObject();
         tw.WriteEndArray();
         tw.WriteEndObject();
 
-        WriteSpacerColumn(tw, "8px");
+        WriteSpacerColumn(tw, "10px");
 
-        // Header title (3x transparent DirectWrite PNG -> 100% click pass-through to Container.selectAction, zero underline!)
+        // Header title (3x transparent DirectWrite PNG -> 100% click pass-through, zero underline!)
         tw.WriteStartObject();
         tw.WriteString("type", "Column");
         tw.WriteString("width", "stretch");
@@ -233,7 +409,7 @@ public static class ExecutionTraceCardBuilder
 
         WriteSpacerColumn(tw, "10px");
 
-        // Header collapse/expand chevron (12x12, right edge at W - 8px -> flush with row chevrons!)
+        // Header collapse/expand chevron (12x12, right edge flush with row chevrons!)
         tw.WriteStartObject();
         tw.WriteString("type", "Column");
         tw.WriteString("width", "12px");
@@ -245,18 +421,83 @@ public static class ExecutionTraceCardBuilder
         tw.WriteString("url", chevronUri);
         tw.WriteString("width", "12px");
         tw.WriteString("height", "12px");
+        tw.WriteString("spacing", "none");
         tw.WriteString("altText", toggleTitle);
         tw.WriteEndObject();
         tw.WriteEndArray();
         tw.WriteEndObject();
 
-        WriteSpacerColumn(tw, "8px");
+        WriteSpacerColumn(tw, "4px");
 
         tw.WriteEndArray(); // columns
         tw.WriteEndObject(); // ColumnSet
+    }
 
-        tw.WriteEndArray(); // header container items
-        tw.WriteEndObject(); // header container
+    private static void AppendTrailingProse(
+        Utf8JsonWriter tw,
+        DataBag data,
+        CompiledMarkdownSegment prose)
+    {
+        try
+        {
+            using var proseDataDoc = JsonDocument.Parse(prose.DataJson!);
+            if (proseDataDoc.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var prop in proseDataDoc.RootElement.EnumerateObject())
+                {
+                    if (prop.Value.ValueKind == JsonValueKind.String)
+                    {
+                        data.MergeExternal(prop.Name, prop.Value.GetString() ?? string.Empty);
+                    }
+                }
+            }
+
+            using var proseTplDoc = JsonDocument.Parse(prose.TemplateJson!);
+            if (!proseTplDoc.RootElement.TryGetProperty("body", out var bodyProp) ||
+                bodyProp.ValueKind != JsonValueKind.Array)
+            {
+                return;
+            }
+
+            var idx = 0;
+            foreach (var elem in bodyProp.EnumerateArray())
+            {
+                if (idx == 0 && elem.ValueKind == JsonValueKind.Object)
+                {
+                    // Set spacing="medium" (≈16-18px in Command Palette) between timeline card and first prose block
+                    tw.WriteStartObject();
+                    var wroteSpacing = false;
+                    foreach (var prop in elem.EnumerateObject())
+                    {
+                        if (string.Equals(prop.Name, "spacing", StringComparison.Ordinal))
+                        {
+                            tw.WriteString("spacing", "medium");
+                            wroteSpacing = true;
+                        }
+                        else
+                        {
+                            prop.WriteTo(tw);
+                        }
+                    }
+
+                    if (!wroteSpacing)
+                    {
+                        tw.WriteString("spacing", "medium");
+                    }
+
+                    tw.WriteEndObject();
+                }
+                else
+                {
+                    elem.WriteTo(tw);
+                }
+
+                idx++;
+            }
+        }
+        catch (JsonException)
+        {
+        }
     }
 
     private static void WriteTimelineBody(
@@ -270,7 +511,9 @@ public static class ExecutionTraceCardBuilder
         tw.WriteStartObject();
         tw.WriteString("type", "Container");
         tw.WriteBoolean("separator", true);
-        tw.WriteString("spacing", "small");
+        // spacing="medium" (16px) places the 1px divider at +7px below Header's 18px content (y=33..34px),
+        // landing flush along the exact bottom edge of Header's 34px hover zone with 7px breathing room above Row 1!
+        tw.WriteString("spacing", "medium");
         tw.WriteStartArray("items");
 
         for (var i = 0; i < rows.Count; i++)
@@ -307,16 +550,17 @@ public static class ExecutionTraceCardBuilder
         var hasBottomRail = !isLast;
         var isActivePulse = row.Status == ExecutionTraceStatus.Running;
 
-        var dotColor = ResolveDotColor(row);
-        var dotUri = store.GetTimelineDotUri(
-            dotColor,
+        var spineKind = ResolveSpineIconKind(row);
+        var spineUri = store.GetSpineIconUri(
+            spineKind,
             hasTopRail,
             hasBottomRail,
-            isActivePulse,
             palette.IsDark,
+            searchEngineId: primary.EngineId,
+            searchEngineName: primary.EngineName,
+            isActivePulse: isActivePulse,
             animateEntrance: isEntering,
             animateCompletion: isJustCompleted);
-        var iconUri = ResolveRowIconUri(store, palette, row, animateEntrance: isEntering);
 
         var isExpandable = IsRowExpandable(row);
         string? directOpenUrl = null;
@@ -335,7 +579,7 @@ public static class ExecutionTraceCardBuilder
             }
         }
 
-        var (rightMetaText, pillAsset) = ResolveRightSide(
+        var (rightMetaText, rightMetaMonospace, pillAsset) = ResolveRightSide(
             store,
             row,
             palette.IsDark,
@@ -346,16 +590,16 @@ public static class ExecutionTraceCardBuilder
             ? new Dictionary<string, string>(1) { ["rowId"] = row.RowId }
             : null;
 
-        // Outer row ColumnSet (34px tall):
-        // [8px left pad | 16px rail+dot (center x=16px!) | 2px gap | stretch clickable 32px rounded row pill (x=26..W)]
+        // Outer row ColumnSet (28px tall):
+        // [4px left pad | 16x28px unified spine icon (center x=12px -> dead-center under header!) | 4px gap | stretch clickable 26px rounded row pill (x=24..W)]
         tw.WriteStartObject();
         tw.WriteString("type", "ColumnSet");
         tw.WriteString("spacing", "none");
         tw.WriteStartArray("columns");
 
-        WriteSpacerColumn(tw, "8px");
+        WriteSpacerColumn(tw, "4px");
 
-        // Left 16px timeline rail + dot column (center x = 8 + 8 = 16px -> dead-center beneath header spinner!)
+        // Left 16x28 unified timeline spine + semantic icon (center x = 4 + 8 = 12px -> dead-center beneath header check/spinner!)
         tw.WriteStartObject();
         tw.WriteString("type", "Column");
         tw.WriteString("width", string.Create(CultureInfo.InvariantCulture, $"{ExecutionTraceAssetStore.RailColumnWidthDip}px"));
@@ -365,7 +609,7 @@ public static class ExecutionTraceCardBuilder
 
         tw.WriteStartObject();
         tw.WriteString("type", "Image");
-        tw.WriteString("url", dotUri);
+        tw.WriteString("url", spineUri);
         tw.WriteString("width", string.Create(CultureInfo.InvariantCulture, $"{ExecutionTraceAssetStore.RailColumnWidthDip}px"));
         tw.WriteString("height", string.Create(CultureInfo.InvariantCulture, $"{ExecutionTraceAssetStore.RailRowHeightDip}px"));
         tw.WriteString("spacing", "none");
@@ -375,9 +619,17 @@ public static class ExecutionTraceCardBuilder
         tw.WriteEndArray();
         tw.WriteEndObject();
 
-        WriteSpacerColumn(tw, "2px");
+        WriteSpacerColumn(tw, "4px");
 
-        // Right column hosting the full-height 32px rounded interactive hover pill
+        // Right column hosting the rounded 26px interactive hover & press pill:
+        // - Outer Container(style="default", roundedCorners=true, spacing="none") creates a 0-padding
+        //   <Border CornerRadius="8" Background="#00000000"> that clips BOTH hover (scale=1.0) AND
+        //   WinUI 3 PointerDownThemeAnimation press (scale≈0.975) cleanly to 8px rounded corners!
+        // - Inner Container(style="default", minHeight="26px", spacing="large", selectAction=...) uses
+        //   AdaptiveContainerRenderer's fullWidth=true -> WrapInTouchTarget applies Button Margin={-12,-12,-12,-12}
+        //   & Padding={12,12,12,12} (0px top gap on child index 0), providing 12px overhang on all 4 sides
+        //   (> ~9.7px press shrink) so RootGrid's square corners stay outside the rounded clip while pressed!
+        var hasRowAction = isExpandable || directOpenUrl is not null;
         tw.WriteStartObject();
         tw.WriteString("type", "Column");
         tw.WriteString("width", "stretch");
@@ -385,13 +637,19 @@ public static class ExecutionTraceCardBuilder
         tw.WriteString("verticalContentAlignment", "center");
         tw.WriteStartArray("items");
 
-        // Rounded 32px clickable row Container matching design screenshot hover pill!
         tw.WriteStartObject();
         tw.WriteString("type", "Container");
-        tw.WriteString("minHeight", string.Create(CultureInfo.InvariantCulture, $"{ExecutionTraceAssetStore.RowHitHeightDip}px"));
-        tw.WriteString("verticalContentAlignment", "center");
+        tw.WriteString("style", "default");
         tw.WriteBoolean("roundedCorners", true);
         tw.WriteString("spacing", "none");
+        tw.WriteStartArray("items");
+
+        tw.WriteStartObject();
+        tw.WriteString("type", "Container");
+        tw.WriteString("style", "default");
+        tw.WriteString("minHeight", string.Create(CultureInfo.InvariantCulture, $"{ExecutionTraceAssetStore.RowHitHeightDip}px"));
+        tw.WriteString("verticalContentAlignment", "center");
+        tw.WriteString("spacing", hasRowAction ? "large" : "none");
         if (isExpandable)
         {
             WriteSelectSubmitAction(tw, rowToggleTitle, ActionToggleRow, extraData: rowActionData);
@@ -403,7 +661,7 @@ public static class ExecutionTraceCardBuilder
 
         tw.WriteStartArray("items");
 
-        // [6px left pad + 1x32 transparent height strut | 16px icon (x=26+6=32px!) | 7px | stretch title | 8px | auto meta | 8px | auto pill | 10px | 12px chevron | 8px right pad]
+        // [6px left pad + 1x26 strut (content starts at x=24+6=30px -> dead-flush with header title!) | stretch badge+label | 8px | auto meta | 8px | auto pill | 10px | 12px chevron | 4px right pad]
         tw.WriteStartObject();
         tw.WriteString("type", "ColumnSet");
         tw.WriteString("spacing", "none");
@@ -411,27 +669,8 @@ public static class ExecutionTraceCardBuilder
 
         WriteHeightStrutColumn(tw, "6px", palette.RowHeightStrutUri, ExecutionTraceAssetStore.RowHitHeightDip);
 
-        // 16x16 row icon (starts at x = 32px -> dead-flush with header title!)
-        tw.WriteStartObject();
-        tw.WriteString("type", "Column");
-        tw.WriteString("width", "16px");
-        tw.WriteString("spacing", "none");
-        tw.WriteString("verticalContentAlignment", "center");
-        tw.WriteStartArray("items");
-        tw.WriteStartObject();
-        tw.WriteString("type", "Image");
-        tw.WriteString("url", iconUri);
-        tw.WriteString("width", "16px");
-        tw.WriteString("height", "16px");
-        tw.WriteString("altText", string.Empty);
-        tw.WriteEndObject();
-        tw.WriteEndArray();
-        tw.WriteEndObject();
-
-        WriteSpacerColumn(tw, "7px");
-
-        // Row primary label + subtle subtitle (3x transparent DirectWrite PNG -> 100% click pass-through, zero underline!)
-        var rowTitleMaxWidth = (!string.IsNullOrEmpty(rightMetaExpr) || pillAsset is not null) ? 430 : 540;
+        // Row primary label (+ inline semantic pill badge, 3x transparent DirectWrite PNG -> 100% click pass-through!)
+        var rowTitleMaxWidth = (!string.IsNullOrEmpty(rightMetaExpr) || pillAsset is not null) ? 490 : 560;
         var (rowTitleAsset, rowTitleAltText) = BuildRowTitleLabelAsset(store, palette.IsDark, row, rowTitleMaxWidth);
         var rowTitleAltExpr = data.Add(rowTitleAltText);
 
@@ -453,14 +692,14 @@ public static class ExecutionTraceCardBuilder
         tw.WriteEndArray();
         tw.WriteEndObject();
 
-        // Optional right-aligned monospace metadata / duration (3x transparent DirectWrite PNG -> 100% click pass-through!)
+        // Optional right-aligned subtle metadata / duration (3x transparent DirectWrite PNG -> 100% click pass-through!)
         if (!string.IsNullOrEmpty(rightMetaText) && !string.IsNullOrEmpty(rightMetaExpr))
         {
-            var metaColor = ChartColor.FromHex(palette.IsDark ? "#8E8E98" : "#6B7280");
+            var metaColor = ChartColor.FromHex(palette.IsDark ? "#868692" : "#6B7280");
             var rightMetaAsset = store.GetTextLineAsset(
-                [new TraceTextRun(rightMetaText!, metaColor, Bold: false, Monospace: true, FontSize: 11.4f)],
+                [new TraceTextRun(rightMetaText!, metaColor, Bold: false, Monospace: rightMetaMonospace, FontSize: rightMetaMonospace ? 11.2f : 11.4f)],
                 palette.IsDark,
-                maxWidthDip: 210);
+                maxWidthDip: 180);
 
             WriteSpacerColumn(tw, "8px");
 
@@ -483,7 +722,7 @@ public static class ExecutionTraceCardBuilder
             tw.WriteEndObject();
         }
 
-        // Optional custom outlined status pill badge (static transparent PNG or smooth entrance/running GIF)
+        // Optional animated running / error status pill badge
         if (pillAsset is not null)
         {
             WriteSpacerColumn(tw, "8px");
@@ -527,7 +766,7 @@ public static class ExecutionTraceCardBuilder
             tw.WriteEndObject();
         }
 
-        WriteSpacerColumn(tw, "8px");
+        WriteSpacerColumn(tw, "4px");
 
         tw.WriteEndArray(); // inner row columns
         tw.WriteEndObject(); // inner row ColumnSet
@@ -535,13 +774,16 @@ public static class ExecutionTraceCardBuilder
         tw.WriteEndArray(); // clickable Container items
         tw.WriteEndObject(); // clickable Container
 
+        tw.WriteEndArray(); // rounded clip Container items
+        tw.WriteEndObject(); // rounded clip Container
+
         tw.WriteEndArray(); // right wrapper column items
         tw.WriteEndObject(); // right wrapper column
 
         tw.WriteEndArray(); // outer row columns
         tw.WriteEndObject(); // outer row ColumnSet
 
-        // Expanded inline detail drawer (native recessed default Container, aligned flush with hover pill!)
+        // Expanded inline detail drawer (native recessed emphasis Container, aligned flush with hover pill!)
         if (isExpandable && isRowExpanded)
         {
             WriteExpandedRowDrawer(tw, data, row, opts);
@@ -555,60 +797,96 @@ public static class ExecutionTraceCardBuilder
         int maxWidthDip)
     {
         var primary = row.PrimaryNode;
-        var primaryColor = ChartColor.FromHex(isDark ? "#ECECF0" : "#18181B");
-        var secondaryColor = ChartColor.FromHex(isDark ? "#D4D4D8" : "#27272A");
-        var subtleColor = ChartColor.FromHex(isDark ? "#9494A0" : "#6B7280");
-        var mutedColor = ChartColor.FromHex(isDark ? "#71717A" : "#71717A");
-        var accentColor = ChartColor.FromHex(isDark ? "#93C5FD" : "#2563EB");
+        var primaryColor = ChartColor.FromHex(isDark ? "#EDEDf2" : "#18181B");
+        var secondaryColor = ChartColor.FromHex(isDark ? "#D4D4DC" : "#27272A");
+        var subtleColor = ChartColor.FromHex(isDark ? "#9E9EAA" : "#52525B");
+        var mutedColor = ChartColor.FromHex(isDark ? "#787886" : "#71717A");
+        var emeraldColor = ChartColor.FromHex(isDark ? "#34D399" : "#059669");
+        var accentColor = ChartColor.FromHex(isDark ? "#60A5FA" : "#2563EB");
+        var amberColor = ChartColor.FromHex(isDark ? "#E6B33D" : "#B45309");
+        var errorColor = ChartColor.FromHex(isDark ? "#F87171" : "#DC2626");
 
         switch (row.Kind)
         {
             case ExecutionTraceDisplayRowKind.Thinking:
             {
-                var label = CoreStrings.TraceDeepThinkingLabel;
+                var badgeLabel = CoreStrings.TraceDeepThinkingLabel;
                 var headline = !string.IsNullOrWhiteSpace(primary.Summary)
                     ? primary.Summary!
                     : ExecutionTraceHelper.ExtractThinkingHeadline(primary.DetailText, primary.Status == ExecutionTraceStatus.Running);
                 var runs = new TraceTextRun[]
                 {
-                    new(label, secondaryColor, Bold: false, Monospace: false, FontSize: 12.2f),
-                    new("  ·  ", mutedColor, Bold: false, Monospace: false, FontSize: 12.2f),
-                    new(headline, subtleColor, Bold: false, Monospace: false, FontSize: 12.2f),
+                    new(headline, secondaryColor, Bold: false, Monospace: false, FontSize: 12.0f),
                 };
-                return (store.GetTextLineAsset(runs, isDark, maxWidthDip), $"{label} · {headline}");
+                return (
+                    store.GetTextLineAsset(
+                        runs,
+                        isDark,
+                        maxWidthDip,
+                        leadingBadge: new TraceInlineBadge(badgeLabel, TraceInlineBadgeVariant.Purple)),
+                    $"{badgeLabel} · {headline}");
             }
 
             case ExecutionTraceDisplayRowKind.WebSearch:
             {
+                var engineTag = !string.IsNullOrWhiteSpace(primary.EngineName)
+                    ? primary.EngineName!.Trim()
+                    : CoreStrings.TraceDefaultSearchTag;
                 var rawQuery = !string.IsNullOrWhiteSpace(primary.Summary)
                     ? primary.Summary!
                     : CoreStrings.ToolShortName("web_search");
-                var displayQuery = ExecutionTraceHelper.TruncateVisualWidth(rawQuery, 68);
+                var displayQuery = CoreStrings.TraceQuoteQuery(ExecutionTraceHelper.TruncateVisualWidth(rawQuery, 76));
                 var runs = new TraceTextRun[]
                 {
-                    new(displayQuery, primaryColor, Bold: true, Monospace: false, FontSize: 12.2f),
+                    new(displayQuery, primaryColor, Bold: true, Monospace: false, FontSize: 12.0f),
                 };
-                return (store.GetTextLineAsset(runs, isDark, maxWidthDip), rawQuery);
+                return (
+                    store.GetTextLineAsset(
+                        runs,
+                        isDark,
+                        maxWidthDip,
+                        leadingBadge: new TraceInlineBadge(engineTag, TraceInlineBadgeVariant.Cyan)),
+                    $"{engineTag} {rawQuery}");
             }
 
             case ExecutionTraceDisplayRowKind.GroupedWebFetchFailure:
+            case ExecutionTraceDisplayRowKind.WebFetch when row.Status is ExecutionTraceStatus.Timeout or ExecutionTraceStatus.Failed:
             {
-                var allTimeout = row.Status == ExecutionTraceStatus.Timeout;
-                var titleText = allTimeout
-                    ? CoreStrings.TraceGroupedWebTimeoutTitle(row.GroupedNodes.Count)
-                    : CoreStrings.TraceGroupedWebFailedTitle(row.GroupedNodes.Count);
-                var hostsText = ExecutionTraceHelper.FormatGroupedHostsLabel(row.GroupedNodes);
-                var runs = new List<TraceTextRun>(3)
+                var failedCount = Math.Max(1, row.GroupedNodes.Count);
+                var isTimeout = row.Status == ExecutionTraceStatus.Timeout;
+                var titleText = isTimeout
+                    ? CoreStrings.TraceSkippedTimeoutWebpages(failedCount)
+                    : CoreStrings.TraceSkippedFailedWebpages(failedCount);
+
+                var hostsRaw = ExecutionTraceHelper.FormatGroupedHostsLabel(row.GroupedNodes);
+                var hostsClean = hostsRaw.Trim('(', ')', ' ');
+                var timeoutSec = ExecutionTraceHelper.ResolveGroupedTimeoutSeconds(row.GroupedNodes);
+                var durSuffix = isTimeout && timeoutSec > 0
+                    ? string.Create(CultureInfo.InvariantCulture, $"{timeoutSec}s")
+                    : ExecutionTraceHelper.FormatDurationSeconds(primary.ElapsedMs);
+
+                var metaParts = new List<string>(2);
+                if (!string.IsNullOrWhiteSpace(hostsClean))
                 {
-                    new(titleText, subtleColor, Bold: false, Monospace: false, FontSize: 12.2f),
-                };
-                if (!string.IsNullOrWhiteSpace(hostsText))
-                {
-                    runs.Add(new(" ", mutedColor, Bold: false, Monospace: false, FontSize: 12.2f));
-                    runs.Add(new(hostsText, mutedColor, Bold: false, Monospace: true, FontSize: 11.4f));
+                    metaParts.Add(hostsClean);
                 }
 
-                var alt = string.IsNullOrWhiteSpace(hostsText) ? titleText : $"{titleText} {hostsText}";
+                if (!string.IsNullOrWhiteSpace(durSuffix))
+                {
+                    metaParts.Add(durSuffix);
+                }
+
+                var metaText = string.Join(" · ", metaParts);
+                var runs = new List<TraceTextRun>(2)
+                {
+                    new(titleText, isTimeout ? amberColor : errorColor, Bold: false, Monospace: false, FontSize: 12.0f),
+                };
+                if (!string.IsNullOrWhiteSpace(metaText))
+                {
+                    runs.Add(new("  " + metaText, mutedColor, Bold: false, Monospace: true, FontSize: 11.2f));
+                }
+
+                var alt = string.IsNullOrWhiteSpace(metaText) ? titleText : $"{titleText} {metaText}";
                 return (store.GetTextLineAsset(runs, isDark, maxWidthDip), alt);
             }
 
@@ -619,11 +897,32 @@ public static class ExecutionTraceCardBuilder
                     : ExecutionTraceHelper.NormalizeHost(primary.Url ?? primary.Summary);
                 var hostDisplay = string.IsNullOrWhiteSpace(host) ? (primary.Summary ?? "webpage") : host;
                 var isRunning = row.Status == ExecutionTraceStatus.Running;
+                var verb = isRunning ? CoreStrings.TracePillReading : CoreStrings.TracePillRead;
                 var runs = new TraceTextRun[]
                 {
-                    new(hostDisplay, isRunning ? accentColor : subtleColor, Bold: false, Monospace: true, FontSize: 11.8f),
+                    new(verb + "  ", subtleColor, Bold: false, Monospace: false, FontSize: 12.0f),
+                    new(hostDisplay, isRunning ? accentColor : emeraldColor, Bold: false, Monospace: true, FontSize: 11.8f),
                 };
-                return (store.GetTextLineAsset(runs, isDark, maxWidthDip), hostDisplay);
+                return (store.GetTextLineAsset(runs, isDark, maxWidthDip), $"{verb} {hostDisplay}");
+            }
+
+            case ExecutionTraceDisplayRowKind.TodoTool:
+            {
+                var rawSummary = !string.IsNullOrWhiteSpace(primary.Summary)
+                    ? primary.Summary!
+                    : (primary.ToolName ?? CoreStrings.TodoToolTag);
+                var displaySummary = ExecutionTraceHelper.TruncateVisualWidth(rawSummary, 58);
+                var runs = new TraceTextRun[]
+                {
+                    new(displaySummary, secondaryColor, Bold: false, Monospace: false, FontSize: 12.0f),
+                };
+                return (
+                    store.GetTextLineAsset(
+                        runs,
+                        isDark,
+                        maxWidthDip,
+                        leadingBadge: new TraceInlineBadge(CoreStrings.TodoToolTag, TraceInlineBadgeVariant.Emerald)),
+                    $"{CoreStrings.TodoToolTag} {rawSummary}");
             }
 
             default:
@@ -631,10 +930,10 @@ public static class ExecutionTraceCardBuilder
                 var rawSummary = !string.IsNullOrWhiteSpace(primary.Summary)
                     ? primary.Summary!
                     : (primary.ToolName ?? CoreStrings.TodoToolTag);
-                var displaySummary = ExecutionTraceHelper.TruncateVisualWidth(rawSummary, 60);
+                var displaySummary = ExecutionTraceHelper.TruncateVisualWidth(rawSummary, 58);
                 var runs = new TraceTextRun[]
                 {
-                    new(displaySummary, secondaryColor, Bold: false, Monospace: false, FontSize: 12.2f),
+                    new(displaySummary, secondaryColor, Bold: false, Monospace: false, FontSize: 12.0f),
                 };
                 return (store.GetTextLineAsset(runs, isDark, maxWidthDip), rawSummary);
             }
@@ -652,7 +951,7 @@ public static class ExecutionTraceCardBuilder
         tw.WriteString("spacing", "none");
         tw.WriteStartArray("columns");
 
-        WriteSpacerColumn(tw, "26px"); // aligns drawer flush with clickable row pill (8px + 16px + 2px)
+        WriteSpacerColumn(tw, "24px"); // aligns drawer flush with clickable row pill (4px + 16px + 4px)
 
         tw.WriteStartObject();
         tw.WriteString("type", "Column");
@@ -662,7 +961,7 @@ public static class ExecutionTraceCardBuilder
 
         FluentCardBuilder.WriteFluentContainerStart(
             tw,
-            style: "default",
+            style: "emphasis",
             roundedCorners: true,
             showBorder: true,
             bleed: false,
@@ -828,6 +1127,7 @@ public static class ExecutionTraceCardBuilder
             }
 
             case ExecutionTraceDisplayRowKind.GroupedWebFetchFailure:
+            case ExecutionTraceDisplayRowKind.WebFetch when row.Status is ExecutionTraceStatus.Timeout or ExecutionTraceStatus.Failed:
             {
                 for (var g = 0; g < row.GroupedNodes.Count; g++)
                 {
@@ -930,70 +1230,34 @@ public static class ExecutionTraceCardBuilder
         }
     }
 
-    private static TraceDotColor ResolveDotColor(ExecutionTraceDisplayRow row) => row.Kind switch
-    {
-        ExecutionTraceDisplayRowKind.Thinking => TraceDotColor.Purple,
-        ExecutionTraceDisplayRowKind.WebSearch => row.Status == ExecutionTraceStatus.Failed ? TraceDotColor.Red : TraceDotColor.Cyan,
-        ExecutionTraceDisplayRowKind.GroupedWebFetchFailure => row.Status == ExecutionTraceStatus.Timeout ? TraceDotColor.Amber : TraceDotColor.Red,
-        ExecutionTraceDisplayRowKind.WebFetch => row.Status switch
-        {
-            ExecutionTraceStatus.Running => TraceDotColor.Blue,
-            ExecutionTraceStatus.Timeout => TraceDotColor.Amber,
-            ExecutionTraceStatus.Failed => TraceDotColor.Red,
-            _ => TraceDotColor.Emerald,
-        },
-        ExecutionTraceDisplayRowKind.TodoTool => row.Status switch
-        {
-            ExecutionTraceStatus.Running => TraceDotColor.Blue,
-            ExecutionTraceStatus.Failed => TraceDotColor.Amber,
-            _ => TraceDotColor.Emerald,
-        },
-        _ => row.Status switch
-        {
-            ExecutionTraceStatus.Running => TraceDotColor.Blue,
-            ExecutionTraceStatus.Failed => TraceDotColor.Red,
-            _ => TraceDotColor.Emerald,
-        },
-    };
-
-    private static string ResolveRowIconUri(
-        ExecutionTraceAssetStore store,
-        ExecutionTracePalette palette,
-        ExecutionTraceDisplayRow row,
-        bool animateEntrance)
+    private static TraceSpineIconKind ResolveSpineIconKind(ExecutionTraceDisplayRow row)
     {
         var primary = row.PrimaryNode;
         return row.Kind switch
         {
-            ExecutionTraceDisplayRowKind.Thinking => row.Status == ExecutionTraceStatus.Running
-                ? palette.SparkleActiveGifUri
-                : palette.SparkleIconUri,
-            ExecutionTraceDisplayRowKind.WebSearch => store.GetSearchEngineIconUri(
-                primary.EngineId,
-                primary.EngineName,
-                palette.IsDark,
-                animateEntrance: animateEntrance),
+            ExecutionTraceDisplayRowKind.Thinking => TraceSpineIconKind.Thinking,
+            ExecutionTraceDisplayRowKind.WebSearch => row.Status == ExecutionTraceStatus.Failed
+                ? TraceSpineIconKind.Error
+                : TraceSpineIconKind.WebSearch,
             ExecutionTraceDisplayRowKind.GroupedWebFetchFailure => row.Status == ExecutionTraceStatus.Timeout
-                ? (animateEntrance ? palette.ClockIconEnterGifUri : palette.ClockIconUri)
-                : (animateEntrance ? palette.ErrorIconEnterGifUri : palette.ErrorIconUri),
-            ExecutionTraceDisplayRowKind.WebFetch when row.Status == ExecutionTraceStatus.Timeout =>
-                animateEntrance ? palette.ClockIconEnterGifUri : palette.ClockIconUri,
-            ExecutionTraceDisplayRowKind.WebFetch when row.Status == ExecutionTraceStatus.Failed =>
-                animateEntrance ? palette.ErrorIconEnterGifUri : palette.ErrorIconUri,
-            ExecutionTraceDisplayRowKind.WebFetch => store.GetDomainMonogramUri(
-                ExecutionTraceHelper.ExtractMonogramLetter(primary.Host ?? primary.Url ?? primary.Summary),
-                primary.Host ?? primary.Url,
-                palette.IsDark,
-                animateEntrance: animateEntrance),
+                ? TraceSpineIconKind.WarningTimeout
+                : TraceSpineIconKind.Error,
+            ExecutionTraceDisplayRowKind.WebFetch => row.Status switch
+            {
+                ExecutionTraceStatus.Running => TraceSpineIconKind.WebFetchRunning,
+                ExecutionTraceStatus.Timeout => TraceSpineIconKind.WarningTimeout,
+                ExecutionTraceStatus.Failed => TraceSpineIconKind.Error,
+                _ => TraceSpineIconKind.WebFetchDone,
+            },
             ExecutionTraceDisplayRowKind.TodoTool => primary.ToolName?.ToLowerInvariant() switch
             {
-                "search_todos" => animateEntrance ? palette.TodoSearchIconEnterGifUri : palette.TodoSearchIconUri,
-                "update_todo" => animateEntrance ? palette.TodoEditIconEnterGifUri : palette.TodoEditIconUri,
-                _ => animateEntrance ? palette.TodoDoneIconEnterGifUri : palette.TodoDoneIconUri,
+                "search_todos" => TraceSpineIconKind.TodoList,
+                "update_todo" => TraceSpineIconKind.TodoEdit,
+                _ => TraceSpineIconKind.TodoCheck,
             },
             _ => row.Status == ExecutionTraceStatus.Failed
-                ? (animateEntrance ? palette.ErrorIconEnterGifUri : palette.ErrorIconUri)
-                : (animateEntrance ? palette.ToolGenericIconEnterGifUri : palette.ToolGenericIconUri),
+                ? TraceSpineIconKind.Error
+                : TraceSpineIconKind.GenericTool,
         };
     }
 
@@ -1007,7 +1271,7 @@ public static class ExecutionTraceCardBuilder
         _ => true,
     };
 
-    private static (string? RightMetaText, TracePillAsset? Pill) ResolveRightSide(
+    private static (string? RightMetaText, bool RightMetaMonospace, TracePillAsset? Pill) ResolveRightSide(
         ExecutionTraceAssetStore store,
         ExecutionTraceDisplayRow row,
         bool isDark,
@@ -1020,60 +1284,45 @@ public static class ExecutionTraceCardBuilder
         {
             case ExecutionTraceDisplayRowKind.Thinking:
                 return row.Status == ExecutionTraceStatus.Running
-                    ? (null, store.GetRunningPill(CoreStrings.TracePillThinking, TracePillVariant.Purple, isDark))
-                    : (string.IsNullOrEmpty(dur) ? null : dur, null);
+                    ? (null, true, store.GetRunningPill(CoreStrings.TracePillThinking, TracePillVariant.Purple, isDark))
+                    : (string.IsNullOrEmpty(dur) ? null : dur, true, null);
 
             case ExecutionTraceDisplayRowKind.WebSearch:
                 if (row.Status == ExecutionTraceStatus.Running)
                 {
-                    return (null, store.GetRunningPill(CoreStrings.TracePillSearching, TracePillVariant.Blue, isDark));
+                    return (null, true, store.GetRunningPill(CoreStrings.TracePillSearching, TracePillVariant.Blue, isDark));
                 }
 
                 if (row.Status == ExecutionTraceStatus.Failed)
                 {
-                    return (string.IsNullOrEmpty(dur) ? null : dur, store.GetStaticPill(CoreStrings.TracePillFailed, TracePillVariant.Red, isDark, animateStaticPill));
+                    return (string.IsNullOrEmpty(dur) ? null : dur, true, store.GetStaticPill(CoreStrings.TracePillFailed, TracePillVariant.Red, isDark, animateStaticPill));
                 }
 
-                var parts = new List<string>(3);
-                if (!string.IsNullOrWhiteSpace(primary.EngineName))
+                var parts = new List<string>(2)
                 {
-                    parts.Add(primary.EngineName!);
-                }
-
-                parts.Add(CoreStrings.TraceSearchHitsCount(primary.ResultCount));
+                    CoreStrings.TraceSearchHitsCount(primary.ResultCount),
+                };
                 if (!string.IsNullOrEmpty(dur))
                 {
                     parts.Add(dur);
                 }
 
-                return (string.Join(" · ", parts), null);
+                return (string.Join(" · ", parts), true, null);
 
             case ExecutionTraceDisplayRowKind.GroupedWebFetchFailure:
-            {
-                var timeoutSec = ExecutionTraceHelper.ResolveGroupedTimeoutSeconds(row.GroupedNodes);
-                var label = row.Status == ExecutionTraceStatus.Timeout
-                    ? CoreStrings.TracePillTimeout(timeoutSec)
-                    : CoreStrings.TracePillFailed;
-                var variant = row.Status == ExecutionTraceStatus.Timeout
-                    ? TracePillVariant.Amber
-                    : TracePillVariant.Red;
-                return (null, store.GetStaticPill(label, variant, isDark, animateStaticPill));
-            }
+            case ExecutionTraceDisplayRowKind.WebFetch when row.Status is ExecutionTraceStatus.Timeout or ExecutionTraceStatus.Failed:
+                return (CoreStrings.TraceDetailsMetaLabel, false, null);
 
             case ExecutionTraceDisplayRowKind.WebFetch:
-                return row.Status switch
-                {
-                    ExecutionTraceStatus.Running => (null, store.GetRunningPill(CoreStrings.TracePillReading, TracePillVariant.Blue, isDark)),
-                    ExecutionTraceStatus.Timeout => (null, store.GetStaticPill(CoreStrings.TracePillTimeout(primary.TimeoutSeconds), TracePillVariant.Amber, isDark, animateStaticPill)),
-                    ExecutionTraceStatus.Failed => (string.IsNullOrEmpty(dur) ? null : dur, store.GetStaticPill(CoreStrings.TracePillFailed, TracePillVariant.Red, isDark, animateStaticPill)),
-                    _ => (string.IsNullOrEmpty(dur) ? null : dur, store.GetStaticPill(CoreStrings.TracePillRead, TracePillVariant.Emerald, isDark, animateStaticPill)),
-                };
+                return row.Status == ExecutionTraceStatus.Running
+                    ? (null, true, store.GetRunningPill(CoreStrings.TracePillReading, TracePillVariant.Blue, isDark))
+                    : (string.IsNullOrEmpty(dur) ? null : dur, true, null);
 
             case ExecutionTraceDisplayRowKind.TodoTool:
             {
                 if (row.Status == ExecutionTraceStatus.Running)
                 {
-                    return (null, store.GetRunningPill(CoreStrings.TracePillRunning, TracePillVariant.Blue, isDark));
+                    return (null, true, store.GetRunningPill(CoreStrings.TracePillRunning, TracePillVariant.Blue, isDark));
                 }
 
                 var label = !string.IsNullOrWhiteSpace(primary.StatusLabel)
@@ -1084,21 +1333,21 @@ public static class ExecutionTraceCardBuilder
                     : (string.Equals(primary.ToolName, "search_todos", StringComparison.OrdinalIgnoreCase)
                         ? TracePillVariant.Blue
                         : TracePillVariant.Emerald);
-                return (string.IsNullOrEmpty(dur) ? null : dur, store.GetStaticPill(label, variant, isDark, animateStaticPill));
+                return (string.IsNullOrEmpty(dur) ? null : dur, true, store.GetStaticPill(label, variant, isDark, animateStaticPill));
             }
 
             default:
             {
                 if (row.Status == ExecutionTraceStatus.Running)
                 {
-                    return (null, store.GetRunningPill(CoreStrings.TracePillRunning, TracePillVariant.Blue, isDark));
+                    return (null, true, store.GetRunningPill(CoreStrings.TracePillRunning, TracePillVariant.Blue, isDark));
                 }
 
                 var label = !string.IsNullOrWhiteSpace(primary.StatusLabel)
                     ? primary.StatusLabel!
                     : (row.Status == ExecutionTraceStatus.Failed ? CoreStrings.TracePillFailed : CoreStrings.TracePillDone);
                 var variant = row.Status == ExecutionTraceStatus.Failed ? TracePillVariant.Red : TracePillVariant.Emerald;
-                return (string.IsNullOrEmpty(dur) ? null : dur, store.GetStaticPill(label, variant, isDark, animateStaticPill));
+                return (string.IsNullOrEmpty(dur) ? null : dur, true, store.GetStaticPill(label, variant, isDark, animateStaticPill));
             }
         }
     }

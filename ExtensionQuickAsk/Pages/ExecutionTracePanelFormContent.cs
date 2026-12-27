@@ -48,6 +48,8 @@ internal sealed partial class ExecutionTracePanelFormContent : FormContent
 
     private IReadOnlyList<ExecutionTraceNode> _nodes;
     private IReadOnlyList<ExecutionTraceDisplayRow> _lastRows = [];
+    private AssistantHeaderInfo? _leadingHeader;
+    private readonly CompiledMarkdownSegment? _trailingProse;
     private bool _isRunning;
     private bool _wasRunning;
     private MessageStatus _messageStatus;
@@ -64,11 +66,15 @@ internal sealed partial class ExecutionTracePanelFormContent : FormContent
         long totalElapsedMs,
         bool defaultExpanded,
         ExecutionTraceUiState? uiState = null,
-        Action<long, ExecutionTraceUiState>? onUiStateChanged = null)
+        Action<long, ExecutionTraceUiState>? onUiStateChanged = null,
+        AssistantHeaderInfo? leadingHeader = null,
+        CompiledMarkdownSegment? trailingProse = null)
     {
         _services = services;
         _messageId = messageId;
         _nodes = nodes ?? [];
+        _leadingHeader = leadingHeader;
+        _trailingProse = trailingProse;
         _isRunning = isRunning;
         _wasRunning = isRunning;
         _messageStatus = messageStatus;
@@ -99,9 +105,15 @@ internal sealed partial class ExecutionTracePanelFormContent : FormContent
         MessageStatus messageStatus,
         long totalElapsedMs,
         bool defaultExpanded,
-        bool forceRebuild = false)
+        bool forceRebuild = false,
+        AssistantHeaderInfo? leadingHeader = null)
     {
         _nodes = nodes ?? [];
+        if (leadingHeader is not null)
+        {
+            _leadingHeader = leadingHeader;
+        }
+
         _isRunning = isRunning;
         _messageStatus = messageStatus;
         _totalElapsedMs = totalElapsedMs;
@@ -161,6 +173,7 @@ internal sealed partial class ExecutionTracePanelFormContent : FormContent
     {
         var action = ExecutionTraceCardBuilder.ActionToggleCard;
         string? rowId = null;
+        string? nestedBlockId = null;
 
         if (!string.IsNullOrWhiteSpace(data))
         {
@@ -176,10 +189,27 @@ internal sealed partial class ExecutionTracePanelFormContent : FormContent
                 {
                     rowId = rowProp.GetString();
                 }
+
+                if (doc.RootElement.TryGetProperty("block", out var blockProp) && blockProp.ValueKind == JsonValueKind.String)
+                {
+                    nestedBlockId = blockProp.GetString();
+                }
             }
             catch (JsonException)
             {
             }
+        }
+
+        if (string.Equals(action, "copy_nested", StringComparison.Ordinal) &&
+            !string.IsNullOrEmpty(nestedBlockId) &&
+            _trailingProse?.NestedCodeBlocks is { Count: > 0 } nestedBlocks &&
+            nestedBlocks.TryGetValue(nestedBlockId, out var rawCode))
+        {
+            var lines = string.IsNullOrEmpty(rawCode) ? 0 : rawCode.Split('\n').Length;
+            return SessionCommandBuilder.CopyTextWithSettingsFeedback(
+                _services,
+                rawCode,
+                UiStrings.CodeBlockCopiedToast("Code", lines));
         }
 
         if (string.Equals(action, ExecutionTraceCardBuilder.ActionCopyThinking, StringComparison.Ordinal))
@@ -294,7 +324,9 @@ internal sealed partial class ExecutionTracePanelFormContent : FormContent
                 AssetStore: _services.ExecutionTraceAssets,
                 EnteringRowIds: enteringRowIds,
                 JustCompletedRowIds: justCompletedRowIds,
-                AnimateHeaderCompletion: animateHeaderCompletion));
+                AnimateHeaderCompletion: animateHeaderCompletion,
+                LeadingHeader: _leadingHeader,
+                TrailingProse: _trailingProse));
 
         UpdateSeenRowStatuses(payload.Rows);
         _wasRunning = _isRunning;
@@ -330,6 +362,11 @@ internal sealed partial class ExecutionTracePanelFormContent : FormContent
           .Append('|').Append(_isRunning ? '1' : '0')
           .Append('|').Append((int)_messageStatus)
           .Append('|').Append(elapsedBucket)
+          .Append('|').Append(_leadingHeader?.ModelLabel ?? string.Empty)
+          .Append('|').Append(_leadingHeader?.BrandIconUri ?? string.Empty)
+          .Append('|').Append(_leadingHeader?.MetricsText ?? string.Empty)
+          .Append('|').Append(_trailingProse?.TemplateJson?.Length ?? 0)
+          .Append('|').Append(_trailingProse?.DataJson?.Length ?? 0)
           .Append('|').Append(expandedRowSig);
 
         for (var i = 0; i < _nodes.Count; i++)

@@ -859,18 +859,19 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                         totalElapsedMs: live.ElapsedMs,
                         defaultExpanded: true,
                         uiState: traceUiState,
-                        onUiStateChanged: OnTraceUiStateChanged);
+                        onUiStateChanged: OnTraceUiStateChanged,
+                        leadingHeader: activeHeaderInfo);
                     _lastLiveTraceRevision = live.TraceRevision;
                     _lastLiveTraceRunning = isTraceRunning;
                     _lastLiveTraceTickMs = nowTick;
                     traceSlotChanged = true;
                 }
-                else if (_lastLiveTraceRevision != live.TraceRevision || _lastLiveTraceRunning != isTraceRunning)
+                else if (_lastLiveTraceRevision != live.TraceRevision || _lastLiveTraceRunning != isTraceRunning || activeHeaderChanged)
                 {
                     const long MinTraceUpdateIntervalMs = 280;
                     var elapsedSinceTraceUpdate = nowTick - _lastLiveTraceTickMs;
                     var transitioningToCalm = _lastLiveTraceRunning && !isTraceRunning;
-                    if (transitioningToCalm || elapsedSinceTraceUpdate >= MinTraceUpdateIntervalMs)
+                    if (transitioningToCalm || activeHeaderChanged || elapsedSinceTraceUpdate >= MinTraceUpdateIntervalMs)
                     {
                         _lastLiveTraceRevision = live.TraceRevision;
                         _lastLiveTraceRunning = isTraceRunning;
@@ -880,7 +881,8 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
                             isRunning: isTraceRunning,
                             MessageStatus.Streaming,
                             live.ElapsedMs,
-                            defaultExpanded: true);
+                            defaultExpanded: true,
+                            leadingHeader: activeHeaderInfo);
                         if (nextTracePayload is not null)
                         {
                             tracePanelToUpdate = _activeTracePanel;
@@ -989,14 +991,13 @@ internal sealed partial class ChatSessionPage : ContentPage, IDisposable
 
                 var nextItems = new List<IContent>(_cachedPrefixItems.Count + 4);
                 nextItems.AddRange(_cachedPrefixItems);
-                if (_activeTurnHeaderCard is not null)
-                {
-                    nextItems.Add(_activeTurnHeaderCard);
-                }
-
                 if (_activeTracePanel is not null)
                 {
                     nextItems.Add(_activeTracePanel);
+                }
+                else if (_activeTurnHeaderCard is not null)
+                {
+                    nextItems.Add(_activeTurnHeaderCard);
                 }
 
                 if (hasContentBodyNow)

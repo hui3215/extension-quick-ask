@@ -600,7 +600,7 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
     [Fact]
     public void ExecutionTraceAssetStore_RendersOfficialSearchEngineLogos_AndFallsBackToDefaultMagnifier()
     {
-        var uiAssetsDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "ExtensionQuickAsk"));
+        var uiAssetsDir = ResolveUiProjectDirectory();
         Assert.True(Directory.Exists(Path.Combine(uiAssetsDir, "Assets", "Icons", "Brands")), $"UI brand assets not found at {uiAssetsDir}");
 
         var store = new ExecutionTraceAssetStore(CreateTempDir(), uiAssetsDir);
@@ -644,7 +644,7 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
     [Fact]
     public void ExecutionTraceCardBuilder_AnimatesOnlyEnteringAndJustCompletedRows_WhileKeepingExistingRowsStatic()
     {
-        var uiAssetsDir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "ExtensionQuickAsk"));
+        var uiAssetsDir = ResolveUiProjectDirectory();
         var store = new ExecutionTraceAssetStore(CreateTempDir(), uiAssetsDir);
         var nodes = BuildDesignReferenceNodes();
         nodes[^1].Status = ExecutionTraceStatus.Completed;
@@ -701,6 +701,23 @@ public sealed class ExecutionTraceTimelineTests : IDisposable
         Assert.Contains("turnidx_2_d.png", promptCard.TemplateJson, StringComparison.Ordinal);
         Assert.DoesNotContain("${virtual_threads}", promptCard.TemplateJson, StringComparison.Ordinal);
         Assert.DoesNotContain("\"type\":\"TextBlock\"", promptCard.TemplateJson, StringComparison.Ordinal);
+    }
+
+    private static string ResolveUiProjectDirectory()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "ExtensionQuickAsk");
+            if (Directory.Exists(Path.Combine(candidate, "Assets", "Icons", "Brands")))
+            {
+                return candidate;
+            }
+
+            dir = dir.Parent;
+        }
+
+        throw new DirectoryNotFoundException($"Could not locate ExtensionQuickAsk/Assets/Icons/Brands starting from {AppContext.BaseDirectory}");
     }
 
     private static void AssertNoTextRunHasSelectAction(JsonElement element)

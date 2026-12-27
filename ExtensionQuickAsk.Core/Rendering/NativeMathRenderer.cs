@@ -36,6 +36,7 @@ public sealed partial class NativeMathRenderer
     public const int MaxLogicalHeight = 640;
 
     private static readonly object CjkFontInitLock = new();
+    private static readonly Lock CSharpMathTypesetLock = new();
     private static bool s_cjkFontInitialized;
     private static readonly List<Typeface> s_cjkFallbackTypefaces = [];
 
@@ -147,48 +148,58 @@ public sealed partial class NativeMathRenderer
             return RenderErrorFallbackPng(latex, parseError, fontSize, dpiScale, isDark, textColor, errorColor, sw);
         }
 
-        var measured = painter.Measure();
-        if (measured.Width <= 0.1f || measured.Height <= 0.1f)
+        RectangleF measured;
+        byte[] pngBytes;
+        int logicalW;
+        int logicalH;
+        lock (CSharpMathTypesetLock)
         {
-            return RenderErrorFallbackPng(latex, "Empty math layout", fontSize, dpiScale, isDark, textColor, errorColor, sw);
+            // Typography.OpenFont.Tables.Cmap caches glyph lookups in an unsynchronized Dictionary<int, ushort>
+            // on shared static Typeface instances, so concurrent Measure/Draw calls must be serialized.
+            measured = painter.Measure();
+            if (measured.Width <= 0.1f || measured.Height <= 0.1f)
+            {
+                return RenderErrorFallbackPng(latex, "Empty math layout", fontSize, dpiScale, isDark, textColor, errorColor, sw);
+            }
+
+            const float padX = 16f;
+            const float padY = 12f;
+            var rawW = measured.Width + (padX * 2f);
+            var rawH = measured.Height + (padY * 2f);
+
+            var scale = 1.0f;
+            if (rawW > MaxLogicalWidth)
+            {
+                scale = Math.Min(scale, MaxLogicalWidth / rawW);
+            }
+
+            if (rawH > MaxLogicalHeight)
+            {
+                scale = Math.Min(scale, MaxLogicalHeight / rawH);
+            }
+
+            logicalW = Math.Max(32, (int)Math.Ceiling(rawW * scale));
+            logicalH = Math.Max(28, (int)Math.Ceiling(rawH * scale));
+
+            using var canvas = DiagramCanvasFactory.CreateDiagramCanvas(logicalW, logicalH, dpiScale);
+            canvas.Clear(ChartColor.Transparent);
+
+            canvas.Save();
+            if (scale < 0.999f)
+            {
+                canvas.Scale(scale, scale);
+            }
+
+            // CSharpMath Measure() returns RectangleF where X/Y is top-left relative to baseline origin (0,0)
+            // Draw(canvas, x, y) places the baseline origin at (x, y)
+            var drawX = padX - measured.X;
+            var drawY = padY - measured.Y;
+            painter.Draw(canvas, drawX, drawY);
+            canvas.Restore();
+
+            pngBytes = canvas.EncodePng();
         }
 
-        const float padX = 16f;
-        const float padY = 12f;
-        var rawW = measured.Width + (padX * 2f);
-        var rawH = measured.Height + (padY * 2f);
-
-        var scale = 1.0f;
-        if (rawW > MaxLogicalWidth)
-        {
-            scale = Math.Min(scale, MaxLogicalWidth / rawW);
-        }
-
-        if (rawH > MaxLogicalHeight)
-        {
-            scale = Math.Min(scale, MaxLogicalHeight / rawH);
-        }
-
-        var logicalW = Math.Max(32, (int)Math.Ceiling(rawW * scale));
-        var logicalH = Math.Max(28, (int)Math.Ceiling(rawH * scale));
-
-        using var canvas = DiagramCanvasFactory.CreateDiagramCanvas(logicalW, logicalH, dpiScale);
-        canvas.Clear(ChartColor.Transparent);
-
-        canvas.Save();
-        if (scale < 0.999f)
-        {
-            canvas.Scale(scale, scale);
-        }
-
-        // CSharpMath Measure() returns RectangleF where X/Y is top-left relative to baseline origin (0,0)
-        // Draw(canvas, x, y) places the baseline origin at (x, y)
-        var drawX = padX - measured.X;
-        var drawY = padY - measured.Y;
-        painter.Draw(canvas, drawX, drawY);
-        canvas.Restore();
-
-        var pngBytes = canvas.EncodePng();
         return new MathRenderResult(
             Success: true,
             UsedErrorFallback: false,
